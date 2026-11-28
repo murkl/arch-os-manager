@@ -166,7 +166,7 @@ A package counts when its `command` in `scripts/features/features.yaml` works. O
 | `language` | `en`, `de` | from `LC_ALL`, `LC_MESSAGES`, `LANG` |
 | `theme` | a theme id | `nord` |
 | `usage` | `true`, `false` | `true` |
-| `status` | `true`, `false` | `true` |
+| `status` | `all`, `important`, `none` | `all` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
 | `diff-tool` | `meld`, `kdiff3`, `vim` | first installed in this order |
@@ -181,6 +181,7 @@ A package counts when its `command` in `scripts/features/features.yaml` works. O
 - Every start and `init` set up the menu entry and the notification per `app-menu` and `notify`. An installer calls `init` from its chroot as the user
 - The timer announces 2 minutes after login, then per `notify`. A notification stays until answered or replaced, and closes once nothing is pending
 - `aur-review: true` shows every PKGBUILD before an AUR build and builds on **y**. `false` builds without review
+- `status: important` shows only updates, warnings and errors. `true` is read as `all`, `false` as `none`
 - `flatpak: false` leaves Flatpak to another app store. `all` is read as `true`, `cleanup` as `false`, `off` as `false` with Flatpak unmarked in the clean-up
 - A hidden message ignores numbers, hex values and hashes. While any is hidden, the system log counts the hidden messages below its errors, **⏎** on the count lists them to show again
 - The first start and `init` take over the settings of Arch OS Manager 1.x, then remove what it left and the news cache of 2.3 and earlier. `scripts/migrate/migrate.sh` says how to remove this

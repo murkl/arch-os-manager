@@ -32,7 +32,7 @@ impl HomePage {
                 .map(|t| t.search_row())
                 .collect();
         }
-        let shown = ctx.settings.status.unwrap_or(true);
+        let shown = ctx.settings.status();
         let mut rows = Vec::new();
         for (i, group) in HOME.iter().enumerate() {
             if i > 0 {
@@ -40,7 +40,7 @@ impl HomePage {
             }
             for &target in group.iter().filter(|t| visible(**t, ctx)) {
                 let (mut detail, tone, dim) = status(target, ctx);
-                if !shown {
+                if !says(shown, &detail, tone, ctx) {
                     detail.clear();
                 }
                 rows.push(
@@ -77,6 +77,19 @@ fn instruments(area: Rect, menu: usize, buf: &mut Buffer, ctx: &Ctx) -> Rect {
         return area;
     }
     Rect::new(area.x, area.y + 2, area.width, area.height - 2)
+}
+
+/// Whether a row says what it read, as `status` of the settings chooses. Important is what calls
+/// for a look: an update, a warning or an error, not the spinner of a reading.
+fn says(shown: &str, detail: &str, tone: Tone, ctx: &Ctx) -> bool {
+    match shown {
+        "none" => false,
+        "important" => {
+            matches!(tone, Tone::Accent | Tone::Warn | Tone::Error)
+                && !ctx.style.glyphs.spinner.contains(&detail)
+        }
+        _ => true,
+    }
 }
 
 fn visible(target: Target, ctx: &Ctx) -> bool {

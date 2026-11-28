@@ -16,9 +16,13 @@ pub struct Settings {
     /// The usage under the header of the start page, on unless switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<bool>,
-    /// What each row of the start page says on its right, on unless switched off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<bool>,
+    /// What the rows of the start page say on their right, one of `STATUS`, all unless chosen.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "status"
+    )]
+    pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aur_helper: Option<String>,
     /// The PKGBUILDs shown before an AUR build, on unless switched off.
@@ -60,6 +64,9 @@ pub const NOTIFY: [&str; 4] = ["hourly", "daily", "weekly", "off"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the
 /// default.
 pub const OUTPUT: [&str; 2] = ["compact", "verbose"];
+/// What the rows of the start page say: everything, only updates, warnings and errors, or
+/// nothing. The first is the default.
+pub const STATUS: [&str; 3] = ["all", "important", "none"];
 
 /// A switch stored only as an exception: absent is on.
 pub fn switch(on: bool) -> Option<bool> {
@@ -71,19 +78,20 @@ pub fn flip(value: &mut Option<bool>) {
     *value = switch(!value.unwrap_or(true));
 }
 
-/// `flatpak` as a switch, or as 2.1 and earlier wrote it: `all` for on, `cleanup` and `off` for
-/// off. Their `off` left Flatpak out of the clean-up too.
+/// A key written as a switch or as a word.
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Flatpak {
+enum Written {
     Switch(bool),
     Named(String),
 }
 
+/// `flatpak` as a switch, or as 2.1 and earlier wrote it: `all` for on, `cleanup` and `off` for
+/// off. Their `off` left Flatpak out of the clean-up too.
 fn flatpak<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
-    match Flatpak::deserialize(d)? {
-        Flatpak::Switch(on) => Ok(switch(on)),
-        Flatpak::Named(n) => match n.as_str() {
+    match Written::deserialize(d)? {
+        Written::Switch(on) => Ok(switch(on)),
+        Written::Named(n) => match n.as_str() {
             "all" => Ok(None),
             "cleanup" | "off" => Ok(Some(false)),
             _ => Err(serde::de::Error::custom(format!(
@@ -91,6 +99,23 @@ fn flatpak<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
             ))),
         },
     }
+}
+
+/// `status` as one of `STATUS`, or as 2.5 and earlier wrote it: `true` for all, `false` for none.
+fn status<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match Written::deserialize(d)? {
+        Written::Switch(true) => Ok(None),
+        Written::Switch(false) => Ok(Some("none".into())),
+        Written::Named(n) => Ok(Some(n)),
+    }
+}
+
+/// The value of `all` that `chosen` names, else the first, its default.
+fn one_of(all: &[&'static str], chosen: &Option<String>) -> &'static str {
+    all.iter()
+        .copied()
+        .find(|v| Some(*v) == chosen.as_deref())
+        .unwrap_or(all[0])
 }
 
 impl Settings {
@@ -145,6 +170,11 @@ impl Settings {
         {
             return Err(format!("output: {o} is not one of {}", OUTPUT.join(", ")));
         }
+        if let Some(st) = &s.status
+            && !STATUS.contains(&st.as_str())
+        {
+            return Err(format!("status: {st} is not one of {}", STATUS.join(", ")));
+        }
         Ok(s)
     }
 
@@ -160,20 +190,17 @@ impl Settings {
     }
 
     pub fn notify(&self) -> &'static str {
-        NOTIFY
-            .iter()
-            .copied()
-            .find(|n| Some(*n) == self.notify.as_deref())
-            .unwrap_or(NOTIFY[0])
+        one_of(&NOTIFY, &self.notify)
     }
 
     /// How a run shows, as one of `OUTPUT`.
     pub fn output(&self) -> &'static str {
-        OUTPUT
-            .iter()
-            .copied()
-            .find(|o| Some(*o) == self.output.as_deref())
-            .unwrap_or(OUTPUT[0])
+        one_of(&OUTPUT, &self.output)
+    }
+
+    /// What the rows of the start page say, as one of `STATUS`.
+    pub fn status(&self) -> &'static str {
+        one_of(&STATUS, &self.status)
     }
 
     /// Whether runs use verbose output.
@@ -236,7 +263,7 @@ mod tests {
             language: Some("de".into()),
             theme: Some("nord".into()),
             usage: Some(false),
-            status: Some(false),
+            status: Some("important".into()),
             aur_helper: Some("yay".into()),
             aur_review: Some(false),
             diff_tool: Some("vim".into()),
@@ -260,6 +287,7 @@ mod tests {
         assert!(Settings::parse("notify: often").is_err());
         assert!(Settings::parse("output: quiet").is_err());
         assert!(Settings::parse("flatpak: updates").is_err());
+        assert!(Settings::parse("status: some").is_err());
         assert!(Settings::parse("cleanup: {trash: true}").is_err());
         assert!(Settings::parse("cleanup: {docker: maybe}").is_err());
         assert_eq!(
@@ -269,6 +297,17 @@ mod tests {
         assert_eq!(Settings::default().notify(), "hourly");
         assert!(Settings::parse("output: verbose").unwrap().terminal());
         assert!(!Settings::default().terminal());
+    }
+
+    #[test]
+    fn status_as_2_5_wrote_it_keeps_its_meaning() {
+        let read = |src: &str| Settings::parse(src).unwrap().status();
+        assert_eq!(read("status: true"), "all");
+        assert_eq!(read("status: false"), "none");
+        assert_eq!(read("status: important"), "important");
+        assert_eq!(read(""), "all");
+        let saved = serde_saphyr::to_string(&Settings::parse("status: false").unwrap()).unwrap();
+        assert_eq!(Settings::parse(&saved).unwrap().status(), "none");
     }
 
     #[test]

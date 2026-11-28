@@ -1477,6 +1477,18 @@ msgstr "Ausgabe"
 msgid "Main menu status"
 msgstr "Status im Hauptmenü"
 
+msgid "All"
+msgstr "Alle"
+
+msgid "Important"
+msgstr "Wichtige"
+
+msgid "Off"
+msgstr "Aus"
+
+msgid "updates, warnings and errors"
+msgstr "Updates, Warnungen und Fehler"
+
 msgid "Appearance"
 msgstr "Darstellung"
 

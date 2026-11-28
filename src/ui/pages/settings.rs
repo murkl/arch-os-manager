@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use super::features::FeaturesPage;
 use crate::i18n::{self, Lang, t, tf};
 use crate::script::{self, Failure, op};
-use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT};
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
@@ -48,10 +48,11 @@ impl SettingsPage {
                 let (text, tone) = on_off(ctx.settings.usage.unwrap_or(true));
                 (text.into(), tone, false)
             }
-            Target::Status => {
-                let (text, tone) = on_off(ctx.settings.status.unwrap_or(true));
-                (text.into(), tone, false)
-            }
+            Target::Status => (
+                status_label(ctx.settings.status()).0.into(),
+                Tone::Muted,
+                false,
+            ),
             Target::AurHelper | Target::DiffTool => {
                 let (value, chosen) = match target {
                     Target::AurHelper => (script::aur(), &ctx.settings.aur_helper),
@@ -156,6 +157,15 @@ fn label(every: &str) -> &'static str {
     }
 }
 
+/// What a choice of `STATUS` is called, and what it shows.
+fn status_label(shown: &str) -> (&'static str, &'static str) {
+    match shown {
+        "important" => (t("Important"), t("updates, warnings and errors")),
+        "none" => (t("Off"), ""),
+        _ => (t("All"), ""),
+    }
+}
+
 /// What a way of `OUTPUT` is called, and what it does.
 fn output_label(way: &str) -> (&'static str, &'static str) {
     match way {
@@ -240,7 +250,8 @@ impl Page for SettingsPage {
             | Target::Theme
             | Target::AurHelper
             | Target::DiffTool
-            | Target::Output) => Flow::Push(choice(t, ctx)),
+            | Target::Output
+            | Target::Status) => Flow::Push(choice(t, ctx)),
             Target::Notifications | Target::Desktop if target.lacks(ctx).is_some() => Flow::Stay,
             Target::Notifications
                 if ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY) =>
@@ -252,12 +263,8 @@ impl Page for SettingsPage {
                 self.toggle(ctx);
                 Flow::Stay
             }
-            Target::Usage | Target::Status => {
-                let value = match target {
-                    Target::Usage => &mut ctx.settings.usage,
-                    _ => &mut ctx.settings.status,
-                };
-                crate::settings::flip(value);
+            Target::Usage => {
+                crate::settings::flip(&mut ctx.settings.usage);
                 ctx.save_settings();
                 Flow::Stay
             }
@@ -343,6 +350,16 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
                 .collect(),
             ctx.settings.output().into(),
         ),
+        Target::Status => (
+            STATUS
+                .iter()
+                .map(|shown| {
+                    let (name, does) = status_label(shown);
+                    Row::new(shown.to_string(), name).detail(does, Tone::Muted)
+                })
+                .collect(),
+            ctx.settings.status().into(),
+        ),
         _ => {
             let (tools, automatic, chosen) = match target {
                 Target::DiffTool => (
@@ -422,6 +439,7 @@ impl ChoicePage {
             Target::Output => {
                 ctx.settings.output = (id != OUTPUT[0]).then(|| id.to_string());
             }
+            Target::Status => ctx.settings.status = (id != STATUS[0]).then(|| id.to_string()),
             Target::DiffTool => ctx.settings.diff_tool = (id != "auto").then(|| id.to_string()),
             _ => {
                 ctx.settings.aur_helper = (id != "auto").then(|| id.to_string());
@@ -911,37 +929,50 @@ mod tests {
     }
 
     #[test]
-    fn the_status_switch_clears_the_right_of_the_start_page_and_back() {
+    fn the_status_choice_keeps_the_right_of_the_start_page_all_important_or_clear() {
         use crate::ui::app::tests::{app, example, open, press, screen};
         let (mut app, mut term) = app();
         example(&mut app);
-        let update = |shown: &str| {
-            let row = shown
-                .lines()
-                .find(|l| l.contains("Update"))
-                .unwrap_or_default();
+        let row = |shown: &str, name: &str| {
+            let row = shown.lines().find(|l| l.contains(name)).unwrap_or_default();
             row.trim_end().to_string()
         };
-        assert!(update(&screen(&mut app, &mut term)).ends_with("updates"));
-        for page in Target::Status.open(&mut app.ctx) {
-            open(&mut app, page);
-        }
-        screen(&mut app, &mut term);
-        press(&mut app, &[Key::Enter]);
-        assert_eq!(app.ctx.settings.status, Some(false));
-        let shown = screen(&mut app, &mut term);
-        let row = shown.lines().find(|l| l.contains("Main menu status"));
-        assert!(row.is_some_and(|r| r.ends_with("off")), "{shown}");
+        type Term = ratatui::Terminal<ratatui::backend::TestBackend>;
+        let choose = |app: &mut crate::ui::App, term: &mut Term, keys: &[Key]| {
+            for page in Target::Status.open(&mut app.ctx) {
+                open(app, page);
+            }
+            screen(app, term);
+            press(app, &[Key::Enter]);
+            screen(app, term);
+            press(app, keys);
+            screen(app, term)
+        };
+        let shown = choose(&mut app, &mut term, &[Key::Down, Key::Enter]);
+        assert_eq!(app.ctx.settings.status.as_deref(), Some("important"));
+        assert!(
+            row(&shown, "Main menu status").ends_with("Important"),
+            "{shown}"
+        );
         press(&mut app, &[Key::Esc]);
         let shown = screen(&mut app, &mut term);
-        assert!(update(&shown).ends_with("Update"), "{shown}");
-        for page in Target::Status.open(&mut app.ctx) {
-            open(&mut app, page);
-        }
-        screen(&mut app, &mut term);
-        press(&mut app, &[Key::Enter, Key::Esc]);
-        assert_eq!(app.ctx.settings.status, None, "on is the default");
-        assert!(update(&screen(&mut app, &mut term)).ends_with("updates"));
+        assert!(row(&shown, "Update").ends_with("updates"), "{shown}");
+        assert!(row(&shown, "Services").ends_with("failed"), "{shown}");
+        assert!(row(&shown, "Packages").ends_with("Packages"), "{shown}");
+
+        choose(&mut app, &mut term, &[Key::Down, Key::Enter, Key::Esc]);
+        assert_eq!(app.ctx.settings.status.as_deref(), Some("none"));
+        let shown = screen(&mut app, &mut term);
+        assert!(row(&shown, "Update").ends_with("Update"), "{shown}");
+
+        choose(
+            &mut app,
+            &mut term,
+            &[Key::Up, Key::Up, Key::Enter, Key::Esc],
+        );
+        assert_eq!(app.ctx.settings.status, None, "all is the default");
+        let shown = screen(&mut app, &mut term);
+        assert!(row(&shown, "Packages").ends_with("1284"), "{shown}");
     }
 
     #[test]
