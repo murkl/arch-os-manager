@@ -6,7 +6,7 @@
 |---|---|
 | `system-manager` | Interface in the terminal, else in a window |
 | `system-manager --window` | Interface in a window |
-| `system-manager <page>` | Opens `upgrade`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
+| `system-manager <page>` | Opens `upgrade`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features`, without the splash |
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id`, an unknown version as `?`. Exit 2 without updates, 1 if a source failed and none had updates |
 | `system-manager notify` | Announces pending updates, with `--new` only unannounced ones |

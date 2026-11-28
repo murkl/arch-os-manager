@@ -1339,14 +1339,33 @@ fn features_tell_working_missing_and_broken_apart() {
     assert_eq!(o.out, "good\tok\t1.0-1\nbad\tbroken\ngone\tmissing\n");
 }
 
-/// kdiff3 answers --version in a dialog where stderr is no terminal, so it is only looked up.
+/// kdiff3 answers --version in a dialog, meld takes over half a second for it: both are only
+/// looked up, their version still found.
 #[test]
-fn kdiff3_counts_without_being_started() {
-    let s = Sandbox::new("features-kdiff3");
+fn diff_tools_count_without_being_started() {
+    let s = Sandbox::new("features-found");
     s.stub("kdiff3", "exit 1");
-    let o = s.run("features", &["probe", "kdiff3=kdiff3_found"], &[]);
-    assert_eq!(o.out, "kdiff3\tok\t\n");
-    assert!(!o.calls.contains("kdiff3"), "{}", o.calls);
+    s.stub("meld", "exit 1");
+    s.stub(
+        "pacman",
+        r#"[ "$1 $3" = "-Q meld" ] && echo 'meld 3.24.1-1' || exit 1"#,
+    );
+    let o = s.run(
+        "features",
+        &[
+            "probe",
+            "kdiff3=found kdiff3",
+            "meld=found meld",
+            "gone=found gone",
+        ],
+        &[],
+    );
+    assert_eq!(o.out, "kdiff3\tok\t\nmeld\tok\t3.24.1-1\ngone\tmissing\n");
+    assert!(
+        !o.calls.contains("kdiff3 ") && !o.calls.contains("meld "),
+        "{}",
+        o.calls
+    );
 }
 
 /// pacman names a package by what provides it, as paru-bin for paru: the version is still found.
@@ -2543,12 +2562,18 @@ esac"#,
             units.display()
         ),
     );
+    // The two readings of the usage meet, so one after the other fails.
     s.stub(
         "docker",
-        r#"case "$*" in
+        r#"meet() {
+    touch "$HOME/$1"
+    for _ in $(seq 50); do [ -e "$HOME/$2" ] && return 0; sleep 0.1; done
+    return 1
+}
+case "$*" in
 --version) echo 'Docker version 29.9.1' ;;
-*" system df --format json") [ ! -e "$HOME/broken" ] && echo '{"Type":"Images","Reclaimable":"1GB (50%)"}' ;;
-*" system df --verbose --format json") echo '{"Images":[]}' ;;
+*" system df --format json") [ ! -e "$HOME/broken" ] && meet df du && echo '{"Type":"Images","Reclaimable":"1GB (50%)"}' ;;
+*" system df --verbose --format json") { [ -e "$HOME/broken" ] || meet du df; } && echo '{"Images":[]}' ;;
 *" image prune "*) [ ! -e "$HOME/broken" ] ;;
 esac"#,
     );

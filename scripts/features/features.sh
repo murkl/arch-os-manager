@@ -27,7 +27,12 @@ probe() {
     package="${pair%%=*}"
     read -ra argv <<<"${pair#*=}"
     if declare -F "${argv[0]}" >/dev/null; then
-        if "${argv[@]}" >/dev/null; then printf '%s\tok\t\n' "$package"; else printf '%s\tmissing\n' "$package"; fi
+        if ! "${argv[@]}" >/dev/null; then
+            printf '%s\tmissing\n' "$package"
+            return 0
+        fi
+        version="$(pacman -Q -- "$package" 2>/dev/null)" || version=""
+        printf '%s\tok\t%s\n' "$package" "${version#* }"
     elif ! command -v "${argv[0]}" >/dev/null; then
         printf '%s\tmissing\n' "$package"
     elif timeout 10 "${argv[@]}" </dev/null >/dev/null 2>&1; then
@@ -38,10 +43,11 @@ probe() {
     fi
 }
 
-# kdiff3 answers --version in a dialog where stderr is no terminal, as in its
-# main.cpp of 1.12.
-kdiff3_found() {
-    command -v kdiff3 >/dev/null
+# A command only looked up where starting it costs: kdiff3 answers --version in a
+# dialog where stderr is no terminal, as in its main.cpp of 1.12, and meld 3.24
+# loads Python and GTK for it, over half a second.
+found() {
+    command -v "$1" >/dev/null
 }
 
 fact_desktop() {

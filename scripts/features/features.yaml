@@ -56,11 +56,11 @@ probe:
       needs: desktop
   diff:
     meld:
-      command: [meld, --version]
+      command: [found, meld]
       adds: Merges configuration updates side by side.
       needs: desktop
     kdiff3:
-      command: [kdiff3_found]
+      command: [found, kdiff3]
       adds: Merges configuration updates side by side.
       needs: desktop
     vim:

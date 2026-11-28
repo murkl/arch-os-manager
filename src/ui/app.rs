@@ -20,6 +20,15 @@ pub struct App {
     quit: bool,
 }
 
+/// The pages over the start page: one asked for, as the update from the tray, at once and
+/// waiting for its own value, else the splash.
+fn opening(start: Option<Target>, ctx: &mut Ctx) -> Vec<Box<dyn Page>> {
+    match start {
+        Some(target) => target.open(ctx),
+        None => vec![Box::new(pages::splash::SplashPage::new(ctx))],
+    }
+}
+
 impl App {
     pub fn new(
         tx: SyncSender<Msg>,
@@ -62,13 +71,9 @@ impl App {
             quit: false,
         };
         app.push(Box::new(pages::home::HomePage::new()));
-        if let Some(target) = start {
-            for page in target.open(&mut app.ctx) {
-                app.push(page);
-            }
+        for page in opening(start, &mut app.ctx) {
+            app.push(page);
         }
-        let splash = pages::splash::SplashPage::new(&app.ctx);
-        app.push(Box::new(splash));
         app
     }
 
@@ -533,6 +538,18 @@ pub mod tests {
         };
         app.push(Box::new(pages::home::HomePage::new()));
         (app, Terminal::new(TestBackend::new(80, 30)).unwrap())
+    }
+
+    #[test]
+    fn a_page_asked_for_opens_without_the_splash() {
+        let (mut app, _) = app();
+        let top = |pages: Vec<Box<dyn Page>>| pages.last().map(|p| (p.title(), p.bare()));
+        let upgrade = opening(Some(Target::Upgrade), &mut app.ctx);
+        assert_eq!(top(upgrade), Some(("Update".into(), false)));
+        assert_eq!(
+            top(opening(None, &mut app.ctx)),
+            Some((String::new(), true))
+        );
     }
 
     /// The text drawn inverted, as the answer chosen is, trimmed.
