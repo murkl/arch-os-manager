@@ -79,6 +79,18 @@ msgstr "Konfigurationsupdate wird übernommen"
 msgid "Asking the AUR"
 msgstr "AUR wird abgefragt"
 
+msgid "Resolving the dependencies"
+msgstr "Abhängigkeiten werden aufgelöst"
+
+msgid "Not in the AUR: {names}."
+msgstr "Nicht im AUR: {names}."
+
+msgid "Install {names}?"
+msgstr "{names} installieren?"
+
+msgid "Update {names}?"
+msgstr "{names} aktualisieren?"
+
 msgid "Automatic"
 msgstr "Automatisch"
 
@@ -117,9 +129,6 @@ msgstr "Optionale Pakete werden geprüft"
 
 msgid "Checking the packages"
 msgstr "Pakete werden geprüft"
-
-msgid "Checking the password"
-msgstr "Passwort wird geprüft"
 
 msgid "Renewing the sudo time stamp"
 msgstr "sudo-Zeitstempel wird erneuert"
@@ -164,6 +173,12 @@ msgstr "Beschreibung"
 
 msgid "Desktop"
 msgstr "Desktop"
+
+msgid "Diff tool"
+msgstr "Diff-Werkzeug"
+
+msgid "Diff tools"
+msgstr "Diff-Werkzeuge"
 
 msgid "Disable"
 msgstr "Deaktivieren"
@@ -293,6 +308,12 @@ msgstr "gelesen"
 
 msgid "Refresh now"
 msgstr "Manuell aktualisieren"
+
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+msgid "Save"
+msgstr "Speichern"
 
 msgid "Remove now"
 msgstr "Jetzt entfernen"
@@ -444,8 +465,23 @@ msgstr "Maintainer"
 msgid "Marked"
 msgstr "Markiert"
 
-msgid "Merge in Meld"
-msgstr "In Meld zusammenführen"
+msgid "Merge"
+msgstr "Zusammenführen"
+
+msgid "Use"
+msgstr "Übernehmen"
+
+msgid "Restore"
+msgstr "Wiederherstellen"
+
+msgid "Keep"
+msgstr "Behalten"
+
+msgid "Merge in {tool}"
+msgstr "In {tool} zusammenführen"
+
+msgid "Merges configuration updates in the terminal."
+msgstr "Führt Konfigurationsupdates im Terminal zusammen."
 
 msgid "Merges configuration updates side by side."
 msgstr "Führt Konfigurationsupdates nebeneinander zusammen."
@@ -576,6 +612,9 @@ msgstr "Neu bauen"
 
 msgid "Remove"
 msgstr "Entfernen"
+
+msgid "Change"
+msgstr "Ändern"
 
 msgid ""
 "Remove {names}?\n"
@@ -713,6 +752,9 @@ msgstr "Aktivieren"
 msgid "State"
 msgstr "Status"
 
+msgid "Autostart"
+msgstr "Autostart"
+
 msgid "Stop"
 msgstr "Stoppen"
 
@@ -726,6 +768,9 @@ msgid "Stopping"
 msgstr "Wird abgebrochen"
 
 msgid "Stopped"
+msgstr "Abgebrochen"
+
+msgid "Canceled"
 msgstr "Abgebrochen"
 
 msgid "Stop the operation?"
@@ -996,6 +1041,9 @@ msgstr "als Abhängigkeit"
 msgid "back"
 msgstr "zurück"
 
+msgid "close"
+msgstr "schließen"
+
 msgid "by choice"
 msgstr "ausdrücklich"
 
@@ -1056,8 +1104,8 @@ msgstr "braucht einen Desktop"
 msgid "merge required"
 msgstr "Zusammenführen erforderlich"
 
-msgid "needs meld"
-msgstr "braucht meld"
+msgid "needs a diff tool"
+msgstr "braucht ein Diff-Werkzeug"
 
 msgid "needs paru or yay"
 msgstr "braucht paru oder yay"
@@ -1073,6 +1121,12 @@ msgstr "neuer Kernel"
 
 msgid "no"
 msgstr "nein"
+
+msgid "edit"
+msgstr "bearbeiten"
+
+msgid "edited"
+msgstr "geändert"
 
 msgid "no AUR"
 msgstr "kein AUR"
@@ -1128,6 +1182,9 @@ msgstr ""
 
 msgid "reload"
 msgstr "neu laden"
+
+msgid "save"
+msgstr "speichern"
 
 msgid "required"
 msgstr "erforderlich"
@@ -1197,8 +1254,8 @@ msgstr "{a} und {b} stehen in Konflikt. {remove} entfernen?"
 msgid "{done} of {total} done"
 msgstr "{done} von {total} fertig"
 
-msgid "{helper}, automatic"
-msgstr "{helper}, automatisch"
+msgid "{name}, automatic"
+msgstr "{name}, automatisch"
 
 msgid "{n} days ago"
 msgstr "vor {n} Tagen"
@@ -1258,6 +1315,9 @@ msgstr "Systemauslastung"
 msgid "every day"
 msgstr "täglich"
 
+msgid "first installed"
+msgstr "erstes installiertes"
+
 msgid "every hour"
 msgstr "stündlich"
 
@@ -1288,20 +1348,20 @@ msgstr "Dateien werden geprüft"
 msgid "Reinstalling the altered packages"
 msgstr "Veränderte Pakete werden neu installiert"
 
-msgid "Repair the package management"
-msgstr "Paketverwaltung reparieren"
+msgid "Package management"
+msgstr "Paketverwaltung"
 
 msgid "Removes a stale lock, updates the keyring and the system."
 msgstr "Entfernt eine verwaiste Sperre, aktualisiert den Schlüsselbund und das System."
 
-msgid "Recreate the keyring"
-msgstr "Schlüsselbund neu anlegen"
+msgid "Keyring"
+msgstr "Schlüsselbund"
 
 msgid "Rebuilds the keyring from the keyring packages."
 msgstr "Baut den Schlüsselbund aus den Schlüsselbund-Paketen neu auf."
 
-msgid "Check the package files"
-msgstr "Paketdateien prüfen"
+msgid "Package files"
+msgstr "Paketdateien"
 
 msgid "Finds packages with missing or altered files."
 msgstr "Findet Pakete mit fehlenden oder veränderten Dateien."
@@ -1357,6 +1417,11 @@ msgstr ""
 "Zusammenführen erforderlich\n"
 
 msgid ""
+"Diff tool not installed\n"
+msgstr ""
+"Diff-Werkzeug nicht installiert\n"
+
+msgid ""
 "Update the firmware?\n"
 "Keep the device connected until done.\n"
 msgstr ""
@@ -1366,25 +1431,27 @@ msgstr ""
 msgid "Edit list"
 msgstr "Liste bearbeiten"
 
-msgid "Editing the mirror list"
-msgstr "Spiegelserver-Liste wird bearbeitet"
+msgid "Saving the mirror list"
+msgstr "Spiegelserver-Liste wird gespeichert"
 
 msgid "Checking"
 msgstr "Wird geprüft"
 
 msgid ""
-"Mirror list not edited\n"
-"Set $EDITOR or $SUDO_EDITOR.\n"
-msgstr ""
-"Spiegelserver-Liste nicht bearbeitet\n"
-"$EDITOR oder $SUDO_EDITOR setzen.\n"
-
-msgid ""
 "Mirror list without a server\n"
-"The list before is back.\n"
+"The list stays as it was.\n"
 msgstr ""
 "Spiegelserver-Liste ohne Server\n"
-"Die Liste von vorher ist wieder da.\n"
+"Die Liste bleibt unverändert.\n"
+
+msgid "Discard changes?"
+msgstr "Änderungen verwerfen?"
+
+msgid "The list stays as it was."
+msgstr "Die Liste bleibt unverändert."
+
+msgid "The changes are lost."
+msgstr "Die Änderungen gehen verloren."
 
 msgid "Ranking the mirrors"
 msgstr "Spiegelserver werden sortiert"
@@ -1409,6 +1476,18 @@ msgstr "Ausgabe"
 
 msgid "Main menu status"
 msgstr "Status im Hauptmenü"
+
+msgid "All"
+msgstr "Alle"
+
+msgid "Important"
+msgstr "Wichtige"
+
+msgid "Off"
+msgstr "Aus"
+
+msgid "updates, warnings and errors"
+msgstr "Updates, Warnungen und Fehler"
 
 msgid "Appearance"
 msgstr "Darstellung"

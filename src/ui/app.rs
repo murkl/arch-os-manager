@@ -6,9 +6,7 @@ use std::sync::mpsc::SyncSender;
 use ratatui::Frame;
 
 use super::target::Target;
-use super::{
-    Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, Shared, Style, draw, pages,
-};
+use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
 use crate::data::{self, features::Features};
 use crate::i18n::{self, Lang};
 use crate::script::{self, Failure, op, query};
@@ -20,6 +18,15 @@ pub struct App {
     next: PageId,
     pub ctx: Ctx,
     quit: bool,
+}
+
+/// The pages over the start page: one asked for, as the update from the tray, at once and
+/// waiting for its own value, else the splash.
+fn opening(start: Option<Target>, ctx: &mut Ctx) -> Vec<Box<dyn Page>> {
+    match start {
+        Some(target) => target.open(ctx),
+        None => vec![Box::new(pages::splash::SplashPage::new(ctx))],
+    }
 }
 
 impl App {
@@ -34,6 +41,8 @@ impl App {
             crate::warn!("settings.yaml not used: {e}");
         }
         script::configure(&settings, None);
+        // Read before the interface draws a time.
+        crate::data::zone();
         i18n::set(
             settings
                 .language
@@ -45,34 +54,16 @@ impl App {
         for e in &theme_errors {
             crate::warn!("theme skipped: {e}");
         }
-        let mut ctx = Ctx {
+        let ctx = Ctx::new(
+            tx.clone(),
+            wake.clone(),
             settings,
             settings_error,
-            settings_unsaved: None,
-            state: State::load(),
-            style: Style::new(&themes[0].colors, console),
+            State::load(),
+            (themes, theme_errors),
             console,
-            themes,
-            theme_errors,
-            shared: Shared::default(),
-            usage: None,
-            generation: 0,
-            authorized: false,
-            reload: false,
-            checking: None,
-            check: super::CHECK,
-            loads: Vec::new(),
-            load: 0,
-            cursor: Default::default(),
-            tx: tx.clone(),
-            wake: wake.clone(),
-            page: 0,
-            action: None,
-            grace: super::GRACE,
-            shown: (0, std::time::Instant::now()),
-        };
+        );
         sample(tx, wake);
-        ctx.style = Style::new(&ctx.theme().colors, console);
         let mut app = App {
             pages: Vec::new(),
             next: 0,
@@ -80,13 +71,9 @@ impl App {
             quit: false,
         };
         app.push(Box::new(pages::home::HomePage::new()));
-        if let Some(target) = start {
-            for page in target.open(&mut app.ctx) {
-                app.push(page);
-            }
+        for page in opening(start, &mut app.ctx) {
+            app.push(page);
         }
-        let splash = pages::splash::SplashPage::new(&app.ctx);
-        app.push(Box::new(splash));
         app
     }
 
@@ -354,7 +341,8 @@ impl App {
                     // which an install or a removal may just have changed.
                     let settings = self.ctx.settings.clone();
                     let probed = features.clone();
-                    std::thread::spawn(move || {
+                    // In order with the settings page applying them, and awaited before the exit.
+                    super::fetch::serial(move || {
                         if let Err(f) = crate::integration::apply(&settings, &probed) {
                             crate::warn!("menu entry and notification: {}", f.detail);
                         }
@@ -531,40 +519,17 @@ pub mod tests {
     /// An app without background loads, for pressing keys and reading the screen.
     pub fn app() -> (App, Terminal<TestBackend>) {
         let (tx, _rx) = std::sync::mpsc::sync_channel(crate::ui::QUEUE);
-        let (themes, _) = crate::theme::all();
-        let ctx = Ctx {
-            settings: Settings::default(),
-            settings_error: None,
-            settings_unsaved: None,
-            state: State::default(),
-            style: Style::new(
-                &themes
-                    .iter()
-                    .find(|t| t.id == crate::theme::DEFAULT)
-                    .unwrap()
-                    .colors,
-                false,
-            ),
-            console: false,
-            themes,
-            theme_errors: Vec::new(),
-            shared: Shared::default(),
-            usage: None,
-            generation: 0,
-            authorized: false,
-            reload: false,
-            checking: None,
-            check: std::time::Duration::ZERO,
-            loads: Vec::new(),
-            load: 0,
-            cursor: Default::default(),
+        let mut ctx = Ctx::new(
             tx,
-            wake: Arc::new(|| {}),
-            page: 0,
-            action: None,
-            grace: std::time::Duration::ZERO,
-            shown: (0, std::time::Instant::now()),
-        };
+            Arc::new(|| {}),
+            Settings::default(),
+            None,
+            State::default(),
+            (crate::theme::all().0, Vec::new()),
+            false,
+        );
+        ctx.check = std::time::Duration::ZERO;
+        ctx.grace = std::time::Duration::ZERO;
         let mut app = App {
             pages: Vec::new(),
             next: 0,
@@ -573,6 +538,32 @@ pub mod tests {
         };
         app.push(Box::new(pages::home::HomePage::new()));
         (app, Terminal::new(TestBackend::new(80, 30)).unwrap())
+    }
+
+    #[test]
+    fn a_page_asked_for_opens_without_the_splash() {
+        let (mut app, _) = app();
+        let top = |pages: Vec<Box<dyn Page>>| pages.last().map(|p| (p.title(), p.bare()));
+        let upgrade = opening(Some(Target::Upgrade), &mut app.ctx);
+        assert_eq!(top(upgrade), Some(("Update".into(), false)));
+        assert_eq!(
+            top(opening(None, &mut app.ctx)),
+            Some((String::new(), true))
+        );
+    }
+
+    /// The text drawn inverted, as the answer chosen is, trimmed.
+    pub fn filled(term: &Terminal<TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        let area = buf.area;
+        let cells = (area.top()..area.bottom())
+            .flat_map(|y| (area.left()..area.right()).map(move |x| (x, y)));
+        cells
+            .filter(|&p| buf[p].modifier.contains(ratatui::style::Modifier::REVERSED))
+            .map(|p| buf[p].symbol().to_string())
+            .collect::<String>()
+            .trim()
+            .to_string()
     }
 
     pub fn screen(app: &mut App, term: &mut Terminal<TestBackend>) -> String {
@@ -761,8 +752,7 @@ pub mod tests {
         shoot(&mut app, "home");
         press(&mut app, &[Key::Enter]);
         shoot(&mut app, "update");
-        let job =
-            || pages::run::Job::new(op::UPGRADE_RUN, Vec::new()).named(i18n::t("Install now"));
+        let job = || pages::run::Job::new(op::UPGRADE_RUN, Vec::new()).named(i18n::t("Install"));
         let output = ":: Starting full system upgrade...\r\n\
             :: Retrieving packages...\r\n\
             :: Processing package changes...\r\n\
@@ -953,7 +943,7 @@ pub mod tests {
         let (mut app, mut term) = app();
         example(&mut app);
         let colors = app.ctx.theme().colors;
-        app.ctx.style = Style::new(&colors, true);
+        app.ctx.style = crate::ui::Style::new(&colors, true);
         for stack in every_page(&mut app) {
             app.pages.truncate(1);
             for page in stack {
@@ -985,10 +975,23 @@ pub mod tests {
         }
     }
 
+    /// A check waits for the value it reads anew and the probe it hangs on, not for the news.
+    #[test]
+    fn a_check_waits_for_its_own_value_only() {
+        let (mut app, _) = app();
+        app.ctx.recheck(op::PACNEW_LIST);
+        app.ctx.reload = false;
+        let news = app.ctx.begin(Some(op::NEWS_FETCH), true);
+        assert!(!app.ctx.checking(), "the news load from afar");
+        let pacnew = app.ctx.begin(Some(op::PACNEW_LIST), false);
+        assert!(app.ctx.checking());
+        drop((news, pacnew));
+    }
+
     #[test]
     fn a_check_that_ended_shows_at_no_later_load() {
         let (mut app, _) = app();
-        app.ctx.recheck();
+        app.ctx.recheck(op::PACNEW_LIST);
         assert!(app.ctx.checking());
         app.ctx.reload = false;
         app.handle(Msg::Resize);
@@ -1127,6 +1130,9 @@ pub mod tests {
         assert!(shown.contains("⏎ run"), "{shown}");
         press(&mut app, &[Key::Down]);
         let shown = screen(&mut app, &mut term);
+        assert!(shown.contains("⏎ open"), "{shown}");
+        press(&mut app, &[Key::Down]);
+        let shown = screen(&mut app, &mut term);
         assert!(shown.contains("⏎ back"), "{shown}");
     }
 
@@ -1145,8 +1151,8 @@ pub mod tests {
         open(&mut app, run(Ok(())));
         let shown = screen(&mut app, &mut term);
         assert!(shown.contains("esc main menu"), "{shown}");
-        press(&mut app, &[Key::Enter]);
-        assert_eq!(app.pages.len(), 1, "Back, the only action offered");
+        press(&mut app, &[Key::End, Key::Enter]);
+        assert_eq!(app.pages.len(), 1, "Back, the last action offered");
         open(&mut app, Box::new(pages::services::ServicesPage::new()));
         open(&mut app, Box::new(pages::repair::RepairPage::new()));
         open(&mut app, run(Ok(())));

@@ -45,7 +45,7 @@ op_plan() {
 # with it every container set to restart. The socket is where systemd listens, writable for the
 # group docker.
 docker_plan() {
-    local socket usage images
+    local socket usage images df failed=""
     if ! docker --version >/dev/null 2>&1 || ! systemctl cat docker.service >/dev/null 2>&1; then
         return 0
     fi
@@ -59,11 +59,17 @@ docker_plan() {
         printf 'docker\tdenied\n'
         return 0
     fi
-    if ! usage="$(docker --host "unix://${socket}" system df --format json)" ||
-        ! images="$(docker --host "unix://${socket}" system df --verbose --format json)"; then
+    # Each takes Docker over a second, so both run at once.
+    scratch
+    docker --host "unix://${socket}" system df --format json >"${work}/df" 3>&- &
+    df=$!
+    images="$(docker --host "unix://${socket}" system df --verbose --format json)" || failed=1
+    wait "$df" || failed=1
+    if [ -n "$failed" ]; then
         printf 'docker\tfailed\n'
         return 0
     fi
+    usage="$(<"${work}/df")"
     printf 'docker\tready\n'
     tagged docker-df <<<"$usage"
     tagged docker-du <<<"$images"

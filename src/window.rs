@@ -652,6 +652,7 @@ fn keys(key: &Named, text: Option<&str>, modifiers: ModifiersState) -> Vec<Key> 
             NamedKey::PageDown => Key::PageDown,
             NamedKey::Home => Key::Home,
             NamedKey::End => Key::End,
+            NamedKey::Space if ctrl => Key::Ctrl(' '),
             NamedKey::Space => Key::Char(' '),
             _ => return Vec::new(),
         }),
@@ -1022,6 +1023,9 @@ pub mod tests {
         let c = Named::Character("c".into());
         assert_eq!(keys(&c, Some("\u{3}"), ctrl), [Key::Ctrl('c')]);
         assert_eq!(keys(&c, Some("c"), none), [Key::Char('c')]);
+        // As crossterm reads it in a terminal: NUL for a program that takes ctrl+space.
+        assert_eq!(keys(&named(NamedKey::Space), None, ctrl), [Key::Ctrl(' ')]);
+        assert_eq!(keys(&named(NamedKey::Space), None, none), [Key::Char(' ')]);
     }
 
     /// As wide as high, as the mark is: tools/logo.sh rasters for these cells.

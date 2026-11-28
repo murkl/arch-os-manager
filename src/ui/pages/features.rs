@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use super::run::{Job, start};
+use super::run::{Builds, Job, start};
 use crate::data::features::{self, Status};
 use crate::i18n::{t, tf};
 use crate::script::op;
@@ -26,6 +26,7 @@ fn status(s: &Status) -> (String, Tone) {
 fn group(id: &str) -> (&'static str, &'static str) {
     match id {
         "desktop" => (t("Desktop"), icon::APP),
+        "diff" => (t("Diff tools"), icon::PACNEW),
         _ => (t("Packages"), icon::PACKAGE),
     }
 }
@@ -154,8 +155,17 @@ impl Page for FeaturePage {
         ];
         let package = self.package.clone();
         let install_args = args.clone();
-        let unmet = features.unmet(&self.package);
         let helper = AUR_HELPERS.contains(&self.package.as_str());
+        // A helper is built from its PKGBUILD in the AUR.
+        let install_job = move || {
+            let job = Job::new(install, install_args.clone());
+            if helper {
+                job.builds(Builds::Named(install_args.clone()))
+            } else {
+                job
+            }
+        };
+        let unmet = features.unmet(&self.package);
         // A helper that no longer starts, as after a pacman update, is built anew in its place.
         let rebuild = state == Status::Broken && helper;
         let acts = if let (Status::Missing, Some(why)) = (&state, unmet) {
@@ -168,16 +178,16 @@ impl Page for FeaturePage {
         } else if state == Status::Missing {
             vec![
                 Act::new(t("Install"), move |ctx: &mut Ctx| {
-                    Flow::Push(start(Job::new(install, install_args.clone()), ctx))
+                    Flow::Push(start(install_job(), ctx))
                 })
-                .icon(icon::PACKAGE),
+                .icon(icon::INSTALL),
             ]
         } else {
             let mut acts = Vec::new();
             if rebuild {
                 acts.push(
                     Act::new(t("Rebuild"), move |ctx: &mut Ctx| {
-                        Flow::Push(start(Job::new(install, install_args.clone()), ctx))
+                        Flow::Push(start(install_job(), ctx))
                     })
                     .icon(icon::PACKAGE),
                 );
@@ -192,7 +202,7 @@ impl Page for FeaturePage {
                     };
                     Flow::Push(start(Job::new(remove, args.clone()).confirm(text), ctx))
                 })
-                .icon(icon::CLEANUP),
+                .icon(icon::REMOVE),
             );
             acts
         };
@@ -242,7 +252,7 @@ mod tests {
     fn lists_each_package_under_its_group() {
         let (mut app, _) = app();
         app.ctx.shared.features = Loaded::Ready(Features::parse(
-            "paru\tok\t2.1.0-1\ngnome-arch-update\tmissing\n@gnome\tok\n",
+            "paru\tok\t2.1.0-1\ngnome-arch-update\tmissing\nvim\tok\t9.1-1\n@gnome\tok\n",
         ));
         let mut term = Terminal::new(TestBackend::new(40, 16)).unwrap();
         crate::ui::app::tests::open(&mut app, Box::new(FeaturesPage::new(None)));
@@ -255,6 +265,11 @@ mod tests {
         assert!(lines[heading + 1].contains("paru") && lines[heading + 1].ends_with("2.1.0-1"));
         let desktop = lines.iter().position(|l| l.ends_with("Desktop")).unwrap();
         assert!(lines[desktop + 1].contains("gnome-arch-update"), "{shown}");
+        let diff = lines
+            .iter()
+            .position(|l| l.ends_with("Diff tools"))
+            .unwrap();
+        assert!(lines[diff + 1].contains("vim"), "{shown}");
     }
 
     /// Removing asks first and says what is lost: a package goes with pacman, an extension takes

@@ -36,7 +36,7 @@ impl Page for FirmwarePage {
         let mut acts = Vec::new();
         if list.is_empty() {
             body.push(done(t("The firmware is up to date.")));
-            acts.push(recheck(ctx));
+            acts.push(recheck(ctx, op::FIRMWARE_LIST));
         } else {
             let pairs: Vec<_> = list.iter().map(|f| (&*f.current, &*f.new)).collect();
             let change = changes(&pairs, ctx.style.glyphs.arrow);
@@ -57,7 +57,10 @@ impl Page for FirmwarePage {
             ));
             acts.push(
                 Act::new(t("Update now"), |ctx: &mut Ctx| {
-                    Flow::Push(start(Job::new(op::FIRMWARE_UPDATE, Vec::new()), ctx))
+                    Flow::Push(start(
+                        Job::new(op::FIRMWARE_UPDATE, Vec::new()).named(t("Update")),
+                        ctx,
+                    ))
                 })
                 .icon(icon::FIRMWARE),
             );

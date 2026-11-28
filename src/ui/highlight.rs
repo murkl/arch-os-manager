@@ -23,6 +23,45 @@ pub fn bash(text: &str) -> Vec<Vec<Span>> {
     text.lines().map(line).collect()
 }
 
+/// An edited PKGBUILD against the one it came from, as a diff marks it: `+` before a line the
+/// edit added, `-` before one it took out, in muted text.
+pub fn changed(old: &str, new: &str) -> Vec<Vec<Span>> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    // The length of the longest common run of lines from each pair of places on.
+    let mut common = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            common[i][j] = match a[i] == b[j] {
+                true => common[i + 1][j + 1] + 1,
+                false => common[i + 1][j].max(common[i][j + 1]),
+            };
+        }
+    }
+    let marked = |mark: &str, tone: Tone, rest: Vec<Span>| {
+        let mut spans = vec![(mark.to_string(), tone, true)];
+        spans.extend(rest);
+        spans
+    };
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push(marked("  ", Tone::Normal, line(b[j])));
+            (i, j) = (i + 1, j + 1);
+        } else if j < b.len() && (i == a.len() || common[i][j + 1] >= common[i + 1][j]) {
+            out.push(marked("+ ", Tone::Ok, line(b[j])));
+            j += 1;
+        } else {
+            out.push(marked(
+                "- ",
+                Tone::Error,
+                vec![(a[i].to_string(), Tone::Muted, false)],
+            ));
+            i += 1;
+        }
+    }
+    out
+}
+
 fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
     if text.is_empty() {
         return;
@@ -33,7 +72,7 @@ fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
     }
 }
 
-fn line(src: &str) -> Vec<Span> {
+pub fn line(src: &str) -> Vec<Span> {
     let mut out = Vec::new();
     let indent = src.len() - src.trim_start().len();
     push(&mut out, &src[..indent], Tone::Normal, false);
@@ -224,6 +263,16 @@ mod tests {
                 .iter()
                 .any(|(t, tone)| t == "'https://x/y'" && *tone == Tone::Ok)
         );
+    }
+
+    #[test]
+    fn an_edit_marks_what_it_added_and_took_out() {
+        let marks: Vec<String> = changed("a\nb\nc\n", "a\nx\nc\nd\n")
+            .into_iter()
+            .map(|l| l.into_iter().map(|(t, ..)| t).collect())
+            .collect();
+        assert_eq!(marks, ["  a", "+ x", "- b", "  c", "+ d"]);
+        assert!(changed("a\n", "a\n").iter().all(|l| l[0].0 == "  "));
     }
 
     #[test]

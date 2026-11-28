@@ -8,6 +8,7 @@ pub mod news;
 pub mod packages;
 pub mod pacnew;
 pub mod repair;
+pub mod review;
 pub mod run;
 pub mod services;
 pub mod settings;

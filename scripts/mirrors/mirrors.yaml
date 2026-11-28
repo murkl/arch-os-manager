@@ -5,8 +5,10 @@ ops:
     title: Ranking the mirrors
     root: true
     needs: [reflector]
-  edit:
-    title: Editing the mirror list
+  read:
+    title: Reading the mirror list
+  save:
+    title: Saving the mirror list
     root: true
 errors:
   10: |
@@ -16,8 +18,5 @@ errors:
     reflector failed
     journalctl -u reflector
   12: |
-    Mirror list not edited
-    Set $EDITOR or $SUDO_EDITOR.
-  13: |
     Mirror list without a server
-    The list before is back.
+    The list stays as it was.

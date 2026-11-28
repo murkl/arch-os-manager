@@ -9,7 +9,7 @@ use super::icon;
 use super::list::{Lead, List, Picked, Row, draw_row};
 use super::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 use crate::i18n::t;
-use crate::script::Failure;
+use crate::script::{Failure, Op};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
@@ -131,12 +131,9 @@ impl Detail {
             .map_or(0, |at| at + 1);
     }
 
-    pub fn focus(&mut self, index: usize) {
-        self.list.focus(&index);
-    }
-
     pub fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        let scroll_only = self.acts.is_empty();
+        // One action leaves nothing to choose.
+        let scroll_only = self.acts.len() <= 1;
         match key.nav(false) {
             Some(Nav::PageUp) => self.scroll = self.scroll.saturating_sub(self.page.max(1)),
             Some(Nav::PageDown) => self.scroll += self.page.max(1),
@@ -184,17 +181,18 @@ impl Detail {
 
     pub fn hints(&self) -> Vec<(&'static str, Does)> {
         let mut h = Vec::new();
-        if self.acts.is_empty() {
-            if self.overflow {
-                h.push(("↑↓", Does::Scroll));
-            }
-        } else {
-            h.push(("↑↓", Does::Choose));
+        let choose = self.acts.len() > 1;
+        match (choose, self.overflow) {
+            (true, _) => h.push(("↑↓", Does::Choose)),
+            (false, true) => h.push(("↑↓", Does::Scroll)),
+            (false, false) => {}
+        }
+        if !self.acts.is_empty() {
             let at = self.list.selected().and_then(|r| r.id).unwrap_or(0);
             h.push(("⏎", self.acts[at].does));
-            if self.overflow {
-                h.push(("⇞⇟", Does::Scroll));
-            }
+        }
+        if choose && self.overflow {
+            h.push(("⇞⇟", Does::Scroll));
         }
         h.push(("esc", Does::Back));
         h
@@ -396,11 +394,11 @@ pub fn failure(f: &Failure) -> Vec<Block> {
     b
 }
 
-/// The action that reads the page's values anew, off while something loads.
-pub fn recheck(ctx: &Ctx) -> Act {
+/// The action that reads the page's value, which `op` reads, anew, off while something loads.
+pub fn recheck(ctx: &Ctx, op: Op) -> Act {
     let busy = ctx.busy().then(|| t("checking").to_string());
-    Act::new(t("Check again"), |ctx: &mut Ctx| {
-        ctx.recheck();
+    Act::new(t("Check again"), move |ctx: &mut Ctx| {
+        ctx.recheck(op);
         Flow::Stay
     })
     .icon(icon::UPDATE)
@@ -502,6 +500,25 @@ mod tests {
         d.set(vec![Block::Text("short".into(), Tone::Normal)], Vec::new());
         drawn(&mut d, area, &app.ctx);
         assert_eq!(d.hints(), [("esc", Does::Back)], "nothing to scroll");
+    }
+
+    /// With one action there is nothing to choose: the arrows scroll the facts.
+    #[test]
+    fn with_one_action_the_arrows_scroll() {
+        let (mut app, _) = crate::ui::app::tests::app();
+        let mut d = Detail::default();
+        let body = (0..50)
+            .map(|i| Block::Text(format!("line {i}"), Tone::Normal))
+            .collect();
+        d.set(body, vec![Act::new("Go", |_| Flow::Stay)]);
+        let area = Rect::new(2, 0, 30, 10);
+        drawn(&mut d, area, &app.ctx);
+        d.key(Key::Down, &mut app.ctx);
+        assert!(drawn(&mut d, area, &app.ctx)[0].contains("line 1"));
+        assert_eq!(
+            d.hints(),
+            [("↑↓", Does::Scroll), ("⏎", Does::Run), ("esc", Does::Back)]
+        );
     }
 
     #[test]

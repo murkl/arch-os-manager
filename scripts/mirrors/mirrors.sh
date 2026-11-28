@@ -19,24 +19,18 @@ op_rank() {
     if [ "$(systemctl show --property=ConditionResult --value reflector.service)" = no ]; then exit 10; fi
 }
 
-# The editor of the person, else nano, which names its keys, on the terminal.
-# sudoedit edits a copy and puts it back, so the editor itself runs unprivileged.
-# A list without a server would stop every update, so the one before comes back.
-op_edit() {
-    local status=0
-    if [ -z "${SUDO_EDITOR:-${VISUAL:-${EDITOR:-}}}" ] && command -v nano >/dev/null; then
-        export SUDO_EDITOR=nano
-    fi
+op_read() {
+    cat -- "$list"
+}
+
+# A list without a server would stop every update, so it is not written. The new
+# list lies beside the old one and takes its place in one rename.
+op_save() {
     scratch
-    cp -- "$list" "${work}/before"
-    printf 'terminal\ton\n' >&3
-    sudo -e -- "$list" || status=$?
-    printf 'terminal\toff\n' >&3
-    [ "$status" = 0 ] || exit 12
-    if ! grep -Eq '^[[:space:]]*Server[[:space:]]*=' "$list"; then
-        sudo install -m 644 -T -- "${work}/before" "$list"
-        exit 13
-    fi
+    printf '%s' "$1" >"${work}/list"
+    grep -Eq '^[[:space:]]*Server[[:space:]]*=' "${work}/list" || exit 12
+    sudo install -m 644 -T -- "${work}/list" "${list}.new"
+    sudo mv -f -- "${list}.new" "$list"
 }
 
 operation "$@"

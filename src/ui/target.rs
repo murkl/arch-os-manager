@@ -26,6 +26,7 @@ pub enum Target {
     Status,
     AurHelper,
     AurReview,
+    DiffTool,
     Output,
     Flatpak,
     Notifications,
@@ -60,6 +61,7 @@ pub const SETTINGS: &[&[Target]] = &[
     &[
         Target::AurHelper,
         Target::AurReview,
+        Target::DiffTool,
         Target::Flatpak,
         Target::Notifications,
         Target::Desktop,
@@ -88,6 +90,7 @@ pub const ALL: &[Target] = &[
     Target::Output,
     Target::AurHelper,
     Target::AurReview,
+    Target::DiffTool,
     Target::Flatpak,
     Target::Notifications,
     Target::Desktop,
@@ -117,6 +120,7 @@ impl Target {
             Target::Status => "status",
             Target::AurHelper => "aur-helper",
             Target::AurReview => "aur-review",
+            Target::DiffTool => "diff-tool",
             Target::Output => "output",
             Target::Flatpak => "flatpak",
             Target::Notifications => "notifications",
@@ -150,6 +154,7 @@ impl Target {
             Target::Status => t("Main menu status"),
             Target::AurHelper => t("AUR helper"),
             Target::AurReview => t("AUR review"),
+            Target::DiffTool => t("Diff tool"),
             Target::Output => t("Output"),
             Target::Flatpak => t("Flatpak updates"),
             Target::Notifications => t("Update notification"),
@@ -180,6 +185,7 @@ impl Target {
             Target::Status => icon::STATUS,
             Target::AurHelper => icon::ARCH,
             Target::AurReview => icon::CODE,
+            Target::DiffTool => icon::PACNEW,
             Target::Output => icon::COMMAND,
             Target::Flatpak => icon::APP,
             Target::Notifications => icon::NOTIFICATION,
@@ -258,6 +264,7 @@ impl Target {
             Target::Language
             | Target::Theme
             | Target::AurHelper
+            | Target::DiffTool
             | Target::Output
             | Target::Notifications
                 if self.lacks(ctx).is_none() =>

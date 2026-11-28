@@ -16,6 +16,13 @@ pub mod usage;
 pub mod vercmp;
 pub mod versions;
 
+/// The local time zone, read once at the start: jiff reads it anew from disk every few
+/// minutes, and the thread of the interface reads no file after the start.
+pub fn zone() -> &'static jiff::tz::TimeZone {
+    static ZONE: std::sync::OnceLock<jiff::tz::TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(jiff::tz::TimeZone::system)
+}
+
 use crate::i18n::{t, tf};
 
 /// `8.08 MiB` as bytes, as pacman prints sizes.
@@ -60,7 +67,7 @@ pub fn ago(then: jiff::Timestamp) -> String {
 
 /// A local date as `2026-10-15`.
 pub fn date(then: jiff::Timestamp) -> String {
-    then.to_zoned(jiff::tz::TimeZone::system())
+    then.to_zoned(zone().clone())
         .strftime("%Y-%m-%d")
         .to_string()
 }
