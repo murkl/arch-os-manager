@@ -29,7 +29,7 @@ make banner       # docs/banner.png, needs chromium, imagemagick, ttf-firacode-n
 | `locales/de.po` | German, English is in the code |
 | `themes/`, `aur/PKGBUILD` | Themes, AUR package |
 
-### A New Operation
+## A New Operation
 
 1. `op_<name>` in `scripts/<area>/<area>.sh`. A new area is a folder whose script sources `lib.sh` first and ends with `operation "$@"`
 2. Its entry under `ops` in `<area>.yaml`, at least `title`
