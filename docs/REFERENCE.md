@@ -17,44 +17,22 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 
 ## Keys
 
-Each page names its keys in the footer. Held keys repeat only to move or type.
-
-### Everywhere
+Each page names its keys in the footer.
 
 | Key | Does |
 |---|---|
-| **↑↓**, **j k** | Choose |
-| **⇞⇟**, wheel | Scroll |
-| **⏎**, **l**, **→** | What the footer names |
-| **esc**, **backspace**, **h**, **←** | Back |
-| **f**, **/** | Filter, in the main menu across everything |
-| **g G**, **home end** | First, last |
-| **q** | Quit |
-| **ctrl+c** | Quit, in a run ask to stop |
+| `↑` `↓` | Choose, also `j` `k` |
+| `⏎` | Open, also `l` |
+| `esc` | Back, also `backspace` `h` |
+| `f` | Filter, search in the main menu |
+| `tab` | Mark, read, details of a run |
+| `e` | Edit a PKGBUILD |
+| `x` | Hide a log message |
+| `r` | Reload the main menu |
+| `q` | Quit |
+| `ctrl+c` | Quit, in a run stop |
 
-### On a Page
-
-| Key | Does |
-|---|---|
-| **tab** | Run: details or compact view. Packages, clean-up: mark. News: read or unread |
-| **← →**, **h l** | Yes or no question: choose |
-| **e** | AUR review: edit a PKGBUILD |
-| **ctrl+s** | Editor: save |
-| **x** | System log: hide a message |
-| **r** | Main menu: reload |
-
-### In a Text Box
-
-| Key | Does |
-|---|---|
-| **← →**, **home end** | Move the cursor |
-| **ctrl+← →** | Move by word |
-| **backspace**, **delete** | Delete left, right |
-| **ctrl+backspace**, **ctrl+w** | Delete the word left |
-| **ctrl+u** | Delete to the start |
-| **esc** | Close |
-
-In the details of a run, every key but **ctrl+c** goes to the program.
+In the details of a run, every key but `ctrl+c` goes to the program.
 
 ## Main Menu
 
@@ -70,7 +48,7 @@ Below 75 % it shows as success, below 90 % as warning, else as error.
 
 ## Runs
 
-A run shows its step and pacman's progress, **tab** the running command and its terminal.
+A run shows its step and pacman's progress, `tab` the running command and its terminal.
 
 <p align="center"><img src="screenshots/run.png" width="100%" alt="An update under way: its step, the progress bar and the package being upgraded"><br><sub><b>Run</b> · step and progress</sub></p>
 
@@ -112,7 +90,7 @@ An update runs the repositories, the AUR, then Flatpak.
 |---|---|
 | Install | Refused while the package lists are newer than the system |
 | Foreign package | Named when the AUR does not know it |
-| AUR build | Every PKGBUILD shown first, **e** edits one |
+| AUR build | Every PKGBUILD shown first, `e` edits one |
 | Edited PKGBUILD | Built with makepkg from the AUR snapshot |
 
 Patches and install files of a snapshot are not shown.
@@ -143,7 +121,7 @@ An entry that cannot be undone asks first.
 
 ## Clean-Up
 
-**tab** marks a part, `settings.yaml` keeps the choice, **Remove now** removes the marked parts.
+`tab` marks a part, `settings.yaml` keeps the choice, **Remove now** removes the marked parts.
 
 | Part | Removes | Default |
 |---|---|---|
