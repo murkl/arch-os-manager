@@ -83,22 +83,38 @@ fn visible(target: Target, ctx: &Ctx) -> bool {
     target != Target::Reboot || ctx.shared.system.ready().is_some_and(|s| s.reboot)
 }
 
+/// A row's state from its value: what `ready` makes of it, else that it loads, is unknown or
+/// needs a package.
+fn state<T>(
+    value: &Loaded<T>,
+    ready: impl FnOnce(&T) -> (String, Tone),
+    ctx: &Ctx,
+) -> (String, Tone, bool) {
+    match value {
+        Loaded::Ready(v) => {
+            let (text, tone) = ready(v);
+            (text, tone, false)
+        }
+        Loaded::Loading => ctx.loading(),
+        Loaded::Failed(_) => (t("unknown").into(), Tone::Muted, false),
+        Loaded::Missing(p) => (tf("needs {package}", &[("package", p)]), Tone::Muted, true),
+    }
+}
+
 fn count<T>(
     value: &Loaded<Vec<T>>,
     some: impl Fn(usize) -> (String, Tone),
     none: (String, Tone),
     ctx: &Ctx,
 ) -> (String, Tone, bool) {
-    match value {
-        Loaded::Loading => ctx.loading(),
-        Loaded::Ready(v) if v.is_empty() => (none.0, none.1, false),
-        Loaded::Ready(v) => {
-            let (text, tone) = some(v.len());
-            (text, tone, false)
-        }
-        Loaded::Failed(_) => (t("unknown").into(), Tone::Muted, false),
-        Loaded::Missing(p) => (tf("needs {package}", &[("package", p)]), Tone::Muted, true),
-    }
+    state(
+        value,
+        |v| match v.len() {
+            0 => none,
+            n => some(n),
+        },
+        ctx,
+    )
 }
 
 /// What a row says about its part of the system right now.
@@ -106,20 +122,16 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
     let s = &ctx.shared;
     let nothing = (String::new(), Tone::Muted);
     match target {
-        Target::Upgrade => match &s.updates {
-            // Up to date only where every source said so.
-            Loaded::Ready(p) if p.updates.is_empty() && !p.failed.is_empty() => {
-                (t("unknown").into(), Tone::Muted, false)
-            }
-            Loaded::Ready(p) if p.updates.is_empty() => (t("up to date").into(), Tone::Ok, false),
-            Loaded::Ready(p) => {
-                let n = p.updates.len();
-                (tn("{n} update", "{n} updates", n, &[]), Tone::Accent, false)
-            }
-            Loaded::Loading => ctx.loading(),
-            Loaded::Failed(_) => (t("unknown").into(), Tone::Muted, false),
-            Loaded::Missing(p) => (tf("needs {package}", &[("package", p)]), Tone::Muted, true),
-        },
+        Target::Upgrade => state(
+            &s.updates,
+            |p| match p.updates.len() {
+                // Up to date only where every source said so.
+                0 if !p.failed.is_empty() => (t("unknown").into(), Tone::Muted),
+                0 => (t("up to date").into(), Tone::Ok),
+                n => (tn("{n} update", "{n} updates", n, &[]), Tone::Accent),
+            },
+            ctx,
+        ),
         Target::Reboot => (t("required").into(), Tone::Warn, false),
         Target::News => match &s.news {
             Loaded::Ready((items, offline)) => {
@@ -135,26 +147,27 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             _ => (t("offline").into(), Tone::Muted, false),
         },
         Target::Packages => count(&s.installed, |n| (n.to_string(), Tone::Muted), nothing, ctx),
-        Target::Services => match &s.services {
-            Loaded::Ready(all) => match all.iter().filter(|x| x.failed()).count() {
-                0 => (all.len().to_string(), Tone::Muted, false),
-                n => (tf("{n} failed", &[("n", &n)]), Tone::Error, false),
+        Target::Services => state(
+            &s.services,
+            |all| match all.iter().filter(|x| x.failed()).count() {
+                0 => (all.len().to_string(), Tone::Muted),
+                n => (tf("{n} failed", &[("n", &n)]), Tone::Error),
             },
-            other => count(other, |_| nothing.clone(), nothing.clone(), ctx),
-        },
-        Target::Log => match &s.journal {
-            Loaded::Ready(all) => match journal::visible(all, &ctx.settings.hidden_log).count() {
-                0 => (String::new(), Tone::Muted, false),
-                n => (tn("{n} error", "{n} errors", n, &[]), Tone::Warn, false),
+            ctx,
+        ),
+        Target::Log => state(
+            &s.journal,
+            |all| match journal::visible(all, &ctx.settings.hidden_log).count() {
+                0 => (String::new(), Tone::Muted),
+                n => (tn("{n} error", "{n} errors", n, &[]), Tone::Warn),
             },
-            other => count(other, |_| nothing.clone(), nothing.clone(), ctx),
-        },
-        Target::Cleanup => match &s.cleanup {
-            Loaded::Ready(plan) => (super::cleanup::total(plan, ctx), Tone::Muted, false),
-            Loaded::Loading => ctx.loading(),
-            Loaded::Failed(_) => (t("unknown").into(), Tone::Muted, false),
-            Loaded::Missing(p) => (tf("needs {package}", &[("package", p)]), Tone::Muted, true),
-        },
+            ctx,
+        ),
+        Target::Cleanup => state(
+            &s.cleanup,
+            |plan| (super::cleanup::total(plan, ctx), Tone::Muted),
+            ctx,
+        ),
         Target::Pacnew => count(
             &s.pacnew,
             |n| (tf("{n} open", &[("n", &n)]), Tone::Warn),
@@ -221,8 +234,7 @@ impl Page for HomePage {
                 return Flow::Stay;
             }
             ctx.reload();
-            self.settle = true;
-            return Flow::Push(Box::new(super::splash::SplashPage::new(ctx)));
+            return Flow::Stay;
         }
         let was_typing = self.list.typing();
         let picked = self.list.key(key);
@@ -394,10 +406,11 @@ mod tests {
     }
 
     #[test]
-    fn r_reloads_behind_the_splash() {
+    fn r_reloads_in_place() {
         let (mut app, _) = crate::ui::app::tests::app();
+        app.ctx.reload = false;
         let flow = HomePage::new().key(Key::Char('r'), &mut app.ctx);
-        assert!(matches!(flow, Flow::Push(page) if page.bare()));
+        assert!(matches!(flow, Flow::Stay));
         assert!(app.ctx.busy());
         let again = HomePage::new().key(Key::Char('r'), &mut app.ctx);
         assert!(
@@ -436,10 +449,10 @@ mod tests {
             cursor(&mut page, &mut app.ctx).contains("Update"),
             "nor does coming back"
         );
-        assert!(matches!(
-            page.key(Key::Char('r'), &mut app.ctx),
-            Flow::Push(_)
-        ));
-        assert!(cursor(&mut page, &mut app.ctx).contains("Restart"));
+        assert!(matches!(page.key(Key::Char('r'), &mut app.ctx), Flow::Stay));
+        assert!(
+            cursor(&mut page, &mut app.ctx).contains("Update"),
+            "nor does a reload"
+        );
     }
 }

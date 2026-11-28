@@ -4,32 +4,22 @@
 # Each argument is package=command: a command that answers works, a function of
 # these scripts tells by itself. An argument @name asks for the fact of that
 # name. All are asked at once, as some take a while to answer, and told in the
-# order given. pacman names the versions in one call.
+# order given.
 op_probe() {
-    local pair name version line n=0
-    local -a packages=()
-    local -A versions=()
+    local pair n=0
     scratch
     for pair in "$@"; do
         probe "$pair" >"${work}/${n}" 3>&- &
         n=$((n + 1))
-        if [[ "$pair" != @* ]]; then packages+=("${pair%%=*}"); fi
     done
-    if [ "${#packages[@]}" -gt 0 ]; then
-        while read -r name version; do versions[$name]="$version"; done < <(pacman -Q -- "${packages[@]}" 2>/dev/null)
-    fi
     wait
-    for ((n = 0; n < $#; n++)); do
-        line="$(<"${work}/${n}")"
-        if [[ "$line" == *$'\tok\t+' ]]; then line="${line%+}${versions[${line%%$'\t'*}]-}"; fi
-        printf '%s\n' "$line"
-    done
+    for ((n = 0; n < $#; n++)); do printf '%s\n' "$(<"${work}/${n}")"; done
 }
 
-# One of them: its line, and a `+` in place of the version of a command that
-# answered.
+# One of them: its line, with the version of a command that answered. pacman
+# names the package that provides it, as paru-bin for paru.
 probe() {
-    local pair="$1" package argv
+    local pair="$1" package argv version
     if [[ "$pair" == @* ]]; then
         if "fact_${pair#@}"; then printf '%s\tok\n' "$pair"; else printf '%s\tmissing\n' "$pair"; fi
         return 0
@@ -41,13 +31,19 @@ probe() {
     elif ! command -v "${argv[0]}" >/dev/null; then
         printf '%s\tmissing\n' "$package"
     elif timeout 10 "${argv[@]}" </dev/null >/dev/null 2>&1; then
-        printf '%s\tok\t+\n' "$package"
+        version="$(pacman -Q -- "$package" 2>/dev/null)" || version=""
+        printf '%s\tok\t%s\n' "$package" "${version#* }"
     else
         printf '%s\tbroken\n' "$package"
     fi
 }
 
-# A desktop is installed: a display manager has a session to offer.
+# kdiff3 answers --version in a dialog where stderr is no terminal, as in its
+# main.cpp of 1.12.
+kdiff3_found() {
+    command -v kdiff3 >/dev/null
+}
+
 fact_desktop() {
     local sessions=(/usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop)
     [ "${#sessions[@]}" -gt 0 ]
@@ -75,6 +71,9 @@ op_install() {
         scratch
         fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/${package}.tar.gz" >"${work}/snapshot.tar.gz" || exit 10
         tar -xzf "${work}/snapshot.tar.gz" -C "$work"
+        if [ -n "${sm_pkgbuilds[$package]+set}" ]; then
+            printf '%s' "${sm_pkgbuilds[$package]}" >"${work}/${package}/PKGBUILD"
+        fi
         if asks; then yes=(); else yes=(--noconfirm); fi
         (cd "${work}/${package}" && makepkg --syncdeps --install --rmdeps "${yes[@]}")
         ;;

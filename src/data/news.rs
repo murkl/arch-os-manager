@@ -24,7 +24,7 @@ pub fn parse(xml: &str) -> Result<Vec<Item>, String> {
             };
             let date = jiff::fmt::rfc2822::parse(&text("pubDate"))
                 .map(|z| {
-                    z.with_time_zone(jiff::tz::TimeZone::system())
+                    z.with_time_zone(super::zone().clone())
                         .strftime("%Y-%m-%d")
                         .to_string()
                 })

@@ -133,7 +133,7 @@ impl Writer {
 }
 
 pub fn init(path: &Path) -> std::io::Result<()> {
-    let writer = Writer::spawn(Log::open(path)?, jiff::tz::TimeZone::system());
+    let writer = Writer::spawn(Log::open(path)?, crate::data::zone().clone());
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
     Ok(())
 }

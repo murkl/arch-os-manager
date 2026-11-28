@@ -3,6 +3,7 @@
 mod app;
 mod detail;
 mod draw;
+mod editor;
 mod fetch;
 mod gauge;
 mod highlight;
@@ -299,6 +300,7 @@ pub enum Does {
     OpenMarked(usize),
     Run,
     Answer,
+    Edit,
     Use,
     Hide,
     Show,
@@ -312,7 +314,10 @@ pub enum Does {
     CloseSearch,
     CloseFilter,
     ClearSearch,
+    /// Closes a question over the page.
+    Close,
     Reload,
+    Save,
     /// Closes the page. The app names it `Menu` where that leads to the start page.
     Back,
     Menu,
@@ -330,6 +335,7 @@ impl Does {
             Does::Open => t("open"),
             Does::Run => t("run"),
             Does::Answer => t("answer"),
+            Does::Edit => t("edit"),
             Does::Use => t("use"),
             Does::Hide => t("hide"),
             Does::Show => t("show"),
@@ -342,8 +348,10 @@ impl Does {
             Does::Filter => t("filter"),
             Does::CloseSearch => t("close search"),
             Does::CloseFilter => t("close filter"),
+            Does::Close => t("close"),
             Does::ClearSearch => t("clear search"),
             Does::Reload => t("reload"),
+            Does::Save => t("save"),
             Does::Back => t("back"),
             Does::Menu => t("main menu"),
             Does::Stop => t("stop"),
@@ -470,6 +478,16 @@ struct Load {
     remote: bool,
 }
 
+/// The theme the settings name, else the default, else the first there is.
+fn chosen<'a>(themes: &'a [Theme], settings: &Settings) -> &'a Theme {
+    let id = settings.theme.as_deref().unwrap_or(crate::theme::DEFAULT);
+    themes
+        .iter()
+        .find(|t| t.id == id)
+        .or_else(|| themes.iter().find(|t| t.id == crate::theme::DEFAULT))
+        .unwrap_or(&themes[0])
+}
+
 pub struct Ctx {
     pub settings: Settings,
     /// Why settings.yaml was not used. It is then never written.
@@ -491,8 +509,9 @@ pub struct Ctx {
     /// The password was proven, or is not needed, this session.
     pub authorized: bool,
     reload: bool,
-    /// Since when a check asked for shows, and for how long at least. `CHECK`, none in tests.
-    checking: Option<Instant>,
+    /// Since when a check asked for shows and what it reads anew, and for how long at least.
+    /// `CHECK`, none in tests.
+    checking: Option<(Instant, Op)>,
     check: Duration,
     /// Jobs reading shared values or writing settings, oldest first.
     loads: Vec<Load>,
@@ -511,6 +530,45 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    /// Styled by the theme the settings choose, nothing loaded yet.
+    fn new(
+        tx: SyncSender<Msg>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        settings: Settings,
+        settings_error: Option<String>,
+        state: State,
+        (themes, theme_errors): (Vec<Theme>, Vec<String>),
+        console: bool,
+    ) -> Ctx {
+        let style = Style::new(&chosen(&themes, &settings).colors, console);
+        Ctx {
+            settings,
+            settings_error,
+            settings_unsaved: None,
+            state,
+            themes,
+            theme_errors,
+            style,
+            console,
+            shared: Shared::default(),
+            usage: None,
+            generation: 0,
+            authorized: false,
+            reload: false,
+            checking: None,
+            check: CHECK,
+            loads: Vec::new(),
+            load: 0,
+            tx,
+            wake,
+            page: 0,
+            action: None,
+            cursor: Default::default(),
+            grace: GRACE,
+            shown: (0, Instant::now()),
+        }
+    }
+
     /// Runs a job off the drawing thread and tells the page that started it once it is done.
     /// The result goes through the page's own channel: a `Fetch` or a `Task`.
     pub fn spawn(&self, job: impl FnOnce() + Send + 'static) {
@@ -568,15 +626,18 @@ impl Ctx {
     }
 
     /// A reload the person asked for: the page shows that it checks, for `CHECK` at least.
-    pub fn recheck(&mut self) {
+    pub fn recheck(&mut self, op: Op) {
         self.reload();
-        self.checking = Some(Instant::now());
+        self.checking = Some((Instant::now(), op));
     }
 
-    /// Whether a check asked for is under way or just ended.
+    /// Whether a check asked for is under way or just ended: its value or the probe it waits for
+    /// is read anew.
     pub fn checking(&self) -> bool {
-        self.checking
-            .is_some_and(|since| self.busy() || since.elapsed() < self.check)
+        self.checking.is_some_and(|(since, value)| {
+            let reads = |l: &Load| l.op == Some(value) || l.op == Some(script::op::FEATURES_PROBE);
+            self.reload || self.loads.iter().any(reads) || since.elapsed() < self.check
+        })
     }
 
     /// Something loads in the background.
@@ -639,20 +700,17 @@ impl Ctx {
     }
 
     pub fn theme(&self) -> &Theme {
-        let id = self
-            .settings
-            .theme
-            .as_deref()
-            .unwrap_or(crate::theme::DEFAULT);
-        self.themes
-            .iter()
-            .find(|t| t.id == id)
-            .or_else(|| self.themes.iter().find(|t| t.id == crate::theme::DEFAULT))
-            .unwrap_or(&self.themes[0])
+        chosen(&self.themes, &self.settings)
     }
 
     pub fn features(&self) -> Option<&Features> {
         self.shared.features.ready()
+    }
+
+    /// The diff tool the settings choose among those installed, none while unknown.
+    pub fn diff_tool(&self) -> Option<&'static str> {
+        self.features()?
+            .diff_tool(self.settings.diff_tool.as_deref())
     }
 
     /// Whether a script can run here, unknown while the packages are still being checked.

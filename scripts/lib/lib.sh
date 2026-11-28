@@ -32,6 +32,18 @@ operation() {
         exit 2
     fi
     shift
+    # PKGBUILDs the person edited come first, each as --pkgbuild <base> <text>.
+    declare -ga sm_bases=() sm_built=()
+    declare -gA sm_pkgbuilds=()
+    while [ "${1:-}" = --pkgbuild ]; do
+        if [ $# -lt 3 ]; then
+            echo "--pkgbuild needs a base and a text" >&2
+            exit 2
+        fi
+        sm_bases+=("$2")
+        sm_pkgbuilds["$2"]="$3"
+        shift 3
+    done
     sm_hold
     sm_sudo
     sm_commands
@@ -175,22 +187,63 @@ aur() {
     "$SM_AUR" "$@"
 }
 
-# The helper on AUR packages. With its review, on unless $SM_AUR_REVIEW is off,
-# and in verbose output, the person answers it on the terminal, which the
-# runtime shows from the line `terminal on` on fd 3 until `terminal off`. Else
-# it goes without the review and the menus a run cannot answer.
+# The helper on AUR packages, without its own review: the interface shows the
+# PKGBUILDs before. One the person edited is built first, and the helper leaves
+# its packages out, so with nothing left after `--` it does not run.
 aur_sync() {
+    local base arg
+    local -a args=()
+    if [ "${#sm_bases[@]}" -gt 0 ]; then scratch; fi
+    for base in "${sm_bases[@]}"; do aur_edited "$base" || return; done
+    for arg; do
+        if [[ " ${sm_built[*]} " != *" ${arg#aur/} "* ]]; then args+=("$arg"); fi
+    done
+    if [ "${#sm_bases[@]}" -gt 0 ] && [ "${args[-1]}" = -- ]; then return 0; fi
+    aur_helper "${args[@]}"
+}
+
+# The helper without its review. In verbose output the person answers its menus
+# on the terminal, which the runtime shows from the line `terminal on` on fd 3
+# until `terminal off`.
+aur_helper() {
     local status=0
-    if asks || [ "${SM_AUR_REVIEW:-on}" != off ]; then
-        printf 'terminal\ton\n' >&3
-        aur "$@" || status=$?
-        printf 'terminal\toff\n' >&3
-        return "$status"
-    fi
+    local -a skip
     case "$SM_AUR" in
-    paru) aur --skipreview "$@" ;;
-    yay) aur --answerclean None --answerdiff None --answeredit None "$@" ;;
+    paru) skip=(--skipreview) ;;
+    yay) skip=(--answerclean None --answerdiff None --answeredit None) ;;
     esac
+    if ! asks; then
+        aur "${skip[@]}" "$@"
+        return
+    fi
+    printf 'terminal\ton\n' >&3
+    aur "${skip[@]}" "$@" || status=$?
+    printf 'terminal\toff\n' >&3
+    return "$status"
+}
+
+# An edited PKGBUILD, built from the AUR snapshot of its base with the text the
+# person saw. What it needs and is missing comes first through the helper, as
+# dependencies. Its packages go to sm_built. pacman -T ends with 127 when one
+# is missing.
+aur_edited() {
+    local base="$1" srcinfo missing name yes
+    local -a needs
+    fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/${base}.tar.gz" >"${work}/${base}.tar.gz" || return
+    tar -xzf "${work}/${base}.tar.gz" -C "$work" || return
+    printf '%s' "${sm_pkgbuilds[$base]}" >"${work}/${base}/PKGBUILD" || return
+    srcinfo="$(cd "${work}/${base}" && makepkg --printsrcinfo)" || return
+    mapfile -t needs < <(sed -nE "s/^\t(make|check)?depends(_$(uname -m))? = //p" <<<"$srcinfo")
+    if [ "${#needs[@]}" -gt 0 ]; then
+        missing="$(pacman -T -- "${needs[@]}")" || allow 127 || return
+        if [ -n "$missing" ]; then
+            mapfile -t needs <<<"$missing"
+            aur_helper -S --asdeps --needed -- "${needs[@]%%[<>=]*}" || return
+        fi
+    fi
+    if asks; then yes=(); else yes=(--noconfirm); fi
+    (cd "${work}/${base}" && makepkg --syncdeps --install "${yes[@]}") || return
+    while read -r name; do sm_built+=("$name"); done < <(sed -n 's/^pkgname = //p' <<<"$srcinfo")
 }
 
 # Runs what reads or writes GSettings on the session bus, or where none answers,

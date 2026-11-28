@@ -38,9 +38,9 @@ op_keep() {
     sudo rm -f -- "$1"
 }
 
-# Meld runs as the user on copies, so it opens on Wayland and never edits as
-# root, in the person's language. What is saved on the left goes into the
-# configuration, which keeps its owner and mode.
+# The diff tool runs as the user on copies, so it opens on Wayland and never
+# edits as root, in the person's language. What is saved on the left goes into
+# the configuration, which keeps its owner and mode.
 op_merge() {
     local file="$1" target meta mode owner group
     update "$file"
@@ -50,7 +50,7 @@ op_merge() {
     sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" -- "$target" "${work}/current"
     sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" -- "$file" "${work}/new"
     cp "${work}/current" "${work}/before"
-    env -u LC_ALL meld "${work}/current" "${work}/new"
+    diff_tool "${work}/current" "${work}/new"
     if cmp -s "${work}/current" "${work}/before"; then exit 12; fi
     # sudo refuses to start with a sudoers that does not parse.
     case "$target" in
@@ -69,6 +69,24 @@ op_merge() {
     sudo install -m "$mode" -o "$owner" -g "$group" -- "${work}/current" "${target}.sm-new"
     sudo mv -f -- "${target}.sm-new" "$target"
     sudo rm -f -- "$file"
+}
+
+# The diff tool chosen in the settings, as $SM_DIFF. Vim takes the terminal of
+# the run, which the runtime shows from the line `terminal on` on fd 3 until
+# `terminal off`.
+diff_tool() {
+    local status=0
+    case "${SM_DIFF:-}" in
+    meld) env -u LC_ALL meld "$1" "$2" ;;
+    kdiff3) env -u LC_ALL kdiff3 "$1" "$2" -o "$1" ;;
+    vim)
+        printf 'terminal\ton\n' >&3
+        env -u LC_ALL vim -d "$1" "$2" || status=$?
+        printf 'terminal\toff\n' >&3
+        return "$status"
+        ;;
+    *) exit 15 ;;
+    esac
 }
 
 # Where snapper keeps the root, a snapshot holds the configuration before it

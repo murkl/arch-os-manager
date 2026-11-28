@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::script::{Failure, Probe, meta, op, query};
-use crate::settings::AUR_HELPERS;
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
 /// Every optional package as group, name and probe, by group and then by name.
 pub fn packages() -> impl Iterator<Item = (&'static str, &'static str, &'static Probe)> {
@@ -112,6 +112,14 @@ impl Features {
         }
     }
 
+    /// The diff tool scripts get: the chosen one where it works, else the first that works.
+    pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&'static str> {
+        DIFF_TOOLS
+            .into_iter()
+            .filter(|t| self.ok(t))
+            .find(|t| chosen.is_none_or(|c| c == *t))
+    }
+
     /// Whether scripts update Flatpak: as chosen where it is there.
     pub fn flatpak(&self, updates: bool) -> bool {
         updates && self.ok("flatpak")
@@ -162,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn names_each_package_once_in_one_of_two_groups() {
+    fn names_each_package_once_in_one_of_three_groups() {
         let mut names: Vec<&str> = packages().map(|(_, name, _)| name).collect();
         names.sort();
         let all = names.len();
@@ -171,7 +179,15 @@ mod tests {
         for helper in AUR_HELPERS {
             assert!(packages().any(|(group, name, _)| group == "packages" && name == helper));
         }
-        assert!(packages().all(|(group, ..)| group == "packages" || group == "desktop"));
+        let mut diff: Vec<&str> = packages()
+            .filter(|(group, ..)| *group == "diff")
+            .map(|(_, name, _)| name)
+            .collect();
+        let mut tools = DIFF_TOOLS.to_vec();
+        diff.sort();
+        tools.sort();
+        assert_eq!(diff, tools);
+        assert!(packages().all(|(group, ..)| ["packages", "desktop", "diff"].contains(&group)));
         assert_eq!(packages().filter(|(_, _, p)| p.extension).count(), 1);
     }
 
@@ -200,6 +216,18 @@ mod tests {
         let flatpak = Features::parse("flatpak\tok\t1:1.18.4-1\n");
         assert!(flatpak.flatpak(true) && !flatpak.flatpak(false));
         assert!(!f.flatpak(true), "without flatpak nothing is updated");
+    }
+
+    /// Meld first, a chosen one only where it works.
+    #[test]
+    fn takes_the_chosen_diff_tool_else_the_first_that_works() {
+        let f = Features::parse("meld\tok\t3.22-1\nkdiff3\tmissing\nvim\tok\t9.1-1\n");
+        assert_eq!(f.diff_tool(None), Some("meld"));
+        assert_eq!(f.diff_tool(Some("vim")), Some("vim"));
+        assert_eq!(f.diff_tool(Some("kdiff3")), None);
+        let only_vim = Features::parse("meld\tbroken\nvim\tok\t9.1-1\n");
+        assert_eq!(only_vim.diff_tool(None), Some("vim"));
+        assert_eq!(Features::parse("").diff_tool(None), None);
     }
 
     /// A helper that no longer starts, as after a pacman update until it is rebuilt, is still

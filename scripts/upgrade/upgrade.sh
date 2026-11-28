@@ -77,6 +77,11 @@ flatpak_list() {
     done <<<"$apps"
 }
 
+# What the AUR would bring, asked anew right before an update.
+op_aur() {
+    aur_list
+}
+
 # Waits the seconds given at most while an upgrade of this user runs, as the
 # update indicator checks a few seconds after pacman, while Flatpak may still
 # update. flock ends with 1 when the time runs out.
@@ -91,7 +96,8 @@ op_idle() {
     esac
 }
 
-# Repositories first, then what is built on top of them. A failing AUR helper
+# Repositories first, then what is built on top of them: the AUR packages
+# given, as reviewed, or else all the helper finds. A failing AUR helper
 # leaves Flatpak still to update. It also fails where nothing is left to do and
 # the AUR is out of reach, so what it left decides the end.
 op_run() {
@@ -100,7 +106,11 @@ op_run() {
     sudo pacman -Syu
     if [ -n "$SM_AUR" ]; then
         step aur
-        aur_sync -Sua || aur=$?
+        if [ $# -gt 0 ]; then
+            aur_sync -S -- "${@/#/aur/}" || aur=$?
+        else
+            aur_sync -Sua || aur=$?
+        fi
     fi
     if [ "$SM_FLATPAK" = on ]; then
         step flatpak

@@ -14,7 +14,7 @@ pub use progress::{Phase, Progress};
 pub use prompt::Prompt;
 pub use query::{query, query_lines, query_within};
 pub use run::Run;
-pub use session::Event;
+pub use session::{Event, running, wait};
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -181,9 +181,9 @@ pub fn configure(
     features: Option<&crate::data::features::Features>,
 ) {
     set_terminal(settings.terminal());
-    set_aur_review(settings.aur_review.unwrap_or(true));
     if let Some(features) = features {
         set_aur(features.aur_helper(settings.aur_helper.as_deref()));
+        set_diff(features.diff_tool(settings.diff_tool.as_deref()));
         set_flatpak(features.flatpak(settings.flatpak.unwrap_or(true)));
     }
 }
@@ -200,11 +200,11 @@ pub fn aur() -> Option<String> {
     (!helper.is_empty()).then_some(helper)
 }
 
-static AUR_REVIEW: Mutex<&str> = Mutex::new("on");
+static DIFF: Mutex<&str> = Mutex::new("");
 
-/// Whether the AUR helper reviews before it builds, as `$SM_AUR_REVIEW`: on or off.
-pub fn set_aur_review(on: bool) {
-    *AUR_REVIEW.lock().unwrap() = if on { "on" } else { "off" };
+/// The diff tool scripts get as `$SM_DIFF`, empty for none.
+pub fn set_diff(tool: Option<&'static str>) {
+    *DIFF.lock().unwrap() = tool.unwrap_or_default();
 }
 
 static FLATPAK: Mutex<&str> = Mutex::new("off");
@@ -269,7 +269,7 @@ fn command(op: Op, args: &[String]) -> Result<Command, String> {
         .args(args);
     cmd.env("LC_ALL", "C.UTF-8")
         .env("SM_AUR", AUR.lock().unwrap().as_str())
-        .env("SM_AUR_REVIEW", *AUR_REVIEW.lock().unwrap())
+        .env("SM_DIFF", *DIFF.lock().unwrap())
         .env("SM_FLATPAK", *FLATPAK.lock().unwrap())
         .env("SUDO_PROMPT", sudo::PROMPT)
         .env_remove("BASH_ENV")

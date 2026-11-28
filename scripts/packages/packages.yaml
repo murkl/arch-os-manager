@@ -11,6 +11,8 @@ ops:
     title: Reading the package details
   versions:
     title: Listing the package versions
+  unmet:
+    title: Resolving the dependencies
   pkgbuild:
     title: Loading the PKGBUILD
   install:

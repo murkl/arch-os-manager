@@ -1,11 +1,8 @@
 ops:
   state:
     title: Reading the system state
-  nopasswd:
+  validate:
     title: Checking sudo
-    root: true
-  auth:
-    title: Checking the password
     root: true
   renew:
     title: Renewing the sudo time stamp

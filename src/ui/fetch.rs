@@ -100,6 +100,13 @@ pub fn serial(job: impl FnOnce() + Send + 'static) {
     let _ = tx.send(Box::new(job));
 }
 
+/// Runs a job on the thread of `serial` and waits for what it returns, off the interface.
+pub fn ordered<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    serial(move || drop(tx.send(job())));
+    rx.recv().expect("the thread of serial ended")
+}
+
 /// Waits for what `serial` was handed, as settings chosen right before quitting, at most `limit`.
 pub fn settle(limit: Duration) -> bool {
     let Some(tx) = SERIAL.get() else {
@@ -139,5 +146,12 @@ mod tests {
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
         serial(|| std::thread::sleep(Duration::from_millis(200)));
         assert!(!settle(Duration::from_millis(20)), "gives up at the limit");
+        serial(move || tx.send(3).unwrap());
+        assert_eq!(ordered(|| 4), 4);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [3],
+            "after what came first"
+        );
     }
 }

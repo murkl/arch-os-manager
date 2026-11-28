@@ -12,6 +12,7 @@ use crate::settings::Settings;
 use crate::state::State;
 use crate::ui::Target;
 
+/// The pages the command line opens, as the help names them.
 pub const PAGES: [&str; 12] = [
     "upgrade", "news", "packages", "services", "log", "cleanup", "pacnew", "mirrors", "firmware",
     "repair", "settings", "features",
@@ -82,9 +83,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
             "init" => command = Some("init"),
             "check" => command = Some("check"),
             "notify" => command = Some("notify"),
-            page => match Target::from_id(page) {
-                Some(t) => target = Some(t),
-                None => return Err(format!("unknown argument {page}")),
+            page => match PAGES.contains(&page).then(|| Target::from_id(page)) {
+                Some(Some(t)) => target = Some(t),
+                _ => return Err(format!("unknown argument {page}")),
             },
         }
     }
@@ -182,6 +183,18 @@ pub fn main() -> ExitCode {
             }
         }
     };
+    // A run the interface left, through a closed terminal or by choice, ends its work first.
+    if script::running() {
+        crate::info!("waiting for the run to end");
+        if std::io::stderr().is_terminal() {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "system-manager: waiting for the run to end"
+            );
+        }
+        script::wait();
+    }
     // What was chosen right before quitting may still be on its way to the disk.
     if !crate::ui::settle(WRITES) {
         crate::warn!(
@@ -472,6 +485,8 @@ mod tests {
             Err("--new goes with notify".into())
         );
         assert_eq!(ask(&["neews"]), Err("unknown argument neews".into()));
+        // Only the pages the help names, no row of a page such as the restart.
+        assert_eq!(ask(&["reboot"]), Err("unknown argument reboot".into()));
         for page in PAGES {
             assert!(Target::from_id(page).is_some(), "{page}");
         }

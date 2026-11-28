@@ -53,19 +53,22 @@ op_info() {
 # Arch Linux Archive, which keeps every build of the official repositories. Out
 # of reach, the archive is named as failed and the cache still counts.
 op_versions() {
-    local name="$1" dir file url page status=0
+    local name="$1" dir file url page code status=0
     while read -r dir; do
         for file in "${dir%/}/$name"-*.pkg.tar.*; do
             if [[ $file != *.sig ]]; then printf 'cache\t%s\n' "$file"; fi
         done
     done < <(pacman-conf CacheDir)
 
-    # Not found means the package was never in an official repository.
+    # Not found means the package was never in an official repository. Any other
+    # status of the server leaves the archive out of reach.
     url="https://archive.archlinux.org/packages/${name:0:1}/${name}/"
-    page="$(fetch "$url")" || status=$?
-    case "$status" in
-    0) ;;
-    22) return 0 ;;
+    page="$(fetch --write-out '\n%{http_code}' "$url")" || status=$?
+    code="${page##*$'\n'}"
+    page="${page%$'\n'*}"
+    case "$status:$code" in
+    0:*) ;;
+    22:404) return 0 ;;
     *)
         printf 'failed\tarchive\n'
         return 0
@@ -75,6 +78,15 @@ op_versions() {
         href="${href#href=\"}"
         printf 'archive\t%s%s\n' "$url" "${href%\"}"
     done || allow 1
+}
+
+# Of the dependencies given, those neither installed nor in a repository, both
+# with what provides them. pacman -T ends with 127 when one is missing.
+op_unmet() {
+    local dep
+    pacman -T -- "$@" | while read -r dep; do
+        pacman -Sddp --noconfirm --print-format %n -- "$dep" </dev/null >/dev/null 2>&1 || printf '%s\n' "$dep"
+    done || allow 127
 }
 
 op_pkgbuild() {

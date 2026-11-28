@@ -54,7 +54,15 @@ probe:
       command: [notify-send, --version]
       adds: Shows desktop notifications about new updates.
       needs: desktop
+  diff:
     meld:
       command: [meld, --version]
       adds: Merges configuration updates side by side.
       needs: desktop
+    kdiff3:
+      command: [kdiff3_found]
+      adds: Merges configuration updates side by side.
+      needs: desktop
+    vim:
+      command: [vim, --version]
+      adds: Merges configuration updates in the terminal.

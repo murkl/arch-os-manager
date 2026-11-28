@@ -156,12 +156,13 @@ fn window(
 ) -> (String, usize) {
     let len = letters.len();
     let sum = |from: usize, to: usize| widths[from..to].iter().sum::<usize>();
-    let front = |start: usize| usize::from(start > 0);
-    // From `start` the rest fits whole, or up to the letter under the cursor with a cell for the
+    let cells = width(mark);
+    let front = |start: usize| if start > 0 { cells } else { 0 };
+    // From `start` the rest fits whole, or up to the letter under the cursor with room for the
     // mark behind it.
     let fits = |start: usize| {
         front(start) + sum(start, len) <= room
-            || at < len && front(start) + sum(start, at + 1) < room
+            || at < len && front(start) + sum(start, at + 1) + cells <= room
     };
     let start = (0..at).find(|s| fits(*s)).unwrap_or(at);
     let mut shown = String::new();
@@ -177,7 +178,7 @@ fn window(
         end += 1;
     }
     if end < len {
-        while used + 1 > room && end > at + 1 {
+        while used + cells > room && end > at + 1 {
             end -= 1;
             used -= widths[end];
             shown.truncate(shown.len() - letters[end].len());
@@ -277,6 +278,24 @@ mod tests {
         i.text = "prefilled".into();
         i.key(Key::Char('!'));
         assert_eq!(i.text, "prefilled!", "the cursor stands at the end");
+    }
+
+    /// On the Linux console the mark is three dots: the text gives way by three cells per end.
+    #[test]
+    fn a_wide_mark_takes_its_cells_from_the_text() {
+        let letters: Vec<String> = ('a'..='z').map(String::from).collect();
+        let widths = vec![1; letters.len()];
+        for mark in ["…", "..."] {
+            for at in [0, 10, 26] {
+                let (shown, column) = window(&letters, &widths, at, 11, mark);
+                assert!(width(&shown) <= 11, "{mark} {at}: {shown}");
+                let under = shown.chars().nth(column).map(String::from);
+                match letters.get(at) {
+                    Some(letter) => assert_eq!(under.as_ref(), Some(letter), "{shown} {column}"),
+                    None => assert!(shown.ends_with('z') && column == width(&shown)),
+                }
+            }
+        }
     }
 
     #[test]

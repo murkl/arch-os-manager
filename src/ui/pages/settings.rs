@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use super::features::FeaturesPage;
 use crate::i18n::{self, Lang, t, tf};
 use crate::script::{self, Failure, op};
-use crate::settings::{AUR_HELPERS, NOTIFY, OUTPUT};
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
@@ -52,12 +52,16 @@ impl SettingsPage {
                 let (text, tone) = on_off(ctx.settings.status.unwrap_or(true));
                 (text.into(), tone, false)
             }
-            Target::AurHelper => {
-                let helper = script::aur().unwrap_or_else(|| t("none").into());
-                let text = if ctx.settings.aur_helper.is_none() {
-                    tf("{helper}, automatic", &[("helper", &helper)])
+            Target::AurHelper | Target::DiffTool => {
+                let (value, chosen) = match target {
+                    Target::AurHelper => (script::aur(), &ctx.settings.aur_helper),
+                    _ => (ctx.diff_tool().map(str::to_string), &ctx.settings.diff_tool),
+                };
+                let value = value.unwrap_or_else(|| t("none").into());
+                let text = if chosen.is_none() {
+                    tf("{name}, automatic", &[("name", &value)])
                 } else {
-                    helper
+                    value
                 };
                 (text, Tone::Muted, false)
             }
@@ -121,15 +125,16 @@ impl SettingsPage {
         if self.applying.is_some() {
             return;
         }
-        let on = ctx.settings.app_menu.unwrap_or(true);
-        ctx.settings.app_menu = crate::settings::switch(!on);
+        crate::settings::flip(&mut ctx.settings.app_menu);
         ctx.save_settings();
         let Some(features) = ctx.features().cloned() else {
             return;
         };
         let settings = ctx.settings.clone();
         self.failed = None;
-        let task = Task::start(ctx, move || crate::integration::apply(&settings, &features));
+        let task = Task::start(ctx, move || {
+            crate::ui::fetch::ordered(move || crate::integration::apply(&settings, &features))
+        });
         self.applying = Some((Instant::now(), task));
     }
 }
@@ -231,9 +236,11 @@ impl Page for SettingsPage {
             Picked::Ignored => return Flow::Ignored,
         };
         match target {
-            t @ (Target::Language | Target::Theme | Target::AurHelper | Target::Output) => {
-                Flow::Push(choice(t, ctx))
-            }
+            t @ (Target::Language
+            | Target::Theme
+            | Target::AurHelper
+            | Target::DiffTool
+            | Target::Output) => Flow::Push(choice(t, ctx)),
             Target::Notifications | Target::Desktop if target.lacks(ctx).is_some() => Flow::Stay,
             Target::Notifications
                 if ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY) =>
@@ -245,30 +252,25 @@ impl Page for SettingsPage {
                 self.toggle(ctx);
                 Flow::Stay
             }
-            Target::Usage => {
-                let on = ctx.settings.usage.unwrap_or(true);
-                ctx.settings.usage = crate::settings::switch(!on);
-                ctx.save_settings();
-                Flow::Stay
-            }
-            Target::Status => {
-                let on = ctx.settings.status.unwrap_or(true);
-                ctx.settings.status = crate::settings::switch(!on);
+            Target::Usage | Target::Status => {
+                let value = match target {
+                    Target::Usage => &mut ctx.settings.usage,
+                    _ => &mut ctx.settings.status,
+                };
+                crate::settings::flip(value);
                 ctx.save_settings();
                 Flow::Stay
             }
             // The check, the update and the notification follow at once.
             Target::Flatpak => {
-                let on = !ctx.settings.flatpak.unwrap_or(true);
-                ctx.settings.flatpak = crate::settings::switch(on);
+                crate::settings::flip(&mut ctx.settings.flatpak);
                 script::configure(&ctx.settings, ctx.features());
                 ctx.reload();
                 ctx.save_settings();
                 Flow::Stay
             }
             Target::AurReview => {
-                let on = !ctx.settings.aur_review.unwrap_or(true);
-                ctx.settings.aur_review = crate::settings::switch(on);
+                crate::settings::flip(&mut ctx.settings.aur_review);
                 script::configure(&ctx.settings, ctx.features());
                 ctx.save_settings();
                 Flow::Stay
@@ -342,13 +344,23 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
             ctx.settings.output().into(),
         ),
         _ => {
+            let (tools, automatic, chosen) = match target {
+                Target::DiffTool => (
+                    &DIFF_TOOLS[..],
+                    t("first installed"),
+                    &ctx.settings.diff_tool,
+                ),
+                _ => (
+                    &AUR_HELPERS[..],
+                    t("paru, else yay"),
+                    &ctx.settings.aur_helper,
+                ),
+            };
             let installed = |h: &str| ctx.features().is_some_and(|f| f.ok(h));
             let broken = |h: &str| ctx.features().is_some_and(|f| f.broken(h));
-            let mut rows = vec![
-                Row::new("auto".to_string(), t("Automatic"))
-                    .detail(t("paru, else yay"), Tone::Muted),
-            ];
-            rows.extend(AUR_HELPERS.iter().map(|h| {
+            let mut rows =
+                vec![Row::new("auto".to_string(), t("Automatic")).detail(automatic, Tone::Muted)];
+            rows.extend(tools.iter().map(|h| {
                 let (text, tone) = if installed(h) {
                     (t("installed"), Tone::Ok)
                 } else if broken(h) {
@@ -360,14 +372,10 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
                     .detail(text, tone)
                     .dim(!installed(h))
             }));
-            rows.push(Row::new("none".to_string(), t("None")).detail(t("no AUR"), Tone::Muted));
-            (
-                rows,
-                ctx.settings
-                    .aur_helper
-                    .clone()
-                    .unwrap_or_else(|| "auto".into()),
-            )
+            if target == Target::AurHelper {
+                rows.push(Row::new("none".to_string(), t("None")).detail(t("no AUR"), Tone::Muted));
+            }
+            (rows, chosen.clone().unwrap_or_else(|| "auto".into()))
         }
     };
     let rows = rows
@@ -414,6 +422,7 @@ impl ChoicePage {
             Target::Output => {
                 ctx.settings.output = (id != OUTPUT[0]).then(|| id.to_string());
             }
+            Target::DiffTool => ctx.settings.diff_tool = (id != "auto").then(|| id.to_string()),
             _ => {
                 ctx.settings.aur_helper = (id != "auto").then(|| id.to_string());
                 ctx.reload();
@@ -513,7 +522,7 @@ impl Page for AboutPage {
             }
             body.push(field("Pacman", sys.pacman.clone()));
             if let Some(booted) = sys.booted {
-                let local = booted.to_zoned(jiff::tz::TimeZone::system());
+                let local = booted.to_zoned(crate::data::zone().clone());
                 body.push(field(
                     t("Booted"),
                     local.strftime("%Y-%m-%d %H:%M").to_string(),
@@ -630,7 +639,6 @@ mod tests {
         let shown = screen(&mut app, &mut term);
         let row = shown.lines().find(|l| l.contains("AUR review"));
         assert!(row.is_some_and(|r| r.ends_with("off")), "{shown}");
-        script::set_aur_review(true);
     }
 
     /// A helper that no longer starts says so where the helper is chosen.
@@ -670,6 +678,28 @@ mod tests {
         assert_eq!(app.ctx.settings.aur_helper, None);
         let shown = screen(&mut app, &mut term);
         assert!(shown.contains("Optional packages"), "{shown}");
+    }
+
+    /// The diff tool chosen is stored, out of the ones there are and with no way to go without.
+    #[test]
+    fn the_diff_tool_chosen_is_stored() {
+        use crate::ui::app::tests::{app, open, press, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.features = Loaded::Ready(crate::data::features::Features::parse(
+            "paru\tok\t2\nmeld\tok\t3.22-1\nkdiff3\tmissing\nvim\tok\t9.1-1\n",
+        ));
+        let page = choice(Target::DiffTool, &mut app.ctx);
+        open(&mut app, page);
+        let shown = screen(&mut app, &mut term);
+        let row = |name: &str| {
+            let row = shown.lines().find(|l| l.trim_start().contains(name));
+            row.unwrap_or_default()
+        };
+        assert!(row("Automatic").ends_with("first installed"), "{shown}");
+        assert!(row("kdiff3").ends_with("not installed"), "{shown}");
+        assert!(!shown.contains("None"), "{shown}");
+        press(&mut app, &[Key::Down, Key::Down, Key::Down, Key::Enter]);
+        assert_eq!(app.ctx.settings.diff_tool.as_deref(), Some("vim"));
     }
 
     /// What the system does not offer opens from nowhere, the search and the command line included.

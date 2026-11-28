@@ -52,7 +52,12 @@ fn main() {
 
     // What a release hands in, else a pre-release of the patch after the last release tag.
     println!("cargo::rerun-if-env-changed=SM_VERSION");
-    println!("cargo::rerun-if-changed=.git/refs/tags");
+    // What git describe reads: the tags, loose or packed, and HEAD, wherever git keeps them.
+    for name in ["refs/tags", "packed-refs", "HEAD"] {
+        if let Some(path) = git_path(name).filter(|p| Path::new(p).exists()) {
+            println!("cargo::rerun-if-changed={path}");
+        }
+    }
     let version = match env::var("SM_VERSION") {
         Ok(v) if !v.is_empty() => v,
         _ => next_dev(&last_release()),
@@ -82,6 +87,16 @@ fn ops() -> String {
     }
     code += &format!("pub const ALL: &[Op] = &[{}];\n", all.join(", "));
     code
+}
+
+/// Where git keeps `name`, also in a worktree. None outside a repository.
+fn git_path(name: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--git-path", name])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8(out.stdout).ok()?.trim().to_owned())
 }
 
 /// The newest release tag before HEAD, by the pattern of murkl/workflows.

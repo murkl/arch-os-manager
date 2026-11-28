@@ -29,15 +29,10 @@ op_state() {
     fi
 }
 
-# Whether sudo goes without the password. Without a prompt PAM is not asked, so
-# nothing counts towards the lock of pam_faillock, as a prompt left unanswered does.
-op_nopasswd() {
-    sudo --non-interactive --validate 2>/dev/null || exit 10
-}
-
-# Proves the password before a run needs it, started only with one to give,
-# which lib.sh hands sudo before. Without a time stamp sudo asks no one.
-op_auth() {
+# Whether sudo goes without the password, or proves the one lib.sh hands sudo
+# before. Without a prompt PAM is not asked, so nothing counts towards the lock
+# of pam_faillock, as a prompt left unanswered does.
+op_validate() {
     sudo --non-interactive --validate 2>/dev/null || exit 10
 }
 

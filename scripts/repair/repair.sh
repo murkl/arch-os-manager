@@ -49,7 +49,7 @@ op_keyring() {
 # never count. A native package is found for a reinstall, an AUR package only
 # named.
 op_files() {
-    local report altered native foreign name
+    local report altered repo native foreign name
     step check
     report="$(sudo pacman -Qkk 2>&1)" || true
     if ! grep -q ': [0-9]* total files\?, ' <<<"$report"; then
@@ -60,8 +60,9 @@ op_files() {
     altered="$(sed -n -e 's/^warning: \([^:]*\): .* (\(File type\|Size\|Symlink path\|[A-Z0-9]* checksum\) mismatch)$/\1/p' \
         -e 's/^warning: \([^:]*\): .* (No such file or directory)$/\1/p' <<<"$report" | sort -u)"
     if [ -z "$altered" ]; then return 0; fi
-    mapfile -t native < <(comm -12 <(printf '%s\n' "$altered") <(pacman -Qqn | sort))
-    mapfile -t foreign < <(comm -23 <(printf '%s\n' "$altered") <(pacman -Qqn | sort))
+    repo="$(pacman -Qqn | sort)"
+    mapfile -t native < <(comm -12 <(printf '%s\n' "$altered") <(printf '%s\n' "$repo"))
+    mapfile -t foreign < <(comm -23 <(printf '%s\n' "$altered") <(printf '%s\n' "$repo"))
     if [ -n "${foreign[*]}" ]; then printf 'foreign, not reinstalled: %s\n' "${foreign[*]}"; fi
     for name in "${native[@]}"; do found "$name"; done
 }

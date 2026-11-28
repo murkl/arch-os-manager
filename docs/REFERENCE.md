@@ -22,12 +22,12 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | **⏎**, **l**, **→** | What the footer names | ⏎ the same, → cursor right |
 | **esc** | Back | Close the box |
 | **backspace**, **h**, **←** | Back | backspace delete left, ← cursor left |
+| **← →**, **h l** | In a yes or no question: choose, the answers side by side as buttons, the one chosen filled, **↑↓** scroll | |
 | **f**, **/** | Filter, search in the main menu | typed |
 | **g**, **G**, **home**, **end** | First, last | g G typed, home end start and end of the text |
 | **q** | Quit | typed |
 | **ctrl+c** | Quit, in a run ask to stop | the same |
-| **tab** | Run: details or compact view. Packages: mark | the same |
-| **space** | News: read or unread | typed |
+| **tab** | Run under way: details or compact view. Packages, clean-up: mark. News: read or unread | the same |
 | **x** | System log: hide | typed |
 | **r** | Main menu: reload | typed |
 | **delete** | | Delete right |
@@ -49,9 +49,13 @@ The top row shows usage in percent, read every 2 s. `usage: false` hides it.
 
 `success` below 75 %, `warning` below 90 %, else `error`. `?` marks a value not read.
 
+## Packages
+
+The search asks the repositories and, from 3 letters with paru or yay, the AUR, each listed as it answers. Until then a text shows what a shorter one within it found, narrowed to it. A package opens with what the search found, the rest loads behind it.
+
 ## Runs
 
-A run shows its step and pacman's progress. **tab** switches to the details: the running command in a box headed by its step, under it the terminal, where every key goes to the program. The wheel scrolls back 1000 lines there, after the run too, in a full-screen program it sends arrows. The log names each command as a `RUN` line.
+A run shows its step and pacman's progress. **tab** switches to the details: the running command in a box headed by its step, under it the terminal, which names each command above its output as `$ sudo pacman -Syu` and where every key goes to the program. The wheel scrolls back 1000 lines there, in a full-screen program it sends arrows. A program asking for the status, the cursor or the colours gets the theme's text and background, on the Linux console no colours. The log names each command as a `RUN` line.
 
 <img src="screenshots/run.png" width="720" alt="An update under way: its step, the progress bar and the package being upgraded">
 
@@ -62,11 +66,13 @@ A run shows its step and pacman's progress. **tab** switches to the details: the
 | `Enter a selection`, helper menus ending in `==>` | Text box, empty keeps the default |
 | sudo prompt | Password |
 
-Another prompt opens the details once its line stands still for a second and ends in `?`, `:` or `>`, and closes them with the answer. pacman's `Proceed with installation?`, `Proceed with download?` and `Do you want to remove these packages?` are confirmed before the run. Conflicts, replacements and keys are always asked. With `aur-review`, the details show while the AUR helper runs and every question goes to the person.
+Another prompt opens the details once its line stands still for a second and ends in `?`, `:` or `>`, and closes them with the answer. pacman's `Proceed with installation?`, `Proceed with download?` and `Do you want to remove these packages?` are confirmed before the run. Conflicts, replacements and keys are always asked.
 
 An update runs the repositories, the AUR, then Flatpak. A failed AUR helper does not stop Flatpak. One that no longer starts, as after a pacman update, fails the AUR until it is rebuilt. Installs and removals share one run, installs first. An install is refused while the package lists are newer than the system, as after an update that broke off. The update page names foreign packages the AUR does not know, as no update reaches them. It shows a Flatpak by the name Flatpak gives it, with its branch where two share that name, by its id where two share both.
 
-**esc**, **q** and **ctrl+c** ask to stop, in the details only **ctrl+c**. Yes sends ctrl+c, repeated as an interrupt after 5 s and as a hang-up after 10 s, never as terminate or kill, which pacman does not catch. A terminal handed over gets the interrupt and the hang-up at once. A run stopped this way ends as Stopped, not as failed. Asked again while it stops, the question is whether to leave, and the run ends in the background. A run that elevates holds off shutdown and sleep, a closed terminal does not stop it. In a terminal handed over, as for the mirror list or an AUR review, every key goes to the program, **tab** included.
+Before an AUR build, a page shows every PKGBUILD it runs in full and in colour, each under its base and version: the packages asked for, then the dependencies only the AUR has. An update asks the AUR anew there and builds exactly what it shows. **e** opens a PKGBUILD in the editor, among several after a choice, and **ctrl+s** takes the edit, which the page then marks as a diff. Under them, apart by a rule, the question names the packages, its answers No and Yes as buttons a line below, No chosen. The helper builds without its own review. It fetches the PKGBUILD again, so a change pushed in between goes unseen. An edited one is built with makepkg from the AUR snapshot of its base with the text as edited, after what it needs through the helper as dependencies. Patches and install files of the snapshot are not shown.
+
+**esc**, **q** and **ctrl+c** ask to stop, in the details only **ctrl+c**. Yes sends ctrl+c, repeated as an interrupt after 5 s and as a hang-up after 10 s, never as terminate or kill, which pacman does not catch. A terminal handed over gets the interrupt and the hang-up at once. A run stopped this way ends as Stopped, not as failed. A run that fails after a no to a question that defaults to yes ends as Canceled, unless the script declares its own words for it. Asked again while it stops, the question is whether to leave, and the run ends without the interface. A run that elevates holds off shutdown and sleep, a closed terminal does not stop it. A run left this way ends its work before the program ends. In a terminal handed over, every key goes to the program, **tab** included.
 
 | Offer after a run | When |
 |---|---|
@@ -76,13 +82,13 @@ An update runs the repositories, the AUR, then Flatpak. A failed AUR helper does
 | Clean up | Marked unneeded packages or 1 GiB in marked parts, not after a clean-up |
 | Update | Updates are pending, not after an update |
 
-Back after a success also closes the page the action came from.
+A run ends on one page from either view, with its outcome, a failure with its cause. **Output** shows the terminal with its history and every command, without the box, **esc** leads back to the outcome. Back after a success also closes the page the action came from.
 
 <img src="screenshots/done.png" width="720" alt="The end of an update: what may follow, each with its reason">
 
 ### Verbose Output
 
-`output: verbose` shows runs in the terminal only, every key but **ctrl+c** goes to the program. Every command is echoed as `$ sudo pacman -Syu`, in place of the box and the `RUN` line. No tool gets a yes flag, every prompt is typed. The password is still asked before the run.
+`output: verbose` shows runs in the terminal only, every key but **ctrl+c** goes to the program. bash echoes every command itself, without the box and the `RUN` line. No tool gets a yes flag, every prompt is typed. The password is still asked before the run.
 
 ### Password
 
@@ -90,15 +96,15 @@ Asked once per session before the first elevated run and checked with `sudo --va
 
 ### Repair
 
-| Action | Does |
+| Entry | Does |
 |---|---|
-| **Repair the package management** | Removes a database lock no process holds, updates `archlinux-keyring`, then the system |
-| **Recreate the keyring** | Rebuilds the keyring from the keyring packages, beside the old one, after confirmation. Keys imported by hand are lost |
-| **Check the package files** | `pacman -Qkk` names native packages with missing or altered content, type or link, **Reinstall** reinstalls them after confirmation. Owner, mode and time are ignored, hand-edited configuration stays, AUR packages are only listed |
+| **Package management** | Removes a database lock no process holds, updates `archlinux-keyring`, then the system |
+| **Keyring** | Rebuilds the keyring from the keyring packages, beside the old one, after confirmation. Keys imported by hand are lost |
+| **Package files** | `pacman -Qkk` names native packages with missing or altered content, type or link, **Reinstall** reinstalls them after confirmation. Owner, mode and time are ignored, hand-edited configuration stays, AUR packages are only listed |
 
 ### Config Updates
 
-Only a file pacdiff lists at that moment is replaced, kept or merged. `/etc/passwd`, `group`, `shadow`, `gshadow` and `sudoers` are merged, never replaced. Replacing a config update, or writing a merge that changed it, first takes a snapper snapshot where snapper manages `/`. A merge is written beside the file and renamed over it. A sudoers file must pass `visudo`.
+Only a file pacdiff lists at that moment is replaced, kept or merged. `/etc/passwd`, `group`, `shadow`, `gshadow` and `sudoers` are merged, never replaced. Replacing a config update, or writing a merge that changed it, first takes a snapper snapshot where snapper manages `/`. **Merge** opens copies in the diff tool as the user, vim on the terminal of the run, and takes what is saved on the left. A merge is written beside the file and renamed over it. A sudoers file must pass `visudo`.
 
 ### Services
 
@@ -108,7 +114,7 @@ Stopping, restarting or disabling the display manager or the system bus asks fir
 
 ## Clean-Up
 
-**⏎** marks a part, `settings.yaml` keeps the choice, **Remove now** removes after confirmation.
+**tab** or **⏎** marks a part, `settings.yaml` keeps the choice, **Remove now** removes after confirmation.
 
 | Part | Removes | Default |
 |---|---|---|
@@ -131,13 +137,14 @@ Containers and volumes stay. Docker is read and cleaned up only while it runs. I
 | `packages` | `fwupd` | Updates the firmware of the device |
 | `desktop` | `gnome-arch-update` | Shows pending updates in the top bar |
 | `desktop` | `libnotify` | Shows desktop notifications about new updates |
-| `desktop` | `meld` | Merges configuration updates side by side |
+| `diff` | `meld`, `kdiff3` | Merges configuration updates side by side |
+| `diff` | `vim` | Merges configuration updates in the terminal |
 
 A package counts when its `command` in `scripts/features/features.yaml` works. One that `needs` a fact is offered only where it holds:
 
 | Fact | Holds when | Needed by |
 |---|---|---|
-| `desktop` | A session in `/usr/share/wayland-sessions` or `/usr/share/xsessions` | flatpak, meld, libnotify, the notification |
+| `desktop` | A session in `/usr/share/wayland-sessions` or `/usr/share/xsessions` | flatpak, meld, kdiff3, libnotify, the notification |
 | `wayland` | A session in `/usr/share/wayland-sessions` | the menu entry |
 | `gnome` | `gnome-shell` installed | gnome-arch-update |
 
@@ -146,7 +153,7 @@ A package counts when its `command` in `scripts/features/features.yaml` works. O
 | Package | Beyond pacman |
 |---|---|
 | `paru`, `yay` | Built with makepkg after `git` and `base-devel`, build dependencies removed. **Rebuild** builds one that no longer starts. Removal takes the owner of the command, such as `paru-bin` |
-| `reflector` | `/etc/xdg/reflector/reflector.conf` as packaged gets appended: synced within 12 h, 10 latest, by speed, country of the time zone. One changed by hand stays. `reflector.timer` enabled, disabled on removal. **Refresh now** starts `reflector.service`, **Edit list** opens the list in `sudoedit` with `$SUDO_EDITOR`, `$VISUAL`, `$EDITOR` or nano, and puts the list before back where no server is left |
+| `reflector` | `/etc/xdg/reflector/reflector.conf` as packaged gets appended: synced within 12 h, 10 latest, by speed, country of the time zone. One changed by hand stays. `reflector.timer` enabled, disabled on removal. **Refresh now** starts `reflector.service`, **Edit list** opens the list in a text editor of its own, **ctrl+s** saves it beside the old one and renames it over, a list without a server is not saved, **esc** asks before discarding changes |
 | `fwupd` | `fwupd-refresh.timer` enabled, disabled on removal |
 | `gnome-arch-update` | Arch Linux Updates Indicator from extensions.gnome.org, installed by the running GNOME Shell after its own question, active at once. Its commands run this binary. Removed with its settings |
 
@@ -162,6 +169,7 @@ A package counts when its `command` in `scripts/features/features.yaml` works. O
 | `status` | `true`, `false` | `true` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
+| `diff-tool` | `meld`, `kdiff3`, `vim` | first installed in this order |
 | `output` | `compact`, `verbose` | `compact` |
 | `app-menu` | `true`, `false` | `true` |
 | `notify` | `hourly`, `daily`, `weekly`, `off` | `hourly` |
@@ -172,7 +180,7 @@ A package counts when its `command` in `scripts/features/features.yaml` works. O
 - An unparsable file is ignored, named under **Settings › About** and never written. Changes last for the session
 - Every start and `init` set up the menu entry and the notification per `app-menu` and `notify`. An installer calls `init` from its chroot as the user
 - The timer announces 2 minutes after login, then per `notify`. A notification stays until answered or replaced, and closes once nothing is pending
-- `aur-review: true` shows the terminal while the AUR helper runs, for its review and every question of its own. `false` builds without review
+- `aur-review: true` shows every PKGBUILD before an AUR build and builds on **y**. `false` builds without review
 - `flatpak: false` leaves Flatpak to another app store. `all` is read as `true`, `cleanup` as `false`, `off` as `false` with Flatpak unmarked in the clean-up
 - A hidden message ignores numbers, hex values and hashes. While any is hidden, the system log counts the hidden messages below its errors, **⏎** on the count lists them to show again
 - The first start and `init` take over the settings of Arch OS Manager 1.x, then remove what it left and the news cache of 2.3 and earlier. `scripts/migrate/migrate.sh` says how to remove this
@@ -266,7 +274,7 @@ A query may not call `sudo`, the runtime refuses one with `root: true`. It runs 
 |---|---|
 | `ops` | Each operation by name, with the keys below. build.rs makes it `script::op::<SCRIPT>_<NAME>` |
 | `errors` | Exit code from 10: headline, then the next step if any. A test holds them against the `exit` lines |
-| `declined` | Exit code: text as for `errors`, where the person said no to a question that defaults to yes while the script handed over the terminal |
+| `declined` | Exit code: text as for `errors`, where the person said no to a question that defaults to yes |
 | `hints` | Output line containing the key: `text` as for `errors`, `offer` the page that fixes it. `lib.yaml` holds pacman's |
 | `probe` | `features` only: each optional package under its group, its `command`, what it `adds`, the fact it `needs`. `extension: true` comes from extensions.gnome.org |
 | `facts` | `features` only: what a package may need of the system. `fact_<name>` in the script tests it |
@@ -296,7 +304,7 @@ Every text is English and translated in `locales/de.po`.
 |---|---|
 | `LC_ALL` | `C.UTF-8`, one known wording |
 | `SM_AUR` | AUR helper, empty for none |
-| `SM_AUR_REVIEW` | `off` builds without the helper's review, else with it |
+| `SM_DIFF` | Diff tool, empty for none |
 | `SM_FLATPAK` | `on` where Flatpak is installed and enabled, else `off` |
 | `SM_MIRRORLIST` | The mirror list, `/etc/pacman.d/mirrorlist` unless set, for tests |
 | `SM_PASSWORD` | `on` where a run that elevates gets the password on fd 4 and fd 5, else unset |
@@ -310,7 +318,7 @@ Every text is English and translated in `locales/de.po`.
 
 | Function | Does |
 |---|---|
-| `operation` | Runs `op_<name>`, last line of every script |
+| `operation` | Runs `op_<name>`, last line of every script. Leading `--pkgbuild <base> <text>` give edited PKGBUILDs |
 | `step` | Names the phase of a run |
 | `found` | Names what a run found, for the action after it |
 | `behind` | Whether the package lists are newer than the system |
@@ -318,7 +326,7 @@ Every text is English and translated in `locales/de.po`.
 | `scratch` | Own folder as `$work`, removed at the end |
 | `fetch` | curl bound to https, redirects too, with time limits |
 | `aur` | Helper of `$SM_AUR` |
-| `aur_sync` | Helper with review and menus on the terminal, without them where `SM_AUR_REVIEW` is `off` and the output compact |
+| `aur_sync` | Edited PKGBUILDs built first, then the helper without its own review and without their packages, its menus on the terminal in verbose output |
 | `asks` | Whether tools prompt in verbose output, else each tool gets its yes flag |
 | `run_lock` | Lock a run holds, for its queries to wait on |
 | `on_bus` | Runs a command on the session bus, else on a private one |

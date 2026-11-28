@@ -21,9 +21,13 @@ pub struct Settings {
     pub status: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aur_helper: Option<String>,
-    /// The AUR helper's review before it builds, on unless switched off.
+    /// The PKGBUILDs shown before an AUR build, on unless switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aur_review: Option<bool>,
+    /// What merges a configuration update, one of `DIFF_TOOLS`, the first installed unless
+    /// chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_tool: Option<String>,
     /// How a run shows, one of `OUTPUT`, compact unless chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
@@ -49,6 +53,8 @@ pub struct Settings {
 }
 
 pub const AUR_HELPERS: [&str; 2] = ["paru", "yay"];
+/// The optional packages of the group `diff`, the one taken first when none is chosen first.
+pub const DIFF_TOOLS: [&str; 3] = ["meld", "kdiff3", "vim"];
 /// How often updates are announced, `off` for never. The first is the default.
 pub const NOTIFY: [&str; 4] = ["hourly", "daily", "weekly", "off"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the
@@ -58,6 +64,11 @@ pub const OUTPUT: [&str; 2] = ["compact", "verbose"];
 /// A switch stored only as an exception: absent is on.
 pub fn switch(on: bool) -> Option<bool> {
     (!on).then_some(false)
+}
+
+/// Turns a switch that defaults to on the other way.
+pub fn flip(value: &mut Option<bool>) {
+    *value = switch(!value.unwrap_or(true));
 }
 
 /// `flatpak` as a switch, or as 2.1 and earlier wrote it: `all` for on, `cleanup` and `off` for
@@ -115,6 +126,14 @@ impl Settings {
             && !AUR_HELPERS.contains(&h.as_str())
         {
             return Err(format!("aur-helper: {h} is not one of paru, yay, none"));
+        }
+        if let Some(d) = &s.diff_tool
+            && !DIFF_TOOLS.contains(&d.as_str())
+        {
+            return Err(format!(
+                "diff-tool: {d} is not one of {}",
+                DIFF_TOOLS.join(", ")
+            ));
         }
         if let Some(n) = &s.notify
             && !NOTIFY.contains(&n.as_str())
@@ -220,6 +239,7 @@ mod tests {
             status: Some(false),
             aur_helper: Some("yay".into()),
             aur_review: Some(false),
+            diff_tool: Some("vim".into()),
             output: Some("verbose".into()),
             app_menu: Some(false),
             notify: Some("daily".into()),
@@ -236,6 +256,7 @@ mod tests {
         assert!(Settings::parse("colour: red").is_err());
         assert!(Settings::parse("language: fr").is_err());
         assert!(Settings::parse("aur-helper: pikaur").is_err());
+        assert!(Settings::parse("diff-tool: emacs").is_err());
         assert!(Settings::parse("notify: often").is_err());
         assert!(Settings::parse("output: quiet").is_err());
         assert!(Settings::parse("flatpak: updates").is_err());

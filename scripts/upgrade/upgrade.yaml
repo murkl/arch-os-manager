@@ -1,6 +1,8 @@
 ops:
   list:
     title: Checking for updates
+  aur:
+    title: Asking the AUR
   idle:
     title: Waiting for the running update
   run:
