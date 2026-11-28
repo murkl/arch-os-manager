@@ -102,15 +102,16 @@ run_lock() {
 }
 
 # Names each program a run starts through xtrace on fd 6, with verbose output on
-# the terminal, else on fd 3. PS4 starts with a space or a line break, as bash
-# repeats its first character per level of nesting. In a trap bash runs sm_trace
+# the terminal, else on fd 3. PS4 starts with a line break, as bash repeats its
+# first character per level of nesting, and on the terminal leaves the command
+# unstyled, as xtrace ends the line without a reset. In a trap bash runs sm_trace
 # for the command the trap interrupted, so the traps of this file send fd 6 to
 # /dev/null.
 sm_commands() {
     case "${SM_TERMINAL:-}" in
     on)
         exec 6>&2
-        PS4=$' \e[90m$\e[0m '
+        PS4=$'\n\e[1;36m$\e[0m '
         ;;
     off)
         exec 6>&3

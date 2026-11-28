@@ -383,14 +383,15 @@ impl Run {
         self.session.resize(rows, cols);
     }
 
-    /// Names `command` on a line of its own above its output, as PS4 of lib.sh does in verbose
-    /// output, so the history holds every program.
+    /// Names `command` above its output after a blank line, as PS4 of lib.sh does in verbose
+    /// output, so the history holds every program and a scroll through it finds each at a glance.
     fn trace(&mut self, command: &str) {
         let gap = match self.screen.screen().cursor_position() {
-            (_, 0) => "",
-            _ => "\r\n",
+            (0, 0) => "",
+            (_, 0) => "\r\n",
+            _ => "\r\n\r\n",
         };
-        let text = format!("{gap} \x1b[90m$\x1b[0m {command}\r\n");
+        let text = format!("{gap}\x1b[1;36m$\x1b[0m \x1b[1m{command}\x1b[0m\r\n");
         self.screen.process(text.as_bytes());
     }
 
@@ -578,7 +579,7 @@ mod tests {
         assert!(!run.waiting(), "handed over, the terminal shows anyway");
     }
 
-    /// Each program stands above its output on a line of its own, its `$` muted.
+    /// Each program stands above its output after a blank line, bold behind an accent `$`.
     #[test]
     fn the_output_names_each_program_before_it() {
         let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", "50%");
@@ -586,9 +587,19 @@ mod tests {
         run.on_event(Event::Output(b"done\r\n".to_vec()));
         run.on_event(Event::Script("cmd\tflatpak update".into()));
         let shown = run.screen().contents();
-        assert_eq!(shown, "50%\n $ sudo pacman -Syu\ndone\n $ flatpak update");
-        let dollar = run.screen().cell(1, 1).map(vt100::Cell::fgcolor);
-        assert_eq!(dollar, Some(vt100::Color::Idx(8)));
+        assert_eq!(shown, "50%\n\n$ sudo pacman -Syu\ndone\n\n$ flatpak update");
+        let dollar = run.screen().cell(2, 0).unwrap();
+        assert_eq!(dollar.fgcolor(), vt100::Color::Idx(6));
+        assert!(dollar.bold() && run.screen().cell(2, 2).unwrap().bold());
+        assert!(!run.screen().cell(3, 0).unwrap().bold());
+    }
+
+    /// The first program stands on the first line.
+    #[test]
+    fn the_first_program_opens_the_output() {
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", "");
+        run.on_event(Event::Script("cmd\tsudo pacman -Syu".into()));
+        assert_eq!(run.screen().contents(), "$ sudo pacman -Syu");
     }
 
     #[test]

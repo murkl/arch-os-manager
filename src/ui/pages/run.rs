@@ -1919,7 +1919,7 @@ mod tests {
         let run = Run::fed(
             op::UPGRADE_RUN,
             "repo",
-            " \x1b[90m$\x1b[0m sudo pacman -Syu\r\n",
+            "\n\x1b[1;36m$\x1b[0m sudo pacman -Syu\r\n",
         );
         let page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         open(&mut app, Box::new(page));
@@ -1930,8 +1930,8 @@ mod tests {
         );
     }
 
-    /// The output after the end names every program above its lines, without the box that
-    /// names only the last.
+    /// The output after the end names every program above its lines, a blank line before each
+    /// but the first, without the box that names only the last.
     #[test]
     fn the_output_after_the_end_names_every_program() {
         let (mut app, mut term) = app();
@@ -1951,6 +1951,7 @@ mod tests {
         assert!(
             at.is_some_and(|at| rows[at + 1..].starts_with(&[
                 "upgraded",
+                "",
                 "$ flatpak update",
                 "none"
             ])) && !shown.contains('╭'),
@@ -2041,7 +2042,7 @@ mod tests {
         let run = Run::fed(
             op::UPGRADE_RUN,
             "repo",
-            " \x1b[90m$\x1b[0m sudo pacman -Syu\r\nupgrading firefox\r\n",
+            "\n\x1b[1;36m$\x1b[0m sudo pacman -Syu\r\nupgrading firefox\r\n",
         );
         let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         page.outcome = Some((Ok(()), Instant::now() - SETTLE));

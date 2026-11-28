@@ -55,7 +55,7 @@ The search asks the repositories and, from 3 letters with paru or yay, the AUR, 
 
 ## Runs
 
-A run shows its step and pacman's progress. **tab** switches to the details: the running command in a box headed by its step, under it the terminal, which names each command above its output as `$ sudo pacman -Syu` and where every key goes to the program. The wheel scrolls back 1000 lines there, in a full-screen program it sends arrows. A program asking for the status, the cursor or the colours gets the theme's text and background, on the Linux console no colours. The log names each command as a `RUN` line.
+A run shows its step and pacman's progress. **tab** switches to the details: the running command in a box headed by its step, under it the terminal, which names each command above its output after a blank line, in bold as `$ sudo pacman -Syu` and where every key goes to the program. The wheel scrolls back 1000 lines there, in a full-screen program it sends arrows. A program asking for the status, the cursor or the colours gets the theme's text and background, on the Linux console no colours. The log names each command as a `RUN` line.
 
 <img src="screenshots/run.png" width="720" alt="An update under way: its step, the progress bar and the package being upgraded">
 

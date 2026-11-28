@@ -783,9 +783,12 @@ fn in_the_terminal_the_tools_ask_and_every_program_is_echoed() {
         ["pacman -Syu", "paru --skipreview -Sua", "flatpak update"]
     );
     let echoed = [
-        " \x1b[90m$\x1b[0m sudo pacman -Syu",
-        " \x1b[90m$\x1b[0m paru --skipreview -Sua",
-        " \x1b[90m$\x1b[0m flatpak update",
+        "",
+        "\x1b[1;36m$\x1b[0m sudo pacman -Syu",
+        "",
+        "\x1b[1;36m$\x1b[0m paru --skipreview -Sua",
+        "",
+        "\x1b[1;36m$\x1b[0m flatpak update",
     ];
     assert_eq!(o.err.lines().collect::<Vec<_>>(), echoed);
     s.stub("flatpak", "exit 3");
