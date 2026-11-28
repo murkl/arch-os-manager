@@ -44,9 +44,10 @@ pub struct Run {
     /// The script handed the terminal to the person, as for the AUR helper in verbose output,
     /// until it takes it back. Every prompt is typed meanwhile.
     pub handed: bool,
-    /// The person said no to a question that defaults to yes. The program then ends as if it
-    /// failed.
-    declined: bool,
+    /// The person said no to a question that defaults to yes, and which program got it, counted
+    /// as they start. It then ends as if it failed, unless it goes on to ask again.
+    declined: Option<usize>,
+    program: usize,
     fail: Option<String>,
     exit: Option<(i32, Instant)>,
     /// The unfinished line last answered, so it is answered once.
@@ -158,7 +159,8 @@ impl Run {
             tried: false,
             verbose: false,
             handed: false,
-            declined: false,
+            declined: None,
+            program: 0,
             fail: None,
             exit: None,
             answered: None,
@@ -185,13 +187,16 @@ impl Run {
                 for line in done {
                     if self.verbose && line.trim_start().starts_with(TRACED) {
                         self.tried = false;
+                        self.program += 1;
                     }
                     if line.contains(sudo::REJECTED) {
                         sudo::forget();
                         self.rejected = true;
                     }
                     if prompt::declined(&line) {
-                        self.declined = true;
+                        self.declined = Some(self.program);
+                    } else if self.declined == Some(self.program) && prompt::answered(&line) {
+                        self.declined = None;
                     }
                     crate::log::write("OUT", &format!("{}| {line}", self.op));
                     self.progress.feed(&line);
@@ -211,6 +216,7 @@ impl Run {
                     self.trace(command);
                     self.command = Some(command.to_string());
                     self.tried = false;
+                    self.program += 1;
                 } else if let Some(state) = line.strip_prefix("terminal\t") {
                     self.handed = state == "on";
                 } else if let Some(item) = line.strip_prefix("found\t") {
@@ -248,7 +254,9 @@ impl Run {
         if self.asked.as_ref().is_some_and(|q| !current.starts_with(q)) {
             self.asked = None;
         }
-        if self.answered.as_ref() == Some(&current) {
+        // Its last blank may come after the answer went out.
+        let asks = current.trim_end();
+        if self.answered.as_deref().map(str::trim_end) == Some(asks) {
             return;
         }
         // The last lines where they lie, not a copy at every chunk of output.
@@ -313,15 +321,16 @@ impl Run {
             self.tried = true;
         } else {
             crate::info!("{}: answered {text:?} to {line:?}", self.op);
-            self.declined |=
-                text == "n" && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. }));
+            if text == "n" && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. })) {
+                self.declined = Some(self.program);
+            }
         }
         self.send(text, line);
     }
 
     /// Whether the person said no to a question that defaults to yes.
     pub fn declined(&self) -> bool {
-        self.declined
+        self.declined.is_some()
     }
 
     /// A question in words not known here waits on the terminal.
@@ -356,6 +365,11 @@ impl Run {
         let reach = screen.scrollback();
         screen.set_scrollback(at);
         (at, reach)
+    }
+
+    /// Whether it stands at a question only the person answers, as last looked at.
+    pub fn asks(&self) -> bool {
+        self.exit.is_none() && (self.prompt.is_some() || self.asked.is_some())
     }
 
     pub fn interrupt(&self) {
@@ -434,7 +448,7 @@ impl Run {
             tail.push(current);
         }
         let mut failure = Failure::classify(self.op, Some(code), self.fail.as_deref(), tail);
-        if self.declined
+        if self.declined.is_some()
             && let Some(text) = super::meta(self.op.script).declined.get(&code)
         {
             failure.known = Some(text.as_str());
@@ -639,6 +653,45 @@ mod tests {
             run.on_event(Event::Script(line.into()));
         }
         assert_eq!(run.found, ["bar", "foo"]);
+    }
+
+    /// A question may arrive in pieces, its last blank after the answer went out: it is still
+    /// answered once, or the second answer would go to the next question.
+    #[test]
+    fn a_question_that_arrives_in_pieces_is_answered_once() {
+        let asked = ":: Proceed with installation? [Y/n]";
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", asked);
+        assert_eq!(run.answered.as_deref(), Some(asked));
+        run.on_event(Event::Output(b" ".to_vec()));
+        assert_eq!(run.answered.as_deref(), Some(asked), "answered again");
+    }
+
+    /// A no ends a run as canceled only where the program that got it ended with it. One that
+    /// went on, as pacman does after a replacement refused, fails later for another reason.
+    #[test]
+    fn a_no_the_program_went_on_after_cancels_nothing() {
+        let declined = |output: &str| {
+            let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", "");
+            run.on_event(Event::Script("cmd\tsudo pacman -Syu".into()));
+            run.on_event(Event::Output(output.as_bytes().to_vec()));
+            run.declined()
+        };
+        let replace = ":: Replace foo with extra/bar? [Y/n] n\r\n";
+        assert!(declined(replace));
+        let went_on = format!("{replace}:: Proceed with installation? [Y/n] y\r\nerror\r\n");
+        assert!(!declined(&went_on));
+        assert!(declined(":: Proceed with installation? [Y/n] n\r\n"));
+        // The next program asking is another one: the helper that got the no has ended.
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "aur", "");
+        run.on_event(Event::Script("cmd\tparu -S".into()));
+        run.on_event(Event::Output(
+            b":: Proceed to review? [Y/n]: n\r\n".to_vec(),
+        ));
+        run.on_event(Event::Script("cmd\tflatpak update".into()));
+        run.on_event(Event::Output(
+            b"Proceed with these changes? [Y/n]: y\r\n".to_vec(),
+        ));
+        assert!(run.declined());
     }
 
     #[test]

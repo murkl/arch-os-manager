@@ -137,15 +137,16 @@ impl ReviewPage {
         self.edited.get(at).and_then(Option::as_ref)
     }
 
-    /// The job as reviewed: an update builds the AUR packages shown, not what came since, and an
-    /// edited PKGBUILD goes in as the person left it, a dependency before what needs it.
+    /// The job as reviewed: an update builds the AUR packages shown, not what came since, also
+    /// where none was shown, and an edited PKGBUILD goes in as the person left it, a dependency
+    /// before what needs it.
     fn reviewed(&self) -> Job {
         let mut job = self.job.clone();
         let Loaded::Ready(plan) = &self.fetch.value else {
             return job;
         };
         if self.pending {
-            job.args = plan.names.clone();
+            job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
         for (at, (base, ..)) in plan.bases.iter().enumerate().rev() {
@@ -350,6 +351,10 @@ impl Page for ReviewPage {
                 Picked::Ignored => (Mode::Choosing(list), Flow::Ignored),
                 Picked::Used => (Mode::Choosing(list), Flow::Stay),
             },
+            // Asked once: a quit that comes again is meant.
+            Mode::Editing(at, editor, Some(answer)) if key == Key::Ctrl('c') => {
+                (Mode::Editing(at, editor, Some(answer)), Flow::Ignored)
+            }
             Mode::Editing(at, editor, Some(mut answer)) => match answer.key(key) {
                 Picked::Open(true) => (Mode::Reading, Flow::Stay),
                 Picked::Open(false) => (Mode::Editing(at, editor, None), Flow::Stay),
@@ -359,7 +364,8 @@ impl Page for ReviewPage {
                 _ => (Mode::Editing(at, editor, Some(answer)), Flow::Stay),
             },
             Mode::Editing(at, mut editor, None) => match key {
-                Key::Esc if editor.changed() => (
+                // Asked for a quit as well, as closing the window sends it.
+                Key::Esc | Key::Ctrl('c') if editor.changed() => (
                     Mode::Editing(at, editor, Some(NoYes::default())),
                     Flow::Stay,
                 ),
@@ -461,6 +467,21 @@ mod tests {
         assert_eq!(bases, ["a", "b"]);
     }
 
+    /// ctrl+c, as closing the window sends it, asks before an edit is lost, as esc does, and
+    /// quits when it comes again.
+    #[test]
+    fn quitting_asks_before_an_edit_is_lost() {
+        use crate::ui::app::tests::{app, open, press, screen};
+        let (mut app, mut term) = app();
+        open(&mut app, Box::new(reviewing(false)));
+        screen(&mut app, &mut term);
+        press(&mut app, &[Key::Char('e'), Key::Char('x'), Key::Ctrl('c')]);
+        assert!(screen(&mut app, &mut term).contains("Discard changes?"));
+        assert!(!app.done());
+        press(&mut app, &[Key::Ctrl('c')]);
+        assert!(app.done(), "asked once");
+    }
+
     fn reviewing(pending: bool) -> ReviewPage {
         let (job, builds) = if pending {
             (Job::new(op::UPGRADE_RUN, Vec::new()), Builds::Pending)
@@ -517,8 +538,21 @@ mod tests {
     /// An update builds what was shown, a named build keeps its arguments.
     #[test]
     fn an_update_builds_the_packages_reviewed() {
-        assert_eq!(reviewing(true).reviewed().args, ["foo"]);
+        assert_eq!(reviewing(true).reviewed().args, ["--reviewed", "foo"]);
         assert!(reviewing(false).reviewed().args.is_empty());
+    }
+
+    /// Nothing pending when the review asked goes on as reviewed, so the run builds nothing
+    /// that came since.
+    #[test]
+    fn an_update_with_nothing_to_review_still_builds_only_what_was_reviewed() {
+        let mut page = reviewing(true);
+        page.fetch.value = Loaded::Ready(Plan {
+            names: Vec::new(),
+            bases: Vec::new(),
+            unknown: Vec::new(),
+        });
+        assert_eq!(page.reviewed().args, ["--reviewed"]);
     }
 
     /// e opens the PKGBUILD in the editor, ctrl+s takes the edit, which the page marks and the

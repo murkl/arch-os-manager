@@ -24,7 +24,7 @@ use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 const SETTLE: Duration = Duration::from_millis(618);
 /// Lines a notch of the wheel moves the terminal's history, as terminals scroll.
 const NOTCH: isize = 3;
-/// How long a stop may take before it is repeated as an interrupt, and then as terminate.
+/// How long a stop may take before it is repeated as an interrupt, and then as a hang-up.
 const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 
 #[derive(Clone)]
@@ -373,6 +373,8 @@ impl Page for PasswordPage {
                 for run in self.probe.iter().chain(&self.auth) {
                     run.interrupt();
                 }
+                // Not proven, so no later run hands it to sudo.
+                script::sudo::forget();
                 if key == Key::Esc {
                     Flow::Pop
                 } else {
@@ -414,16 +416,32 @@ impl Page for PasswordPage {
         let Some(run) = self.auth.as_mut() else {
             return Flow::Stay;
         };
+        let refused = run.rejected;
         match run.result() {
             Some(Ok(())) => self.authorized(ctx),
             // sudo refused it, which lib.sh tells as `refused`: the person types it anew.
-            Some(Err(f)) if f.code == Some(10) => {
+            Some(Err(f)) if f.code == Some(10) && refused => {
                 script::sudo::forget();
                 self.auth = None;
-                self.rejected = true;
+                // sudo also refuses a user it turns away, after taking the password: its words
+                // name that cause, the code of the check does not.
+                let said = Failure::classify(f.op, None, None, f.tail.clone());
+                match said.known {
+                    Some(_) => {
+                        self.failed = Some(Failure {
+                            known: said.known,
+                            offer: said.offer,
+                            ..f
+                        })
+                    }
+                    None => self.rejected = true,
+                }
                 Flow::Stay
             }
+            // sudo took it and asks the next command again, as where it keeps no time stamp.
+            Some(Err(f)) if f.code == Some(10) => self.authorized(ctx),
             Some(Err(f)) => {
+                script::sudo::forget();
                 self.auth = None;
                 self.failed = Some(f);
                 Flow::Stay
@@ -456,6 +474,17 @@ fn split(area: Rect, unboxed: bool) -> (Option<Rect>, Rect) {
         Some(Rect::new(area.x, area.y, area.width, BOXED - 1)),
         Rect::new(area.x, area.y + BOXED, area.width, area.height - BOXED),
     )
+}
+
+/// Repeats a stop that did not take, each time `INSIST` allows.
+fn insist(run: &Run, stopping: &mut Option<(Instant, usize)>) {
+    if let Some((since, sent)) = stopping
+        && let Some(after) = INSIST.get(*sent)
+        && since.elapsed() >= *after
+    {
+        run.insist(*sent == 1);
+        *sent += 1;
+    }
 }
 
 /// The outcome in a word. The header already names the job, only a recognised cause adds to it.
@@ -1217,6 +1246,24 @@ impl Page for RunPage {
         }
     }
 
+    /// What the run answers by itself is still answered. A question for the person stops it, as
+    /// nobody is left to answer, and it would hold shutdown off for good.
+    fn unattended(&mut self) {
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        run.check_prompt();
+        if self.stopping.is_none() && run.asks() {
+            crate::warn!(
+                "{}: stopped at a question nobody is left to answer",
+                self.job.op
+            );
+            run.interrupt();
+            self.stopping = Some((Instant::now(), 0));
+        }
+        insist(run, &mut self.stopping);
+    }
+
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
         if self.outcome.is_some() {
             return Flow::Stay;
@@ -1225,13 +1272,7 @@ impl Page for RunPage {
             return Flow::Stay;
         };
         run.check_prompt();
-        if let Some((since, sent)) = self.stopping.as_mut()
-            && let Some(after) = INSIST.get(*sent)
-            && since.elapsed() >= *after
-        {
-            run.insist(*sent == 1);
-            *sent += 1;
-        }
+        insist(run, &mut self.stopping);
         if let Some(result) = run.result() {
             let halted = match &result {
                 Err(f) => halted(self.stopping.is_some(), run.declined(), f),
@@ -1363,7 +1404,8 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             Tone::Muted,
         );
     }
-    if done != op::UPGRADE_RUN
+    // The list is read anew behind the result: after a run that updated it is the one before.
+    if ![op::UPGRADE_RUN, op::REPAIR_RUN].contains(&done)
         && let Some(list) = s
             .updates
             .ready()
@@ -1431,8 +1473,70 @@ mod tests {
         assert_eq!(card(Box::new(before)), card(Box::new(within)));
     }
 
-    /// A password sudo refused, told by the check ending with 10, is forgotten, and the box asks
-    /// anew, saying why.
+    /// Where sudo keeps no time stamp, the check after a password sudo took still ends with 10:
+    /// the password is proven and held, and the run goes on.
+    #[test]
+    fn a_password_sudo_took_is_proven_also_where_the_next_command_asks_again() {
+        let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app();
+        let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+        page.needed = true;
+        sudo::set("right".into());
+        page.auth = Some(Run::ended(op::SYSTEM_VALIDATE, "", 10));
+        assert!(matches!(page.tick(&mut app.ctx), Flow::Replace(_)));
+        assert!(app.ctx.authorized);
+        assert_eq!(sudo::get().as_deref(), Some("right"));
+        sudo::forget();
+    }
+
+    /// A password is held only once sudo took it: leaving while sudo checks, or a check that
+    /// failed, forgets it, so no later run hands sudo one that may be wrong.
+    #[test]
+    fn a_password_not_proven_is_not_kept() {
+        let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app();
+        for key in [Key::Esc, Key::Ctrl('c')] {
+            let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+            page.needed = true;
+            sudo::set("typed".into());
+            page.auth = Some(Run::fed(op::SYSTEM_VALIDATE, "", ""));
+            page.key(key, &mut app.ctx);
+            assert_eq!(sudo::get(), None, "{key:?}");
+        }
+        let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+        page.needed = true;
+        sudo::set("typed".into());
+        page.auth = Some(Run::ended(op::SYSTEM_VALIDATE, "", 1));
+        page.tick(&mut app.ctx);
+        assert!(page.failed.is_some());
+        assert_eq!(sudo::get(), None);
+    }
+
+    /// sudo takes the password of a user it then turns away: that is told, not a wrong password.
+    #[test]
+    fn a_user_sudo_turns_away_is_told_so() {
+        let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app();
+        for said in [
+            "ada is not in the sudoers file.",
+            "Sorry, user ada may not run sudo on host.",
+            "ada is not allowed to run sudo on host.",
+        ] {
+            let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+            page.needed = true;
+            sudo::set("right".into());
+            let mut run = Run::ended(op::SYSTEM_VALIDATE, &format!("{said}\r\n"), 10);
+            run.on_event(script::Event::Script("refused".into()));
+            page.auth = Some(run);
+            page.tick(&mut app.ctx);
+            let told = page.failed.as_ref().map(Failure::headline);
+            assert_eq!(told.as_deref(), Some("User not in sudoers"), "{said}");
+            assert!(!page.rejected && sudo::get().is_none(), "{said}");
+        }
+    }
+
+    /// A password sudo refused, as lib.sh tells it, is forgotten, and the box asks anew, saying
+    /// why.
     #[test]
     fn a_refused_password_is_asked_anew() {
         let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1440,7 +1544,9 @@ mod tests {
         let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
         page.needed = true;
         sudo::set("wrong".into());
-        page.auth = Some(Run::ended(op::SYSTEM_VALIDATE, "", 10));
+        let mut run = Run::ended(op::SYSTEM_VALIDATE, "", 10);
+        run.on_event(script::Event::Script("refused".into()));
+        page.auth = Some(run);
         assert!(matches!(page.tick(&mut app.ctx), Flow::Stay));
         assert!(page.rejected && page.auth.is_none() && page.failed.is_none());
         assert_eq!(sudo::get(), None);
@@ -1991,6 +2097,37 @@ mod tests {
             back.contains("1 package with altered files: bar."),
             "no keeps what the check found: {back}"
         );
+    }
+
+    /// With the interface gone a run goes on: what it answers by itself is still answered, and a
+    /// question for the person stops it, as nobody is left to answer.
+    #[test]
+    fn a_run_left_alone_answers_what_it_may_and_stops_at_a_question_for_the_person() {
+        let left = |asked: &str| {
+            let run = Run::fed(op::UPGRADE_RUN, "repo", asked);
+            let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+            page.unattended();
+            (page.stopping.is_some(), page.run.unwrap().asks())
+        };
+        assert_eq!(left(":: Proceed with installation? [Y/n] "), (false, false));
+        assert_eq!(left("upgrading firefox"), (false, false));
+        assert_eq!(left(":: Replace foo with extra/bar? [Y/n] "), (true, true));
+    }
+
+    /// The list of updates comes in behind the result, so after a run that updated the system
+    /// it still holds what that run installed.
+    #[test]
+    fn a_run_that_updated_offers_no_update_from_the_list_before_it() {
+        let (mut app, _) = app();
+        crate::ui::app::tests::example(&mut app);
+        let offers = |done, ctx: &Ctx| {
+            next_steps(done, ctx)
+                .iter()
+                .any(|a| a.label == Target::Upgrade.label())
+        };
+        assert!(offers(op::CLEANUP_RUN, &app.ctx));
+        assert!(!offers(op::UPGRADE_RUN, &app.ctx));
+        assert!(!offers(op::REPAIR_RUN, &app.ctx));
     }
 
     #[test]

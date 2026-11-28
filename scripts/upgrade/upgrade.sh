@@ -96,21 +96,24 @@ op_idle() {
     esac
 }
 
-# Repositories first, then what is built on top of them: the AUR packages
-# given, as reviewed, or else all the helper finds. A failing AUR helper
+# Repositories first, then what is built on top of them: after --reviewed the AUR
+# packages given and no other, else all the helper finds. A failing AUR helper
 # leaves Flatpak still to update. It also fails where nothing is left to do and
 # the AUR is out of reach, so what it left decides the end.
 op_run() {
-    local aur=0 yes
+    local aur=0 reviewed="" yes
+    if [ "${1:-}" = --reviewed ]; then
+        reviewed=1
+        shift
+    fi
     step repo
     sudo pacman -Syu
-    if [ -n "$SM_AUR" ]; then
+    if [ -n "$SM_AUR" ] && [ $# -gt 0 ]; then
         step aur
-        if [ $# -gt 0 ]; then
-            aur_sync -S -- "${@/#/aur/}" || aur=$?
-        else
-            aur_sync -Sua || aur=$?
-        fi
+        aur_sync -S -- "${@/#/aur/}" || aur=$?
+    elif [ -n "$SM_AUR" ] && [ -z "$reviewed" ]; then
+        step aur
+        aur_sync -Sua || aur=$?
     fi
     if [ "$SM_FLATPAK" = on ]; then
         step flatpak
@@ -126,6 +129,9 @@ op_run() {
         failed*) exit 13 ;;
         *) exit 11 ;;
         esac
+    elif [ -n "$SM_AUR" ] && [ -n "$reviewed" ] && [ $# -eq 0 ]; then
+        # A review that could not ask the AUR showed nothing either.
+        case "$(aur_list)" in failed*) exit 13 ;; esac
     fi
 }
 

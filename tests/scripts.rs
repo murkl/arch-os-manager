@@ -1379,6 +1379,18 @@ fn a_feature_provided_by_another_package_has_its_version() {
     s.stub("pacman", r#"shift 2; for p; do echo "$p-bin 2.0-1"; done"#);
     let o = s.run("features", &["probe", "paru=paru --version"], &[]);
     assert_eq!(o.out, "paru\tok\t2.0-1\n");
+    // Removed is the package that is installed for the name, as neovim-symlinks is for vim.
+    s.stub(
+        "pacman",
+        r#"if [ "$1" = -Qq ]; then echo neovim-symlinks; fi"#,
+    );
+    let o = s.run("features", &["remove", "vim"], &[]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(
+        o.calls.ends_with("pacman -Rns -- neovim-symlinks\n"),
+        "{}",
+        o.calls
+    );
 }
 
 /// A -bin helper links the libalpm of its build and breaks at pacman's next soname, so the
@@ -1843,6 +1855,15 @@ fn packages_install_remove_and_go_back_through_pacman_or_the_helper() {
     assert!(o.calls.ends_with("pacman -Si -- extra/a\n"), "{}", o.calls);
     s.stub("pacman", "exit 1");
     assert_eq!(s.run("packages", &["info", "local", "gone"], &[]).code, 11);
+    // pacman -Q answers for a name with the package that provides it, which is not installed
+    // under that name.
+    s.stub(
+        "pacman",
+        r#"case "$1" in -Qq) echo neovim-symlinks ;; -Qi) echo "Name : neovim-symlinks" ;; esac"#,
+    );
+    assert_eq!(s.run("packages", &["info", "local", "vim"], &[]).code, 11);
+    let o = s.run("packages", &["info", "local", "neovim-symlinks"], &[]);
+    assert_eq!((o.code, o.out.as_str()), (0, "Name : neovim-symlinks\n"));
 }
 
 /// The helper never reviews, as the interface shows the PKGBUILDs before. In verbose output it
@@ -1887,7 +1908,8 @@ fn the_aur_helper_skips_its_review_and_asks_on_the_terminal_only_in_verbose_outp
 }
 
 /// An edited PKGBUILD is built from the snapshot with the text given, what it misses first through
-/// the helper, and the helper leaves its packages out, not running where nothing is left.
+/// the helper, and the helper leaves its packages out, not running where nothing is left. Of the
+/// packages its base builds, those asked for or installed go in, as the helper takes them.
 #[test]
 fn an_edited_pkgbuild_is_built_as_edited_and_the_helper_leaves_it_out() {
     let s = Sandbox::new("aur-edited");
@@ -1907,53 +1929,78 @@ fn an_edited_pkgbuild_is_built_as_edited_and_the_helper_leaves_it_out() {
         &format!(
             r#"case "$1" in
 --printsrcinfo) printf 'pkgbase = foo\n\tdepends = bar>=2\n\tmakedepends = cargo\npkgname = foo\npkgname = foo-doc\n' ;;
+--packagelist) printf '/out/%s-1.0-1-any.pkg.tar.zst\n' foo foo-doc foo-debug ;;
 *) cat PKGBUILD >'{}' ;;
 esac"#,
             built.display()
         ),
     );
-    s.stub(
-        "pacman",
-        r#"case "$1" in -T) echo 'bar>=2'; exit 127 ;; esac"#,
-    );
+    let pacman = |installed: &str| {
+        let body = format!(
+            r#"case "$1" in -T) echo 'bar>=2'; exit 127 ;; -Qq) printf '%s\n' {installed} ;; esac"#
+        );
+        s.stub("pacman", &body);
+    };
+    pacman("bash");
     s.stub("paru", "exit 0");
-    let args = [
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(s.dir.join("calls"));
+        let o = s.run("packages", args, &[("SM_AUR", "paru")]);
+        assert_eq!(o.code, 0, "{}", o.events);
+        let calls: Vec<String> = o
+            .calls
+            .lines()
+            .filter(|l| !l.starts_with("sudo") && !l.starts_with("curl") && !l.contains("-Qu"))
+            .map(str::to_string)
+            .collect();
+        calls
+    };
+    let edited = [
         "install",
         "--pkgbuild",
         "foo",
         "pkgname=foo\nedited\n",
         "aur",
-        "foo",
-        "foo-doc",
-        "other",
     ];
-    let o = s.run("packages", &args, &[("SM_AUR", "paru")]);
-    assert_eq!(o.code, 0, "{}", o.events);
+    let calls = run(&[&edited[..], &["foo", "other"]].concat());
     assert_eq!(
         std::fs::read_to_string(&built).unwrap(),
         "pkgname=foo\nedited\n"
     );
-    let calls: Vec<&str> = o
-        .calls
-        .lines()
-        .filter(|l| !l.starts_with("sudo") && !l.starts_with("curl") && !l.contains("-Qu"))
-        .collect();
     assert_eq!(
         calls,
         [
             "makepkg --printsrcinfo",
             "pacman -T -- bar>=2 cargo",
             "paru --skipreview -S --asdeps --needed -- bar",
-            "makepkg --syncdeps --install --noconfirm",
+            "makepkg --syncdeps --noconfirm",
+            "makepkg --packagelist",
+            "pacman -Qq",
+            "pacman -U --noconfirm -- /out/foo-1.0-1-any.pkg.tar.zst",
             "paru --skipreview -S -- aur/other",
         ]
     );
-    let _ = std::fs::remove_file(s.dir.join("calls"));
-    let args = ["install", "--pkgbuild", "foo", "x\n", "aur", "foo"];
-    let o = s.run("packages", &args, &[("SM_AUR", "paru")]);
-    assert_eq!(o.code, 0, "{}", o.events);
-    assert!(!o.calls.contains("-S -- aur/"), "{}", o.calls);
+    // One of its packages that is installed is updated along, and nothing is left for the helper.
+    pacman("bash foo-doc");
+    let calls = run(&[&edited[..], &["foo"]].concat());
+    assert_eq!(
+        calls[6..],
+        [
+            "pacman -U --noconfirm -- /out/foo-1.0-1-any.pkg.tar.zst /out/foo-doc-1.0-1-any.pkg.tar.zst"
+        ]
+    );
+    // Built only for what was asked for, its packages go in as dependencies.
+    pacman("bash");
+    let calls = run(&[&edited[..], &["other"]].concat());
+    assert_eq!(
+        calls[6..],
+        [
+            "pacman -U --asdeps --noconfirm -- /out/foo-1.0-1-any.pkg.tar.zst /out/foo-doc-1.0-1-any.pkg.tar.zst",
+            "paru --skipreview -S -- aur/other",
+        ]
+    );
     s.stub("curl", "exit 22");
+    let args = [&edited[..], &["foo"]].concat();
     assert_ne!(s.run("packages", &args, &[("SM_AUR", "paru")]).code, 0);
 }
 
@@ -1973,6 +2020,32 @@ fn an_update_builds_the_aur_packages_given() {
     let o = s.run("upgrade", &["aur"], &[("SM_AUR", "paru")]);
     assert_eq!(o.code, 0, "{}", o.events);
     assert!(o.calls.ends_with("paru -Qua\n"), "{}", o.calls);
+}
+
+/// A review that showed nothing builds nothing, whatever the helper would find by then, and an
+/// AUR out of reach is still told.
+#[test]
+fn an_update_reviewed_builds_nothing_that_was_not_shown() {
+    let s = Sandbox::new("upgrade-reviewed-none");
+    s.stub("pacman", "exit 0");
+    s.stub("paru", "exit 0");
+    let o = s.run("upgrade", &["run", "--reviewed"], &[("SM_AUR", "paru")]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(!o.calls.contains("paru --skipreview"), "{}", o.calls);
+    assert_eq!(o.events, "step\trepo\n");
+    let o = s.run(
+        "upgrade",
+        &["run", "--reviewed", "a"],
+        &[("SM_AUR", "paru")],
+    );
+    assert!(
+        o.calls.ends_with("paru --skipreview -S -- aur/a\n"),
+        "{}",
+        o.calls
+    );
+    s.stub("paru", "echo 'error: dns error' >&2; exit 1");
+    let o = s.run("upgrade", &["run", "--reviewed"], &[("SM_AUR", "paru")]);
+    assert_eq!(o.code, 13, "{}", o.events);
 }
 
 /// pacman -T names what is not installed, pacman -S finds the rest in a repository, a provider
@@ -2731,6 +2804,38 @@ esac"#,
     std::fs::write(s.dir.join("broken"), "").unwrap();
     let o = s.run("cleanup", &["plan"], &[]);
     assert!(o.out.ends_with("podman\tfailed\n"), "{}", o.out);
+}
+
+/// A build that broke off leaves its package folder closed, as makepkg keeps it until it packs,
+/// and a Go build leaves its modules read-only. Both are still measured and removed.
+#[test]
+fn cleanup_measures_and_removes_a_build_that_broke_off() {
+    let s = Sandbox::new("cleanup-broken-build");
+    let build = s.dir.join("cache/paru/clone/gone-pkg");
+    for (dir, mode) in [("pkg", 0o111), ("src/go/mod", 0o555)] {
+        let dir = build.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    s.stub(
+        "pacman-conf",
+        r#"case "$1" in CacheDir) echo /nowhere/ ;; DBPath) echo /var/lib/pacman/ ;; esac"#,
+    );
+    s.stub(
+        "pacman",
+        r#"case "$1" in -Qdtq) exit 1 ;; *) exec /usr/bin/pacman "$@" ;; esac"#,
+    );
+    let o = s.run("cleanup", &["plan"], &[]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(
+        o.out.contains(&format!("aur\t{}\t", build.display())),
+        "{}",
+        o.out
+    );
+    let o = s.run("cleanup", &["run", "aur"], &[]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(!build.exists());
 }
 
 #[test]

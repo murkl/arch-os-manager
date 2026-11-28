@@ -55,7 +55,7 @@ fn removes(plan: &Plan, ctx: &Ctx) -> Vec<Part> {
     parts(plan, ctx)
         .into_iter()
         .filter(|p| ctx.settings.cleans(*p) && plan.ready(*p))
-        .filter(|p| plan.bytes(*p).is_none_or(|b| b > 0))
+        .filter(|p| plan.any(*p).unwrap_or(true))
         .collect()
 }
 
@@ -153,7 +153,7 @@ impl Page for CleanupPage {
             .iter()
             .map(|&p| {
                 let marked = ctx.settings.cleans(p);
-                let counts = marked && plan.ready(p) && plan.bytes(p).is_some_and(|b| b > 0);
+                let counts = marked && plan.ready(p) && plan.any(p) == Some(true);
                 let tone = if counts { Tone::Normal } else { Tone::Muted };
                 Row::new(Item::Part(p), label(p))
                     .detail(size(&plan, p), tone)
@@ -286,6 +286,17 @@ mod tests {
             "\n",
             "podman\tfailed\n",
         ))
+    }
+
+    /// A package without files of its own, as a meta package, has no size and is removed all
+    /// the same.
+    #[test]
+    fn an_unneeded_package_of_no_size_is_still_removed() {
+        let (mut app, _) = app();
+        example(&mut app);
+        let plan = Plan::parse("orphan\texample-meta\t0.00 B\n");
+        assert!(removes(&plan, &app.ctx).contains(&Part::Orphans));
+        assert!(!removes(&Plan::parse(""), &app.ctx).contains(&Part::Orphans));
     }
 
     #[test]

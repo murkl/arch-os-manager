@@ -33,7 +33,9 @@ op_plan() {
     list="$(builds)"
     while read -r dir; do
         if [ -z "$dir" ]; then continue; fi
-        size="$(du -sb "$dir" | cut -f 1)"
+        # A build that broke off keeps its package folder closed, as makepkg leaves
+        # it until it packs: du ends with 1 there and still counts the rest.
+        size="$(du -sb -- "$dir" 2>/dev/null | cut -f 1)" || allow 1
         printf 'aur\t%s\t%s\n' "$dir" "$size"
     done <<<"$list"
 
@@ -158,6 +160,9 @@ op_run() {
         if [ -n "$found" ]; then
             step aur
             mapfile -t names <<<"$found"
+            # Opened first: makepkg closes the package folder of a build until it
+            # packs, and Go leaves its modules read-only.
+            chmod -R u+rwX -- "${names[@]}"
             rm -rf -- "${names[@]}"
         fi
     fi

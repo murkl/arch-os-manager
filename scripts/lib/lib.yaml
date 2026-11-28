@@ -49,7 +49,15 @@ hints:
     text: |
       User not in sudoers
       Add the user to wheel and allow wheel with visudo.
-  incorrect password attempt:
+  may not run sudo on:
+    text: |
+      User not in sudoers
+      Add the user to wheel and allow wheel with visudo.
+  is not allowed to run sudo on:
+    text: |
+      User not in sudoers
+      Add the user to wheel and allow wheel with visudo.
+  3 incorrect password attempts:
     text: |
       Wrong password three times
   "error while loading shared libraries: libalpm":

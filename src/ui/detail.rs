@@ -187,9 +187,9 @@ impl Detail {
             (false, true) => h.push(("↑↓", Does::Scroll)),
             (false, false) => {}
         }
-        if !self.acts.is_empty() {
-            let at = self.list.selected().and_then(|r| r.id).unwrap_or(0);
-            h.push(("⏎", self.acts[at].does));
+        let at = self.list.selected().and_then(|r| r.id).unwrap_or(0);
+        if let Some(act) = self.acts.get(at).filter(|a| a.unavailable.is_none()) {
+            h.push(("⏎", act.does));
         }
         if choose && self.overflow {
             h.push(("⇞⇟", Does::Scroll));
@@ -351,7 +351,7 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
 
 /// Tabs as spaces to the next stop of eight from `column`, which moves along, as a terminal sets
 /// them: a cell grid drops them as control characters.
-fn untab(text: &str, column: &mut usize) -> String {
+pub(super) fn untab(text: &str, column: &mut usize) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c == '\t' {
@@ -455,6 +455,18 @@ mod tests {
         let mut column = 0;
         assert_eq!(untab("ab", &mut column), "ab");
         assert_eq!(untab("\tc", &mut column), "      c");
+    }
+
+    #[test]
+    fn the_footer_names_enter_only_for_an_action_at_hand() {
+        let mut d = Detail::default();
+        let act = |reason: Option<&str>| {
+            Act::new("Go", |_| Flow::Stay).unless(reason.map(str::to_string))
+        };
+        d.set(Vec::new(), vec![act(None)]);
+        assert_eq!(d.hints(), [("⏎", Does::Run), ("esc", Does::Back)]);
+        d.set(Vec::new(), vec![act(Some("needs reflector"))]);
+        assert_eq!(d.hints(), [("esc", Does::Back)]);
     }
 
     #[test]

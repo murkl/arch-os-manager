@@ -115,13 +115,15 @@ op_install() {
 }
 
 # What a package started goes with it. An AUR helper may be its -bin or -git
-# package, so the owner of its command decides.
+# package, so the owner of its command decides. Any other is the package pacman
+# finds for the name, as neovim-symlinks provides vim.
 op_remove() {
     local package="$1"
     case "$package" in
     paru | yay) package="$(pacman -Qqo -- "$(command -v "$package")")" ;;
     reflector) sudo systemctl disable --now reflector.timer ;;
     fwupd) sudo systemctl disable --now fwupd-refresh.timer ;;
+    *) package="$(pacman -Qq -- "$package")" ;;
     esac
     sudo pacman -Rns -- "$package"
 }

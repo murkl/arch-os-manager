@@ -266,6 +266,7 @@ impl Target {
             | Target::AurHelper
             | Target::DiffTool
             | Target::Output
+            | Target::Status
             | Target::Notifications
                 if self.lacks(ctx).is_none() =>
             {

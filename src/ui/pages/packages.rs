@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Builds, Job, start};
-use crate::data::packages::{Found, escape_regex, field, parse_info, parse_search};
+use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_search};
 use crate::data::vercmp::vercmp;
 use crate::data::versions::{Version, parse as parse_versions, unreachable};
 use crate::data::{aur, date};
@@ -237,9 +237,6 @@ impl PackagesPage {
 
     /// The page of `pick`, filled at once with what the search found.
     fn open(&self, pick: Pick, ctx: &Ctx) -> Flow {
-        if !self.list.marked.is_empty() {
-            return Flow::Push(Box::new(MarkedPage::new(self.list.marked.clone())));
-        }
         let page = match pick {
             Pick::Repo(repo, name) => {
                 let found = self.repo.all().find(|f| f.name == name && f.repo == repo);
@@ -339,6 +336,10 @@ impl Page for PackagesPage {
                 self.list.marked.clear();
             }
             Key::Esc | Key::Ctrl('c') => return Flow::Ignored,
+            // What is marked opens whatever the list shows, also no row at all.
+            Key::Enter if !self.list.marked.is_empty() => {
+                return Flow::Push(Box::new(MarkedPage::new(self.list.marked.clone())));
+            }
             Key::Up
             | Key::Down
             | Key::WheelUp
@@ -554,7 +555,8 @@ impl PackagePage {
                 );
             }
         } else {
-            fact(&mut body, t("Built"), get("Build Date"), Tone::Normal);
+            let built = get("Build Date").map(|d| day(&d));
+            fact(&mut body, t("Built"), built, Tone::Normal);
         }
         body.push(Block::Blank);
         match &info.local {
@@ -564,7 +566,7 @@ impl PackagePage {
                 fact(
                     &mut body,
                     t("Since"),
-                    installed("Install Date"),
+                    installed("Install Date").map(|d| day(&d)),
                     Tone::Normal,
                 );
                 let reason = installed("Install Reason").map(|r| {
@@ -1260,6 +1262,25 @@ foreign	gone
         let shown = screen(&mut app, &mut term);
         assert!(
             !shown.contains("open 2") && !shown.contains("open 1"),
+            "{shown}"
+        );
+    }
+
+    /// What is marked opens also where the list has no row to choose, as while another search
+    /// runs or finds nothing.
+    #[test]
+    fn enter_opens_what_is_marked_also_from_a_list_without_a_row() {
+        use crate::ui::app::tests::{app, open, press, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.installed = Loaded::Ready(Vec::new());
+        let mut page = PackagesPage::new();
+        page.list.marked = BTreeSet::from([Pick::Repo("extra".into(), "firejail".into())]);
+        open(&mut app, Box::new(page));
+        assert!(screen(&mut app, &mut term).contains("⏎ open 1"));
+        press(&mut app, &[Key::Enter]);
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("firejail") && shown.contains("Install 1"),
             "{shown}"
         );
     }

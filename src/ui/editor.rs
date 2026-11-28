@@ -2,9 +2,9 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::Modifier;
 
-use super::detail::Span;
+use super::detail::{Span, untab};
 use super::draw::{put, scrollbar, width};
 use super::{Ctx, Key, Tone};
 
@@ -13,7 +13,7 @@ pub struct Editor {
     /// The cursor: line and character.
     row: usize,
     col: usize,
-    /// The first line and character in view.
+    /// The first line and column in view.
     top: usize,
     left: usize,
     /// The lines in view, as last drawn.
@@ -150,7 +150,10 @@ impl Editor {
         }
         self.page = rows;
         self.top = self.top.clamp(self.row.saturating_sub(rows - 1), self.row);
-        self.left = self.left.clamp(self.col.saturating_sub(cols - 1), self.col);
+        let before: String = self.lines[self.row].chars().take(self.col).collect();
+        let mut cursor = 0;
+        cells(&before, &mut cursor);
+        self.left = self.left.clamp(cursor.saturating_sub(cols - 1), cursor);
         for (i, line) in self.lines.iter().enumerate().skip(self.top).take(rows) {
             let y = area.y + (i - self.top) as u16;
             let spans = match self.colour {
@@ -160,32 +163,50 @@ impl Editor {
                 }
                 None => vec![(line.clone(), Tone::Normal, false)],
             };
-            let (mut x, mut skip) = (area.x, self.left);
+            let (mut x, mut column) = (area.x, 0);
             for (text, tone, bold) in spans {
-                let shown: String = text.chars().skip(skip).collect();
-                skip = skip.saturating_sub(text.chars().count());
+                let start = column;
+                let shown = right_of(&cells(&text, &mut column), start, self.left);
                 let style = if bold { s.bold(tone) } else { s.tone(tone) };
                 if x < area.right() && !shown.is_empty() {
                     x = put(buf, x, y, &shown, area.right() - x, style);
                 }
             }
         }
-        let before: String = self.lines[self.row]
-            .chars()
-            .skip(self.left)
-            .take(self.col - self.left)
-            .collect();
-        let x = area.x + width(&before) as u16;
-        if x < area.right() {
-            let cursor = if s.accent == Color::Reset {
-                Color::Gray
-            } else {
-                s.accent
-            };
-            buf[(x, area.y + (self.row - self.top) as u16)].set_bg(cursor);
-        }
+        // Reversed, so the character under it shows in any tone.
+        let at = (
+            area.x + (cursor - self.left) as u16,
+            area.y + (self.row - self.top) as u16,
+        );
+        buf[at].set_style(s.tone(Tone::Accent).add_modifier(Modifier::REVERSED));
         scrollbar(buf, area, self.lines.len(), self.top, ctx);
     }
+}
+
+/// A text as the cells show it from `column`, which moves along: a tab to its stop, any other
+/// control character as a mark, since a cell grid drops both.
+fn cells(text: &str, column: &mut usize) -> String {
+    untab(text, column)
+        .chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
+/// What of a text starting in column `start` lies from column `left` on, half a wide character
+/// as a blank.
+fn right_of(text: &str, start: usize, left: usize) -> String {
+    let mut out = String::new();
+    let mut column = start;
+    for c in text.chars() {
+        let end = column + width(c.encode_utf8(&mut [0; 4]));
+        if column >= left {
+            out.push(c);
+        } else {
+            out.extend(std::iter::repeat_n(' ', end.saturating_sub(left)));
+        }
+        column = end;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -241,6 +262,40 @@ mod tests {
         let e = typed("a\n", &[Key::Left, Key::Up, Key::Backspace]);
         assert_eq!(e.text(), "a\n");
         assert!(!e.changed(), "nothing to delete is no change");
+    }
+
+    /// The line an editor draws at 12 columns, and the column its cursor stands in.
+    fn drawn(e: &mut Editor) -> (String, Option<u16>) {
+        let (app, _) = crate::ui::app::tests::app();
+        let area = Rect::new(0, 0, 12, 1);
+        let mut buf = Buffer::empty(area);
+        e.draw(area, &mut buf, &app.ctx);
+        let line = (0..12).map(|x| buf[(x, 0)].symbol()).collect();
+        let reversed = ratatui::style::Modifier::REVERSED;
+        let cursor = (0..12).find(|&x| buf[(x, 0)].modifier.contains(reversed));
+        (line, cursor)
+    }
+
+    #[test]
+    fn a_tab_shows_to_its_stop_and_the_cursor_stands_on_its_character() {
+        let mut e = typed("\tcd x\n", &[Key::Right, Key::Right]);
+        assert_eq!(drawn(&mut e), ("        cd x".into(), Some(9)));
+        let mut e = typed("a\tb\n", &[Key::End]);
+        assert_eq!(drawn(&mut e), ("a       b   ".into(), Some(9)));
+    }
+
+    #[test]
+    fn a_long_line_scrolls_by_columns_and_half_a_wide_character_is_a_blank() {
+        let mut e = typed("\tabcdefgh\n", &[Key::End]);
+        assert_eq!(drawn(&mut e), ("   abcdefgh ".into(), Some(11)));
+        let mut e = typed("日本語日本語xy\n", &[Key::End]);
+        assert_eq!(drawn(&mut e), (" 語 日 本 語 xy ".into(), Some(11)));
+    }
+
+    #[test]
+    fn a_control_character_shows_and_takes_its_cell() {
+        let mut e = typed("a\u{1b}b\n", &[Key::End]);
+        assert_eq!(drawn(&mut e), ("a\u{fffd}b         ".into(), Some(3)));
     }
 
     #[test]

@@ -162,6 +162,10 @@ impl Page for EditPage {
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         if let Some(answer) = self.discard.as_mut() {
+            // Asked once: a quit that comes again is meant.
+            if key == Key::Ctrl('c') {
+                return Flow::Ignored;
+            }
             match answer.key(key) {
                 Picked::Open(true) => return Flow::Pop,
                 Picked::Open(false) => self.discard = None,
@@ -174,7 +178,8 @@ impl Page for EditPage {
             return Flow::Ignored;
         };
         match key {
-            Key::Esc if editor.changed() => {
+            // Asked for a quit as well, as closing the window sends it.
+            Key::Esc | Key::Ctrl('c') if editor.changed() => {
                 self.discard = Some(NoYes::default());
                 Flow::Stay
             }
@@ -224,6 +229,19 @@ mod tests {
 
     fn footer(shown: &str) -> &str {
         shown.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("")
+    }
+
+    /// ctrl+c, as closing the window sends it, asks before an edit is lost, as esc does, and
+    /// quits when it comes again.
+    #[test]
+    fn quitting_asks_before_an_edit_is_lost() {
+        let (mut app, mut term) = app();
+        open(&mut app, Box::new(editing("Server = x\n")));
+        press(&mut app, &[Key::Enter, Key::Ctrl('c')]);
+        assert!(screen(&mut app, &mut term).contains("Discard changes?"));
+        assert!(!app.done());
+        press(&mut app, &[Key::Ctrl('c')]);
+        assert!(app.done(), "asked once");
     }
 
     /// Letters are typed, also the ones that move elsewhere. Saving is offered once something

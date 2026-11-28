@@ -183,18 +183,8 @@ pub fn main() -> ExitCode {
             }
         }
     };
-    // A run the interface left, through a closed terminal or by choice, ends its work first.
-    if script::running() {
-        crate::info!("waiting for the run to end");
-        if std::io::stderr().is_terminal() {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr(),
-                "system-manager: waiting for the run to end"
-            );
-        }
-        script::wait();
-    }
+    // The interface stays with a run it left. Whatever still runs ends its work first.
+    script::wait();
     // What was chosen right before quitting may still be on its way to the disk.
     if !crate::ui::settle(WRITES) {
         crate::warn!(
