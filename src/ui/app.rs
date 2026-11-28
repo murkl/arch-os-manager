@@ -99,6 +99,31 @@ impl App {
         self.quit
     }
 
+    /// Stays with a run the interface left, through a closed terminal or by choice, until it
+    /// ends: its events still reach its page, which goes on without the person.
+    pub fn attend(&mut self, rx: &std::sync::mpsc::Receiver<Msg>) {
+        if !script::running() {
+            return;
+        }
+        crate::info!("waiting for the run to end");
+        // Written without a panic where the terminal is gone.
+        if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "system-manager: waiting for the run to end"
+            );
+        }
+        while script::running() {
+            if let Ok(msg @ Msg::Run(..)) = rx.recv_timeout(crate::ui::BEAT) {
+                self.handle(msg);
+            }
+            for (_, page) in &mut self.pages {
+                page.unattended();
+            }
+        }
+    }
+
     /// When the driver wakes for a tick: on the next beat of what moves, the header's spinner
     /// included, else on the next idle one. On a grid, so events in between do not delay it.
     pub fn wake(&self, now: std::time::Instant) -> std::time::Instant {
@@ -149,7 +174,7 @@ impl App {
             Msg::Done(id) => self.deliver(id, |page, ctx| page.done(ctx)),
             Msg::Run(id, event) => self.deliver(id, |page, ctx| page.run(event, ctx)),
             Msg::Fresh(fresh) => self.fresh(fresh),
-            Msg::Loaded(id) => self.ctx.loads.retain(|l| l.id != id),
+            Msg::Loaded(id) => self.ctx.loaded(id),
             Msg::Usage(usage) => self.ctx.usage = Some(usage),
             Msg::Quit => self.quit = true,
             Msg::Legacy(legacy) => self.legacy(legacy),
@@ -164,7 +189,7 @@ impl App {
                 }
             }
         }
-        if self.ctx.reload && self.ctx.loads.is_empty() {
+        if self.ctx.due() {
             self.ctx.reload = false;
             self.reload();
         }
@@ -1018,6 +1043,42 @@ pub mod tests {
         assert_eq!(idle.as_nanos() % super::super::IDLE.as_nanos(), 0);
         app.ctx.reload = true;
         assert!(app.wake(now) - now <= super::super::BEAT);
+    }
+
+    /// A value from outside may take long, as on a slow line: reading the machine anew does
+    /// not wait for it. Asked for again meanwhile, it is read again once the read on its way
+    /// has ended, so the newer value comes last.
+    #[test]
+    fn a_reload_waits_for_this_machine_only_and_a_value_from_outside_is_read_in_turn() {
+        let (mut app, _) = app();
+        let (tx, rx) = std::sync::mpsc::sync_channel(crate::ui::QUEUE);
+        app.ctx.tx = tx;
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        app.ctx.remote(op::NEWS_FETCH, move || {
+            let _ = gate.recv();
+            Fresh::Saved(Ok(()))
+        });
+        let first = app.ctx.loads[0].id;
+        app.ctx.reload();
+        assert!(app.ctx.due(), "waits for the value from outside");
+        app.ctx.fresh(op::SYSTEM_STATE, || Fresh::Saved(Ok(())));
+        assert!(!app.ctx.due(), "does not wait for this machine");
+        app.ctx.loads.retain(|l| l.remote);
+        app.ctx.reload = false;
+        // Asked for twice more while the first is on its way: one read follows it.
+        for _ in 0..2 {
+            app.ctx.remote(op::NEWS_FETCH, || Fresh::Saved(Ok(())));
+        }
+        assert_eq!(app.ctx.loads.len(), 1);
+        go.send(()).unwrap();
+        let limit = std::time::Duration::from_secs(5);
+        while !matches!(rx.recv_timeout(limit), Ok(Msg::Loaded(id)) if id == first) {}
+        app.handle(Msg::Loaded(first));
+        let next: Vec<u64> = app.ctx.loads.iter().map(|l| l.id).collect();
+        assert!(next.len() == 1 && next[0] != first, "{next:?}");
+        while !matches!(rx.recv_timeout(limit), Ok(Msg::Loaded(id)) if id == next[0]) {}
+        app.handle(Msg::Loaded(next[0]));
+        assert!(app.ctx.loads.is_empty(), "read once more, not twice");
     }
 
     #[test]

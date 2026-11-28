@@ -943,8 +943,6 @@ mod tests {
                 open(app, page);
             }
             screen(app, term);
-            press(app, &[Key::Enter]);
-            screen(app, term);
             press(app, keys);
             screen(app, term)
         };

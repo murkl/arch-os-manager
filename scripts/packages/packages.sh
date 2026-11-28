@@ -41,11 +41,15 @@ op_aur_info() {
     done
 }
 
-# sync <repo/name> reads a repository, local <name> the installed package.
+# sync <repo/name> reads a repository, local <name> the installed package. For a
+# name pacman -Q also answers with a package that provides it, which is another.
 op_info() {
     case "$1" in
     sync) pacman -Si -- "$2" || exit 11 ;;
-    local) pacman -Qi -- "$2" || exit 11 ;;
+    local)
+        [ "$(pacman -Qq -- "$2" 2>/dev/null)" = "$2" ] || exit 11
+        pacman -Qi -- "$2" || exit 11
+        ;;
     esac
 }
 

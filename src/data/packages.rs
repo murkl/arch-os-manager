@@ -54,7 +54,10 @@ pub fn parse_search(out: &str) -> Vec<Found> {
     for line in out.lines() {
         if let Some(description) = line.strip_prefix("    ") {
             if let Some(last) = found.last_mut() {
-                last.description = description.trim().to_string();
+                if !last.description.is_empty() {
+                    last.description.push(' ');
+                }
+                last.description.push_str(description.trim());
             }
             continue;
         }
@@ -102,6 +105,13 @@ pub fn field<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.as_str())
         .filter(|v| *v != "None")
+}
+
+/// A date as pacman prints it in the C locale, `Sat Oct 24 15:09:41 2026`, as the day
+/// `2026-10-24`. Any other wording stays as it is.
+pub fn day(text: &str) -> String {
+    jiff::civil::DateTime::strptime("%a %b %e %H:%M:%S %Y", text)
+        .map_or_else(|_| text.to_string(), |d| d.strftime("%Y-%m-%d").to_string())
 }
 
 /// What someone typed, as a literal for pacman's regular expression search.
@@ -158,6 +168,23 @@ mod tests {
             ),
             ("extra", "fcitx5-nord", "Fcitx5 theme based on Nord color")
         );
+    }
+
+    /// pacman wraps a description at COLUMNS where the environment sets it.
+    #[test]
+    fn a_wrapped_description_is_read_whole() {
+        let out = "extra/flatpak 1:1.18.4-1\n    Linux application sandboxing and distribution framework\n    (formerly xdg-app)\n";
+        assert_eq!(
+            parse_search(out)[0].description,
+            "Linux application sandboxing and distribution framework (formerly xdg-app)"
+        );
+    }
+
+    #[test]
+    fn a_date_of_pacman_reads_as_a_day() {
+        assert_eq!(day("Sat Oct 24 15:09:41 2026"), "2026-10-24");
+        assert_eq!(day("Sat Nov  7 05:09:41 2026"), "2026-11-07");
+        assert_eq!(day("some day"), "some day");
     }
 
     #[test]

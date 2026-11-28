@@ -227,13 +227,19 @@ pub fn terminal() -> bool {
 
 static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
+/// Where the scripts go: this user's runtime folder as the session names it, else the one for
+/// temporary files. An empty name is none, or the scripts would land in the working directory.
+fn runtime(named: Option<std::ffi::OsString>) -> PathBuf {
+    named
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
 /// The embedded scripts written out once per process, readable by this user only.
 fn dir() -> Result<&'static Path, String> {
     DIR.get_or_init(|| {
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join(format!("system-manager-{}", std::process::id()));
+        let dir = runtime(std::env::var_os("XDG_RUNTIME_DIR"))
+            .join(format!("system-manager-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -572,6 +578,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_empty_runtime_folder_is_none() {
+        assert_eq!(
+            runtime(Some("/run/user/1000".into())),
+            Path::new("/run/user/1000")
+        );
+        assert_eq!(runtime(Some("".into())), std::env::temp_dir());
+        assert_eq!(runtime(None), std::env::temp_dir());
     }
 
     #[test]

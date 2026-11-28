@@ -13,7 +13,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Announces pending updates, with `--new` only unannounced ones |
 
-`check` exits 2 without updates and 1 if a source failed. `check` and `notify` wait up to an hour for a running update.
+`check` exits 2 without updates, 1 if none shows and a source failed. `check` and `notify` wait up to an hour for a running update.
 
 ## Keys
 
@@ -29,6 +29,7 @@ Each page names its keys in the footer.
 | `e` | Edit a PKGBUILD |
 | `x` | Hide a log message |
 | `r` | Reload the main menu |
+| `ctrl+shift+v` | Paste in the window, also `shift+insert` |
 | `q` | Quit |
 | `ctrl+c` | Quit, in a run stop |
 
@@ -59,7 +60,7 @@ A run shows its step and pacman's progress, `tab` the running command and its te
 | Text input of a helper | Text box, empty keeps the default |
 | sudo | Password |
 
-Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep, a closed terminal does not stop it.
+Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep. A closed terminal does not stop it, a question only the person can answer then does.
 
 | Offer after a run | When |
 |---|---|

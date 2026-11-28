@@ -139,8 +139,23 @@ impl Session {
     }
 
     /// Signals what runs in the foreground of the terminal, as the terminal itself would. A
-    /// program that reads ^C as a key of its own still receives it this way.
+    /// program that reads ^C as a key of its own still receives it this way. The interrupt
+    /// comes from the kernel, which sends no other signal but quit and stop: sudo is root's
+    /// and takes none of this user's.
     pub fn signal(&self, signal: rustix::process::Signal) {
+        // TIOCSIG of <asm-generic/ioctls.h>, which pty.c of the kernel serves on the master.
+        const TIOCSIG: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<i32>(b'T', 0x36);
+        if signal == rustix::process::Signal::INT {
+            // SAFETY: the opcode takes the number of a signal by value.
+            let sent = unsafe {
+                let number = signal.as_raw() as usize;
+                let number = rustix::ioctl::IntegerSetter::<TIOCSIG>::new_usize(number);
+                rustix::ioctl::ioctl(&*self.master, number)
+            };
+            if sent.is_ok() {
+                return;
+            }
+        }
         if let Ok(group) = rustix::termios::tcgetpgrp(&*self.master) {
             let _ = rustix::process::kill_process_group(group, signal);
         }
@@ -341,18 +356,22 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut cmd = std::process::Command::new("bash");
         cmd.arg("-c").arg(
-            r#"trap 'exit 7' HUP; stty raw -isig; echo ready >&3; while :; do sleep 0.05; done"#,
+            r#"trap 'echo int >&3' INT; trap 'exit 7' HUP; stty raw -isig; echo ready >&3
+            while :; do sleep 0.05; done"#,
         );
         let session = Session::spawn(cmd, (24, 80), move |e| {
             let _ = tx.send(e);
         })
         .unwrap();
         let timeout = std::time::Duration::from_secs(10);
-        loop {
-            if matches!(rx.recv_timeout(timeout), Ok(Event::Script(s)) if s == "ready") {
+        let told = |line: &str| loop {
+            if matches!(rx.recv_timeout(timeout), Ok(Event::Script(s)) if s == line) {
                 break;
             }
-        }
+        };
+        told("ready");
+        session.signal(rustix::process::Signal::INT);
+        told("int");
         session.signal(rustix::process::Signal::HUP);
         loop {
             if let Event::Exit(code) = rx.recv_timeout(timeout).unwrap() {

@@ -195,7 +195,7 @@ aur_sync() {
     local base arg
     local -a args=()
     if [ "${#sm_bases[@]}" -gt 0 ]; then scratch; fi
-    for base in "${sm_bases[@]}"; do aur_edited "$base" || return; done
+    for base in "${sm_bases[@]}"; do aur_edited "$base" "$@" || return; done
     for arg; do
         if [[ " ${sm_built[*]} " != *" ${arg#aur/} "* ]]; then args+=("$arg"); fi
     done
@@ -225,11 +225,14 @@ aur_helper() {
 
 # An edited PKGBUILD, built from the AUR snapshot of its base with the text the
 # person saw. What it needs and is missing comes first through the helper, as
-# dependencies. Its packages go to sm_built. pacman -T ends with 127 when one
-# is missing.
+# dependencies. Of the packages it builds, those asked for after the base or
+# installed go in, as the helper takes them. Built only for what was asked for,
+# all go in as dependencies. Its packages go to sm_built. pacman -T ends with
+# 127 when one is missing.
 aur_edited() {
-    local base="$1" srcinfo missing name yes
-    local -a needs
+    local base="$1" srcinfo missing name list file installed yes
+    local -a needs names files=() others=() reason=()
+    shift
     fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/${base}.tar.gz" >"${work}/${base}.tar.gz" || return
     tar -xzf "${work}/${base}.tar.gz" -C "$work" || return
     printf '%s' "${sm_pkgbuilds[$base]}" >"${work}/${base}/PKGBUILD" || return
@@ -243,8 +246,27 @@ aur_edited() {
         fi
     fi
     if asks; then yes=(); else yes=(--noconfirm); fi
-    (cd "${work}/${base}" && makepkg --syncdeps --install "${yes[@]}") || return
-    while read -r name; do sm_built+=("$name"); done < <(sed -n 's/^pkgname = //p' <<<"$srcinfo")
+    (cd "${work}/${base}" && makepkg --syncdeps "${yes[@]}") || return
+    # Every file it built, a debug package included, named <name>-<version>-<release>-<arch>.
+    list="$(cd "${work}/${base}" && makepkg --packagelist)" || return
+    installed="$(pacman -Qq)" || return
+    mapfile -t names < <(sed -n 's/^pkgname = //p' <<<"$srcinfo")
+    sm_built+=("${names[@]}")
+    while read -r file; do
+        name="${file##*/}"
+        name="${name%-*-*-*}"
+        if [[ " ${names[*]} " != *" ${name} "* ]]; then continue; fi
+        if [[ " $* " == *" aur/${name} "* ]] || grep -qFx -- "$name" <<<"$installed"; then
+            files+=("$file")
+        else
+            others+=("$file")
+        fi
+    done <<<"$list"
+    if [ "${#files[@]}" -eq 0 ]; then
+        files=("${others[@]}")
+        reason=(--asdeps)
+    fi
+    sudo pacman -U "${reason[@]}" "${yes[@]}" -- "${files[@]}" || return
 }
 
 # Runs what reads or writes GSettings on the session bus, or where none answers,

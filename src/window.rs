@@ -16,11 +16,13 @@ use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color, Modifier};
+use unicode_width::UnicodeWidthStr;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as Named, ModifiersState, NamedKey};
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, WindowId};
 
 use crate::ui::{App, FRAME, Key, Msg, Target, beats, next_beat};
@@ -69,7 +71,9 @@ pub fn run(start: Option<Target>) -> io::Result<()> {
     crate::ui::end_on_signals(tx.clone(), wake.clone());
     let app = App::new(tx, wake, false, start);
     let mut win = Win::new(app, rx, faces);
-    event_loop.run_app(&mut win).map_err(io::Error::other)?;
+    let ended = event_loop.run_app(&mut win).map_err(io::Error::other);
+    win.app.attend(&win.rx);
+    ended?;
     win.error.map_or(Ok(()), Err)
 }
 
@@ -93,6 +97,14 @@ impl Backend for Grid {
             if let Some(c) = self.buffer.cell_mut((x, y)) {
                 *c = cell.clone();
                 self.changed = true;
+            }
+            // A wide character covers the cells after it, which ratatui leaves out, as a
+            // terminal overwrites them by itself.
+            for covered in 1..cell.symbol().width() as u16 {
+                if let Some(c) = self.buffer.cell_mut((x + covered, y)) {
+                    *c = cell.clone();
+                    c.set_symbol(" ");
+                }
             }
         }
         Ok(())
@@ -287,6 +299,12 @@ struct Win {
     dirty: bool,
     /// The cells of a frame that dropped out of `shown`, kept for the next one.
     spare: Option<Buffer>,
+    /// The desktop's clipboard, read for a paste. None where the display hands none out.
+    clipboard: Option<Arc<Mutex<smithay_clipboard::Clipboard>>>,
+    /// Until when this turn of the loop takes messages, so a flood of them still gets drawn.
+    due: Instant,
+    /// Messages were left when the turn's time ran out, with no wake-up of their own to come.
+    left: bool,
 }
 
 /// A frame as painted, with what decides its pixels besides the cells.
@@ -325,7 +343,43 @@ impl Win {
             wheel: 0.0,
             dirty: true,
             spare: None,
+            clipboard: None,
+            due: Instant::now(),
+            left: false,
         }
+    }
+
+    /// Takes the messages that wait, for as long as this turn of the loop has time.
+    fn drain(&mut self, event_loop: &ActiveEventLoop) {
+        loop {
+            if Instant::now() >= self.due {
+                self.left = true;
+                return;
+            }
+            match self.rx.try_recv() {
+                Ok(msg) => self.handle(msg, event_loop),
+                Err(_) => {
+                    self.left = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// The clipboard's text as pasted, none where it holds none. Read beside the window: the
+    /// program that holds the text hands it over, and one that hangs would hold the window.
+    fn paste(&self) {
+        let Some(clipboard) = self.clipboard.clone() else {
+            return;
+        };
+        let send = self.app.ctx.sender();
+        std::thread::spawn(move || {
+            let text = clipboard.lock().unwrap_or_else(|e| e.into_inner()).load();
+            match text {
+                Ok(text) => send(Msg::Paste(text)),
+                Err(e) => crate::info!("nothing to paste: {e}"),
+            }
+        });
     }
 
     fn handle(&mut self, msg: Msg, event_loop: &ActiveEventLoop) {
@@ -483,6 +537,15 @@ impl ApplicationHandler<()> for Win {
             Ok((w, surface)) => {
                 self.fonts.rescale(w.scale_factor());
                 w.set_min_inner_size(Some(least(&self.fonts, w.scale_factor())));
+                // SAFETY: the display outlives the clipboard, which `exiting` drops first.
+                self.clipboard = match w.display_handle().map(|h| h.as_raw()) {
+                    Ok(RawDisplayHandle::Wayland(display)) => {
+                        let clipboard =
+                            unsafe { smithay_clipboard::Clipboard::new(display.display.as_ptr()) };
+                        Some(Arc::new(Mutex::new(clipboard)))
+                    }
+                    _ => None,
+                };
                 self.window = Some(w);
                 self.surface = Some(surface);
             }
@@ -496,19 +559,24 @@ impl ApplicationHandler<()> for Win {
     // Due by the clock rather than by the cause: a stream of events, such as the pointer
     // moving, wakes the loop before the deadline every time.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
+        self.due = Instant::now() + FRAME;
+        if self.left {
+            self.drain(event_loop);
+        }
         if Instant::now() >= self.wake {
             self.handle(Msg::Tick, event_loop);
         }
     }
 
-    // Each message brings a wake-up of its own, so one left for the next is not lost.
+    // Every wake-up of a turn comes before its frame, so they share the turn's time: each on
+    // its own would hold the frame and the keys back for as long as messages keep coming.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
-        let budget = Instant::now() + FRAME;
-        while Instant::now() < budget
-            && let Ok(msg) = self.rx.try_recv()
-        {
-            self.handle(msg, event_loop);
-        }
+        self.drain(event_loop);
+    }
+
+    // The clipboard reads the display, which goes with the loop.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.clipboard = None;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -535,6 +603,12 @@ impl ApplicationHandler<()> for Win {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && pastes(&event.logical_key, self.modifiers) =>
+            {
+                self.paste();
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 for key in keys(&event.logical_key, event.text.as_deref(), self.modifiers) {
                     let msg = if event.repeat {
@@ -620,7 +694,11 @@ impl ApplicationHandler<()> for Win {
         if cursor {
             self.wake = self.wake.min(next_beat(now, BLINK));
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.wake));
+        // Messages left over bring no wake-up: the next turn takes them at once.
+        event_loop.set_control_flow(match self.left {
+            true => ControlFlow::Poll,
+            false => ControlFlow::WaitUntil(self.wake),
+        });
     }
 }
 
@@ -630,6 +708,16 @@ fn blink_on(now: Instant) -> bool {
 }
 
 /// The interface keys of a key the window got, with the letters it typed.
+/// Whether a key press pastes, as in a terminal: ctrl+shift+v or shift+insert.
+fn pastes(key: &Named, modifiers: ModifiersState) -> bool {
+    let (ctrl, shift) = (modifiers.control_key(), modifiers.shift_key());
+    match key {
+        Named::Character(s) => ctrl && shift && s.eq_ignore_ascii_case("v"),
+        Named::Named(NamedKey::Insert) => shift && !ctrl,
+        _ => false,
+    }
+}
+
 fn keys(key: &Named, text: Option<&str>, modifiers: ModifiersState) -> Vec<Key> {
     let ctrl = modifiers.control_key();
     let shift = modifiers.shift_key();
@@ -980,6 +1068,48 @@ pub mod tests {
         assert!(!reachable(None, runtime()), "X11");
         assert!(!reachable(Some("wayland-1".into()), None));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Pasted as in a terminal, so ctrl+v stays the program's own key in a run.
+    #[test]
+    fn the_window_pastes_on_the_keys_of_a_terminal() {
+        let (ctrl, shift) = (ModifiersState::CONTROL, ModifiersState::SHIFT);
+        let v = Named::Character("V".into());
+        assert!(pastes(&v, ctrl | shift));
+        assert!(pastes(&Named::Named(NamedKey::Insert), shift));
+        assert!(!pastes(&v, ctrl) && !pastes(&v, shift));
+        assert!(!pastes(
+            &Named::Named(NamedKey::Insert),
+            ModifiersState::empty()
+        ));
+    }
+
+    #[test]
+    fn a_wide_character_takes_the_cell_it_covers() {
+        let mut term = Terminal::new(Grid {
+            buffer: Buffer::empty(Rect::new(0, 0, 4, 1)),
+            cursor: None,
+            changed: false,
+        })
+        .unwrap();
+        let plain = ratatui::style::Style::default();
+        term.draw(|f| {
+            f.buffer_mut().set_string(0, 0, "abcd", plain);
+        })
+        .unwrap();
+        term.draw(|f| {
+            f.buffer_mut()
+                .set_string(0, 0, "日c", plain.bg(Color::Blue));
+        })
+        .unwrap();
+        let grid = &term.backend().buffer;
+        let row: Vec<&str> = (0..4).map(|x| grid[(x, 0)].symbol()).collect();
+        assert_eq!(row, ["日", " ", "c", " "]);
+        assert_eq!(
+            grid[(1, 0)].bg,
+            Color::Blue,
+            "in the style of its character"
+        );
     }
 
     #[test]

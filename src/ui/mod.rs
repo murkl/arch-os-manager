@@ -387,6 +387,8 @@ pub trait Page {
     fn tick(&mut self, _ctx: &mut Ctx) -> Flow {
         Flow::Stay
     }
+    /// The interface is gone and a run still lives: what the page does without the person.
+    fn unattended(&mut self) {}
     /// A text box has the keys, so letters are typed rather than read as commands.
     fn typing(&self) -> bool {
         false
@@ -509,6 +511,8 @@ pub struct Ctx {
     /// The password was proven, or is not needed, this session.
     pub authorized: bool,
     reload: bool,
+    /// The reads of values from outside that wait for one on its way, by operation.
+    queued: Vec<(Op, Box<dyn FnOnce() -> Fresh + Send>)>,
     /// Since when a check asked for shows and what it reads anew, and for how long at least.
     /// `CHECK`, none in tests.
     checking: Option<(Instant, Op)>,
@@ -555,6 +559,7 @@ impl Ctx {
             generation: 0,
             authorized: false,
             reload: false,
+            queued: Vec::new(),
             checking: None,
             check: CHECK,
             loads: Vec::new(),
@@ -589,16 +594,46 @@ impl Ctx {
         }
     }
 
+    /// Hands the interface a message from another thread, and wakes it.
+    pub fn sender(&self) -> impl Fn(Msg) + Send + 'static {
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        move |msg| {
+            let _ = tx.send(msg);
+            wake();
+        }
+    }
+
     /// Reads a shared value off the drawing thread.
     fn fresh(&mut self, op: Op, job: impl FnOnce() -> Fresh + Send + 'static) {
         let send = self.begin(Some(op), false);
         std::thread::spawn(move || send(job()));
     }
 
-    /// As `fresh`, for a value from outside the machine, which may take long.
+    /// As `fresh`, for a value from outside the machine, which may take long. While one of the
+    /// same operation is on its way, the read waits for its end, the latest asked for only: the
+    /// newer value comes last.
     fn remote(&mut self, op: Op, job: impl FnOnce() -> Fresh + Send + 'static) {
+        if self.loads.iter().any(|l| l.remote && l.op == Some(op)) {
+            self.queued.retain(|(waits, _)| *waits != op);
+            self.queued.push((op, Box::new(job)));
+            return;
+        }
         let send = self.begin(Some(op), true);
         std::thread::spawn(move || send(job()));
+    }
+
+    /// A load has ended. A read that waited for it starts.
+    pub fn loaded(&mut self, id: u64) {
+        let Some(at) = self.loads.iter().position(|l| l.id == id) else {
+            return;
+        };
+        let ended = self.loads.remove(at);
+        if let (true, Some(op)) = (ended.remote, ended.op)
+            && let Some(at) = self.queued.iter().position(|(waits, _)| *waits == op)
+        {
+            let (op, job) = self.queued.remove(at);
+            self.remote(op, job);
+        }
     }
 
     /// Notes a load, and returns what sends its value and then its end.
@@ -619,10 +654,16 @@ impl Ctx {
         }
     }
 
-    /// Reads every shared value anew once nothing is loading any more. Asked again meanwhile,
-    /// it still happens once.
+    /// Reads every shared value anew once this machine is read to its end. Asked again
+    /// meanwhile, it still happens once.
     pub fn reload(&mut self) {
         self.reload = true;
+    }
+
+    /// Whether a reload asked for can start: a value from outside still on its way holds none
+    /// up, as `remote` reads it in turn.
+    pub fn due(&self) -> bool {
+        self.reload && self.loads.iter().all(|l| l.remote)
     }
 
     /// A reload the person asked for: the page shows that it checks, for `CHECK` at least.
