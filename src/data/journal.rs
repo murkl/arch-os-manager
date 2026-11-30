@@ -28,7 +28,7 @@ impl Entry {
     pub fn clock(&self) -> String {
         jiff::Timestamp::from_microsecond(self.time)
             .map(|t| {
-                t.to_zoned(super::zone().clone())
+                t.to_zoned_datetime(super::zone().clone())
                     .strftime("%H:%M:%S")
                     .to_string()
             })

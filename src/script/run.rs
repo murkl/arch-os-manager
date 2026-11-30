@@ -58,6 +58,11 @@ pub struct Run {
     asked: Option<String>,
 }
 
+/// A side of the terminal, at least one cell.
+fn cells(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
 /// Answers what a program asks the terminal, as Neovim asks for the background to pick its own
 /// and warns without the status after it. Without a colour, as on the console, none.
 #[derive(Default)]
@@ -143,8 +148,8 @@ impl Run {
             op,
             session,
             screen: vt100::Parser::new_with_callbacks(
-                size.0.max(1),
-                size.1.max(1),
+                cells(size.0),
+                cells(size.1),
                 HISTORY,
                 Replies::default(),
             ),
@@ -393,7 +398,7 @@ impl Run {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
-        self.screen.screen_mut().set_size(rows.max(1), cols.max(1));
+        self.screen.screen_mut().set_size(cells(rows), cells(cols));
         self.session.resize(rows, cols);
     }
 
