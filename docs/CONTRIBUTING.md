@@ -4,11 +4,11 @@
 
 ## Doing the Work
 
-```
-sudo pacman -S --needed rust shellcheck shfmt yamllint actionlint zizmor gettext gitleaks pacman-contrib
+```sh
+sudo pacman -S --needed rust shellcheck shfmt yamllint actionlint zizmor gettext gitleaks pacman-contrib  # what make check needs
 ```
 
-```
+```sh
 make check        # the whole gate, as CI runs it in an Arch container
 make fmt          # cargo fmt and shfmt
 make run          # interface against a throwaway target/home
@@ -74,8 +74,8 @@ Written for users, as a short phrase. The merge description stays empty.
 
 A version tag on an up-to-date `main` releases. `Release` writes the notes, `Publish` pushes the AUR package with `AUR_SSH_KEY` of the environment `aur` and attaches the binary. The notes come from **[murkl/workflows](https://github.com/murkl/workflows)**, checked out next to this project:
 
-```
-../workflows/notes/notes.sh 2.3.0 && git tag 2.3.0 && git push origin 2.3.0
+```sh
+../workflows/notes/notes.sh 2.3.0 && git tag 2.3.0 && git push origin 2.3.0  # notes first, then the tag
 ```
 
 - Builds in between carry a pre-release such as `2.2.1-dev`
