@@ -93,7 +93,7 @@ pub fn all() -> (Vec<Theme>, Vec<String>) {
                 themes.retain(|t| t.id != theme.id);
                 themes.push(theme);
             }
-            Err(e) => skipped.push(format!("{}: {e}", path.display())),
+            Err(e) => skipped.push(format!("{}: {e}", crate::paths::shown(&path))),
         }
     }
     themes.sort_by_key(|t| t.name.to_lowercase());

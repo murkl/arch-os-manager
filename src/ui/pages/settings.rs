@@ -522,9 +522,10 @@ impl Page for AboutPage {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        let path = |p: std::path::PathBuf| p.display().to_string();
+        use crate::paths;
         let field = |label: &str, value: String| Block::Field(label.into(), value, Tone::Normal);
-        let mut body = Vec::new();
+        let text = |value: String| Block::Text(value, Tone::Normal);
+        let mut body = vec![Block::Heading(t("System").into())];
         if let Some(sys) = ctx.shared.system.ready() {
             body.push(field(t("Kernel"), sys.kernel.clone()));
             if let Some(desktop) = &sys.desktop {
@@ -546,35 +547,25 @@ impl Page for AboutPage {
                     local.strftime("%Y-%m-%d %H:%M").to_string(),
                 ));
             }
-            body.push(Block::Blank);
         }
+        // The paths name their files, so they stand without labels.
+        body.extend([Block::Blank, Block::Heading(t("Files").into())]);
+        body.extend(
+            [paths::settings(), paths::themes(), paths::log()].map(|p| text(paths::shown(&p))),
+        );
+        // The pages to open stay in --help, where they are typed.
+        let [_, (_, commands)] = crate::cli::commands();
         body.extend([
-            Block::Field(
-                t("Version").into(),
-                crate::version::version().into(),
-                Tone::Normal,
-            ),
-            field(t("Project"), env!("CARGO_PKG_REPOSITORY").into()),
-            Block::Field(
-                t("Settings").into(),
-                path(crate::paths::settings()),
-                Tone::Normal,
-            ),
-            Block::Field(
-                t("Own themes").into(),
-                path(crate::paths::themes()),
-                Tone::Normal,
-            ),
-            Block::Field(t("Log").into(), path(crate::paths::log()), Tone::Normal),
+            Block::Blank,
+            Block::Heading("system-manager".into()),
+            field("<page>", t("Opens the interface on a page").into()),
+            field("--window", t("Opens the interface in a window").into()),
         ]);
-        for (title, rows) in crate::cli::commands() {
-            body.push(Block::Blank);
-            body.push(Block::Heading(title.into()));
-            body.extend(
-                rows.into_iter()
-                    .map(|(arg, what)| Block::Field(arg.into(), what, Tone::Normal)),
-            );
-        }
+        body.extend(
+            commands
+                .into_iter()
+                .map(|(arg, what)| field(arg.split(' ').next().unwrap_or(arg), what)),
+        );
         if let Some(e) = &ctx.settings_error {
             body.push(Block::Blank);
             body.push(Block::Text(
@@ -589,7 +580,17 @@ impl Page for AboutPage {
             ));
         }
         self.detail.set(body, Vec::new());
-        self.detail.draw(area, buf, ctx);
+        // The project closes the page, a blank line above it.
+        let project = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://");
+        let body = Rect {
+            height: area.height.saturating_sub(2),
+            ..area
+        };
+        self.detail.draw(body, buf, ctx);
+        if area.height > 2 {
+            let style = ctx.style.tone(Tone::Muted);
+            put(buf, area.x, area.bottom() - 1, project, area.width, style);
+        }
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
@@ -625,6 +626,34 @@ mod tests {
         let (text, ..) = page.value(Target::Features, &app.ctx);
         assert!(!frames.contains(&text.as_str()));
         assert!(!page.animating(&app.ctx));
+    }
+
+    /// Each name once on the page: the version stays in the footer, the pages in --help.
+    #[test]
+    fn the_about_page_names_each_thing_once() {
+        let (mut app, mut term) = crate::ui::app::tests::app();
+        crate::ui::app::tests::example(&mut app);
+        crate::ui::app::tests::open(&mut app, Box::new(AboutPage::new()));
+        let shown = crate::ui::app::tests::screen(&mut app, &mut term);
+        assert_eq!(shown.matches(crate::version()).count(), 1, "{shown}");
+        assert!(
+            !shown.contains("https://") && !shown.contains("<page>,"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("--window  Opens the interface in a window"),
+            "{shown}"
+        );
+        let lines: Vec<&str> = shown
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            lines[lines.len() - 2],
+            "github.com/murkl/arch-os-manager",
+            "{shown}"
+        );
     }
 
     #[test]

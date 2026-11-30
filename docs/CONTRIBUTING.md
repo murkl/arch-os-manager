@@ -23,15 +23,16 @@ make banner       # docs/banner.png, needs chromium, imagemagick, ttf-firacode-n
 
 | Path | Holds |
 |---|---|
-| `scripts/<area>/` | Reading or changing the system, `<area>.sh` and `<area>.yaml` |
-| `scripts/lib/lib.sh` | Functions more than one script needs |
+| `scripts/<area>.sh`, `<area>.yaml` | Reading or changing the system, and its declaration |
+| `scripts/lib.sh`, `lib.yaml` | Functions and hints more than one script needs |
+| `scripts/data/` | Files a script puts in place, `<area>-<name>` |
 | `src/ui/`, `src/data/` | Interface, parsers. Nothing in `src/` runs a command |
 | `locales/de.po` | German, English is in the code |
 | `themes/`, `aur/PKGBUILD` | Themes, AUR package |
 
 ## A New Operation
 
-1. `op_<name>` in `scripts/<area>/<area>.sh`. A new area is a folder whose script sources `lib.sh` first and ends with `operation "$@"`
+1. `op_<name>` in `scripts/<area>.sh`. A new area is a script that sources `lib.sh` first and ends with `operation "$@"`
 2. Its entry under `ops` in `<area>.yaml`, at least `title`
 3. Its texts in `locales/de.po`
 
@@ -41,11 +42,13 @@ make banner       # docs/banner.png, needs chromium, imagemagick, ttf-firacode-n
 |---|---|
 | `title` | What it does, as a gerund |
 | `confirm` | Asked before the run: question, then the irreversible effect |
-| `root` | Calls `sudo`, so the password is asked first |
+| `sudo` | Calls `sudo`, so the password is asked first |
 | `needs` | Optional packages it needs |
 | `steps` | Text shown for `step <key>` |
 | `errors`, `declined` | Per exit code: headline, then the next step if any |
-| `hints` | Per output line: `text`, `offer` the page that fixes it |
+| `hints` | A line of the output holding one of `match`: `text`, and the `page` that fixes it |
+| `optional` | `features.yaml` only, per group and package: `adds`, the `fact` it is offered on. `probe_<name>` tells whether it works |
+| `facts` | `features.yaml` only: why a package is not offered without. `fact_<name>` tells whether it holds |
 
 ## Workflow
 

@@ -117,7 +117,7 @@ impl Page for SplashPage {
             );
             if letters == NAME.len() {
                 let since = at - type_at - (NAME.len() as u64 - 1) * LETTER;
-                let version = crate::version::version();
+                let version = crate::version();
                 let vx = area.x + area.width.saturating_sub(version.len() as u16) / 2;
                 let color = mix(s.background, s.muted, since as f64 / FADE as f64);
                 put(

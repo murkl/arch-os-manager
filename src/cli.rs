@@ -115,7 +115,7 @@ pub fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Ask::Version) => {
-            println!("system-manager {}", crate::version::version());
+            println!("system-manager {}", crate::version());
             return ExitCode::SUCCESS;
         }
         Ok(Ask::Start {
@@ -156,7 +156,7 @@ pub fn main() -> ExitCode {
     }
     crate::info!(
         "start {} {:?}",
-        crate::version::version(),
+        crate::version(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
     let code = match command {

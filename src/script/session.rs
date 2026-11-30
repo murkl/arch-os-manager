@@ -258,7 +258,7 @@ fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
 fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<OwnedFd>), String> {
     let mut cmd = command(op, args)?;
     let mut given = Vec::new();
-    if op.meta().root {
+    if op.meta().sudo {
         cmd.env("SM_RUN", op.title());
         if let Some(password) = super::sudo::get() {
             cmd.env("SM_PASSWORD", "on");
@@ -428,7 +428,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2500));
             marker.exists()
         };
-        let lib = concat!(". '", env!("CARGO_MANIFEST_DIR"), "/scripts/lib/lib.sh'");
+        let lib = concat!(". '", env!("CARGO_MANIFEST_DIR"), "/scripts/lib.sh'");
         assert!(work(lib, "lib"), "the work of a script goes on");
         let bare = "operation() { op_x; }";
         assert!(!work(bare, "bare"), "else the hang-up ends it");

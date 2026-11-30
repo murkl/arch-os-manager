@@ -277,7 +277,7 @@ pub fn footer(area: Rect, buf: &mut Buffer, ctx: &Ctx, hints: &[(&'static str, D
     let Some((x, width, _, bottom)) = geometry(area) else {
         return;
     };
-    let version = crate::version::version();
+    let version = crate::version();
     // The pages name their keys in the glyphs of the window. The console gets them as words.
     let keys: Vec<String> = hints
         .iter()

@@ -298,15 +298,15 @@ impl App {
         ctx.fresh(op::SYSTEM_STATE, || {
             Fresh::System(query(op::SYSTEM_STATE, &[]).map(|o| data::system::System::parse(&o)))
         });
-        ctx.remote(op::NEWS_FETCH, || Fresh::News(load_news()));
+        ctx.remote(op::UPGRADE_NEWS, || Fresh::News(load_news()));
         ctx.fresh(op::PACKAGES_INSTALLED, || {
             Fresh::Installed(
                 query(op::PACKAGES_INSTALLED, &[]).map(|o| data::packages::parse_installed(&o)),
             )
         });
         ctx.fresh(op::SERVICES_LIST, || Fresh::Services(load_services()));
-        ctx.fresh(op::LOG_ERRORS, || {
-            Fresh::Journal(query(op::LOG_ERRORS, &[]).map(|o| data::journal::parse(&o)))
+        ctx.fresh(op::SYSTEM_ERRORS, || {
+            Fresh::Journal(query(op::SYSTEM_ERRORS, &[]).map(|o| data::journal::parse(&o)))
         });
         ctx.fresh(op::MIRRORS_LIST, || {
             Fresh::Mirrors(query(op::MIRRORS_LIST, &[]).map(|o| data::mirrors::Mirrors::parse(&o)))
@@ -488,8 +488,8 @@ fn load_news() -> Result<(Vec<data::news::Item>, bool), Failure> {
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
     // An answer that is no feed, as a captive portal gives, counts as none.
-    let fetched = query(op::NEWS_FETCH, &[])
-        .and_then(|xml| data::news::parse(&xml).map_err(|e| Failure::new(op::NEWS_FETCH, e)));
+    let fetched = query(op::UPGRADE_NEWS, &[])
+        .and_then(|xml| data::news::parse(&xml).map_err(|e| Failure::new(op::UPGRADE_NEWS, e)));
     match fetched {
         Ok(feed) => {
             let all = data::news::merge(feed, kept);
@@ -793,48 +793,6 @@ pub mod tests {
         shoot(&mut app, "done");
     }
 
-    /// Not a check: renders pages with the real scripts, for a look at the layout.
-    /// `cargo test preview -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn preview() {
-        let (tx, rx) = std::sync::mpsc::sync_channel(crate::ui::QUEUE);
-        let mut app = App::new(tx, Arc::new(|| {}), false, None);
-        app.start();
-        press(&mut app, &[Key::Esc]);
-        let mut term = Terminal::new(TestBackend::new(96, 28)).unwrap();
-        let pump = |app: &mut App, secs: u64| {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-            while let Ok(msg) =
-                rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-            {
-                app.handle(msg);
-            }
-        };
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/preview");
-        std::fs::create_dir_all(&dir).unwrap();
-        pump(&mut app, 25);
-        println!("{}\n", screen(&mut app, &mut term));
-        crate::window::tests::png(&mut app, 1080, 720, 1.0, &dir.join("0.png"));
-        let steps = [
-            vec![Key::Enter],
-            vec![Key::Esc, Key::Down, Key::Down, Key::Down, Key::Enter],
-            vec![Key::Esc, Key::Char('f'), Key::Char('t'), Key::Char('h')],
-        ];
-        for (i, keys) in steps.into_iter().enumerate() {
-            press(&mut app, &keys);
-            pump(&mut app, 4);
-            println!("{}\n", screen(&mut app, &mut term));
-            crate::window::tests::png(
-                &mut app,
-                1080,
-                720,
-                1.0,
-                &dir.join(format!("{}.png", i + 1)),
-            );
-        }
-    }
-
     #[test]
     fn every_page_keeps_to_its_column_and_names_whole_keys_at_any_size() {
         use crate::ui::target::{ALL, Target};
@@ -1006,7 +964,7 @@ pub mod tests {
         let (mut app, _) = app();
         app.ctx.recheck(op::PACNEW_LIST);
         app.ctx.reload = false;
-        let news = app.ctx.begin(Some(op::NEWS_FETCH), true);
+        let news = app.ctx.begin(Some(op::UPGRADE_NEWS), true);
         assert!(!app.ctx.checking(), "the news load from afar");
         let pacnew = app.ctx.begin(Some(op::PACNEW_LIST), false);
         assert!(app.ctx.checking());
@@ -1054,7 +1012,7 @@ pub mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(crate::ui::QUEUE);
         app.ctx.tx = tx;
         let (go, gate) = std::sync::mpsc::channel::<()>();
-        app.ctx.remote(op::NEWS_FETCH, move || {
+        app.ctx.remote(op::UPGRADE_NEWS, move || {
             let _ = gate.recv();
             Fresh::Saved(Ok(()))
         });
@@ -1067,7 +1025,7 @@ pub mod tests {
         app.ctx.reload = false;
         // Asked for twice more while the first is on its way: one read follows it.
         for _ in 0..2 {
-            app.ctx.remote(op::NEWS_FETCH, || Fresh::Saved(Ok(())));
+            app.ctx.remote(op::UPGRADE_NEWS, || Fresh::Saved(Ok(())));
         }
         assert_eq!(app.ctx.loads.len(), 1);
         go.send(()).unwrap();
@@ -1086,7 +1044,7 @@ pub mod tests {
         let (mut app, _) = app();
         let (tx, rx) = std::sync::mpsc::sync_channel(crate::ui::QUEUE);
         app.ctx.tx = tx;
-        app.ctx.remote(op::NEWS_FETCH, || Fresh::Saved(Ok(())));
+        app.ctx.remote(op::UPGRADE_NEWS, || Fresh::Saved(Ok(())));
         assert!(app.ctx.busy() && !app.ctx.settling());
         let id = app.ctx.loads[0].id;
         let limit = std::time::Duration::from_secs(5);

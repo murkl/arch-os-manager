@@ -57,6 +57,16 @@ impl Sandbox {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// A PATH of the stand-ins and these commands of the machine, nothing else of it.
+    fn only(&self, commands: &[&str]) -> String {
+        let tools = self.dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        for command in commands {
+            let _ = std::os::unix::fs::symlink(format!("/usr/bin/{command}"), tools.join(command));
+        }
+        format!("{}:{}", self.dir.join("bin").display(), tools.display())
+    }
+
     fn run(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> Outcome {
         let scripts = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts");
         let events = self.dir.join("events");
@@ -64,7 +74,7 @@ impl Sandbox {
             .arg("-c")
             // What a run that elevates is given at fd 4 and fd 5, where a test names it.
             .arg(r#"exec 3>"$SM_EVENTS"; if [ -n "${SM_GIVEN:-}" ]; then exec 4<"$SM_GIVEN" 5<"$SM_GIVEN"; fi; exec bash --noprofile --norc "$0" "$@""#)
-            .arg(format!("{scripts}/{script}/{script}.sh"))
+            .arg(format!("{scripts}/{script}.sh"))
             .args(args)
             .env(
                 "PATH",
@@ -140,10 +150,7 @@ esac"#,
         line.starts_with("sudo-renew ") && line.contains(" 60 "),
         "{line}"
     );
-    assert!(
-        line.trim_end().ends_with("/system/system.sh right"),
-        "{line}"
-    );
+    assert!(line.trim_end().ends_with("/system.sh right"), "{line}");
 
     std::fs::remove_file(s.dir.join("stamp")).unwrap();
     std::fs::remove_file(&renewal).unwrap();
@@ -294,11 +301,7 @@ fn an_unexpected_failure_names_file_line_and_command() {
     assert_eq!(o.code, 1);
     let first = o.events.lines().next().unwrap_or_default();
     let f: Vec<&str> = first.split('\t').collect();
-    assert_eq!(
-        f[..4],
-        ["fail", "3", "packages/packages.sh", "15"],
-        "{first}"
-    );
+    assert_eq!(f[..4], ["fail", "3", "packages.sh", "15"], "{first}");
 }
 
 /// A run holds shutdown and sleep off while it lasts, a query does not.
@@ -387,11 +390,7 @@ fn a_failure_in_a_helper_names_the_line_of_the_script() {
     let o = s.run("packages", &["search", "x"], &[]);
     let first = o.events.lines().next().unwrap_or_default();
     let f: Vec<&str> = first.split('\t').collect();
-    assert_eq!(
-        f[..4],
-        ["fail", "3", "packages/packages.sh", "23"],
-        "{first}"
-    );
+    assert_eq!(f[..4], ["fail", "3", "packages.sh", "23"], "{first}");
 }
 
 #[test]
@@ -758,7 +757,7 @@ fn a_helper_that_no_longer_starts_ends_the_run_with_its_own_error() {
     assert_eq!(o.code, 127, "{}", o.events);
     let tail = o.err.lines().map(str::to_string).collect();
     let failure = system_manager::script::Failure::classify(op::UPGRADE_RUN, Some(127), None, tail);
-    assert_eq!(failure.offer, Some("features"), "{failure:?}");
+    assert_eq!(failure.page, Some("features"), "{failure:?}");
 }
 
 /// In the terminal no tool is told yes, the AUR helper asks on it, and every program is
@@ -794,11 +793,7 @@ fn in_the_terminal_the_tools_ask_and_every_program_is_echoed() {
     s.stub("flatpak", "exit 3");
     let o = s.run("upgrade", &["run"], &all);
     assert_eq!(o.code, 1);
-    assert!(
-        o.events.contains("fail\t3\tupgrade/upgrade.sh\t"),
-        "{}",
-        o.events
-    );
+    assert!(o.events.contains("fail\t3\tupgrade.sh\t"), "{}", o.events);
     assert_eq!(o.err.lines().collect::<Vec<_>>(), echoed);
 }
 
@@ -851,11 +846,7 @@ fn a_run_names_every_program_on_fd_3() {
         "{}",
         o.events
     );
-    assert!(
-        fail.starts_with("fail\t3\tupgrade/upgrade.sh\t"),
-        "{}",
-        o.events
-    );
+    assert!(fail.starts_with("fail\t3\tupgrade.sh\t"), "{}", o.events);
 }
 
 /// The clean-up of lib.sh is named nowhere, also where the program before it would turn the
@@ -1323,23 +1314,38 @@ fn the_menu_entry_and_the_timer_follow_on_and_off() {
     assert!(!data.join("applications/system-manager.desktop").exists());
 }
 
+/// What a probe needs of the machine, so no package installed there counts.
+const PROBE: [&str; 4] = ["bash", "mktemp", "rm", "timeout"];
+
+/// A helper whose library is gone ends with 127 from the loader, as the shell does for a command
+/// it does not find: it is there and broken, not missing.
 #[test]
 fn features_tell_working_missing_and_broken_apart() {
     let s = Sandbox::new("features");
-    s.stub("good", "exit 0");
-    s.stub("bad", "exit 1");
-    s.stub("pacman", "echo 'good 1.0-1'");
+    s.stub("paru", "exit 0");
+    s.stub("yay", "exit 127");
+    s.stub("pacman", "echo 'paru 1.0-1'");
+    let path = s.only(&PROBE);
     let o = s.run(
         "features",
-        &[
-            "probe",
-            "good=good --help",
-            "bad=bad --version",
-            "gone=no-such-command --version",
-        ],
-        &[],
+        &["probe", "paru", "yay", "reflector"],
+        &[("PATH", &path)],
     );
-    assert_eq!(o.out, "good\tok\t1.0-1\nbad\tbroken\ngone\tmissing\n");
+    assert_eq!(o.out, "paru\tok\t1.0-1\nyay\tbroken\nreflector\tmissing\n");
+}
+
+#[test]
+fn a_package_or_a_fact_without_its_function_fails_the_probe() {
+    let s = Sandbox::new("features-unknown");
+    for name in ["nothing", "@nothing"] {
+        let o = s.run("features", &["probe", "paru", name], &[]);
+        assert_eq!((o.code, o.out.as_str()), (1, ""), "{name}");
+        assert!(
+            o.events.starts_with("fail\t1\tfeatures.sh\t"),
+            "{}",
+            o.events
+        );
+    }
 }
 
 /// kdiff3 answers --version in a dialog, meld takes over half a second for it: both are only
@@ -1353,17 +1359,13 @@ fn diff_tools_count_without_being_started() {
         "pacman",
         r#"[ "$1 $3" = "-Q meld" ] && echo 'meld 3.24.1-1' || exit 1"#,
     );
+    let path = s.only(&PROBE);
     let o = s.run(
         "features",
-        &[
-            "probe",
-            "kdiff3=found kdiff3",
-            "meld=found meld",
-            "gone=found gone",
-        ],
-        &[],
+        &["probe", "kdiff3", "meld", "vim"],
+        &[("PATH", &path)],
     );
-    assert_eq!(o.out, "kdiff3\tok\t\nmeld\tok\t3.24.1-1\ngone\tmissing\n");
+    assert_eq!(o.out, "kdiff3\tok\t\nmeld\tok\t3.24.1-1\nvim\tmissing\n");
     assert!(
         !o.calls.contains("kdiff3 ") && !o.calls.contains("meld "),
         "{}",
@@ -1377,7 +1379,7 @@ fn a_feature_provided_by_another_package_has_its_version() {
     let s = Sandbox::new("provided");
     s.stub("paru", "exit 0");
     s.stub("pacman", r#"shift 2; for p; do echo "$p-bin 2.0-1"; done"#);
-    let o = s.run("features", &["probe", "paru=paru --version"], &[]);
+    let o = s.run("features", &["probe", "paru"], &[]);
     assert_eq!(o.out, "paru\tok\t2.0-1\n");
     // Removed is the package that is installed for the name, as neovim-symlinks is for vim.
     s.stub(
@@ -1900,7 +1902,7 @@ fn the_aur_helper_skips_its_review_and_asks_on_the_terminal_only_in_verbose_outp
         let o = s.run("packages", &["install", "aur", "c"], &env);
         assert_eq!(o.code, 1, "{helper}: {}", o.events);
         assert!(
-            o.events.starts_with(handed) && o.events.contains("fail\t7\tpackages/packages.sh\t"),
+            o.events.starts_with(handed) && o.events.contains("fail\t7\tpackages.sh\t"),
             "{helper}: {}",
             o.events
         );
@@ -2462,7 +2464,7 @@ fn the_news_the_log_and_a_restart_ask_their_tools() {
     s.stub("curl", "echo '<rss/>'");
     s.stub("journalctl", "exit 0");
     s.stub("systemctl", "exit 0");
-    let o = s.run("news", &["fetch"], &[]);
+    let o = s.run("upgrade", &["news"], &[]);
     assert_eq!((o.code, o.out.as_str()), (0, "<rss/>\n"));
     assert!(
         o.calls.contains("https://archlinux.org/feeds/news/"),
@@ -2470,8 +2472,8 @@ fn the_news_the_log_and_a_restart_ask_their_tools() {
         o.calls
     );
     s.stub("curl", "exit 6");
-    assert_eq!(s.run("news", &["fetch"], &[]).code, 10);
-    let o = s.run("log", &["errors"], &[]);
+    assert_eq!(s.run("upgrade", &["news"], &[]).code, 14);
+    let o = s.run("system", &["errors"], &[]);
     assert!(
         o.calls
             .contains("journalctl --boot --priority=3 --lines=500 --output=json --all"),
