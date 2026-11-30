@@ -30,7 +30,7 @@ use crate::ui::{App, FRAME, Key, Msg, Target, beats, next_beat};
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Bold.ttf");
 /// The icons src/ui/icon.rs names, cut from the Nerd Fonts symbols by tools/icons.sh: each one cell wide.
-const SYMBOLS: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-3.4.0-Icons.ttf");
+const SYMBOLS: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-3.5.1-Icons.ttf");
 /// The cursor of a text box shows and hides on this beat, as a terminal's does.
 const BLINK: Duration = Duration::from_millis(500);
 /// Logical pixels: the font size, the margin around the cells, the band that resizes.

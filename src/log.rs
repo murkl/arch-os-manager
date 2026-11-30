@@ -70,7 +70,7 @@ impl Log {
 
 /// A message as lines of the log, each with the time and the level.
 fn lines(entry: &Entry, zone: &jiff::tz::TimeZone) -> String {
-    let at = entry.at.to_zoned(zone.clone());
+    let at = entry.at.to_zoned_datetime(zone.clone());
     let now = at.strftime("%Y-%m-%d %H:%M:%S");
     entry
         .msg

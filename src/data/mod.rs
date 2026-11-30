@@ -66,13 +66,13 @@ pub fn ago(then: jiff::Timestamp) -> String {
 
 /// The midnights of `zone` between two moments.
 fn days(then: jiff::Timestamp, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> i32 {
-    let date = |at: jiff::Timestamp| at.to_zoned(zone.clone()).date();
+    let date = |at: jiff::Timestamp| at.to_zoned_datetime(zone.clone()).date();
     (date(now) - date(then)).get_days().max(0)
 }
 
 /// A local date as `2026-10-15`.
 pub fn date(then: jiff::Timestamp) -> String {
-    then.to_zoned(zone().clone())
+    then.to_zoned_datetime(zone().clone())
         .strftime("%Y-%m-%d")
         .to_string()
 }

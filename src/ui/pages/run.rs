@@ -812,6 +812,7 @@ impl RunPage {
         let s = &ctx.style;
         let screen = run.screen();
         let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         for r in 0..rows.min(area.height) {
             for c in 0..cols.min(area.width) {
                 let Some(cell) = screen.cell(r, c) else {

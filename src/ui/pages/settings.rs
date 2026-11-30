@@ -543,7 +543,7 @@ impl Page for AboutPage {
             }
             body.push(fact(icon::PACKAGE, "Pacman", sys.pacman.clone()));
             if let Some(booted) = sys.booted {
-                let local = booted.to_zoned(crate::data::zone().clone());
+                let local = booted.to_zoned_datetime(crate::data::zone().clone());
                 body.push(fact(
                     icon::BOOT,
                     t("Booted"),
