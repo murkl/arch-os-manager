@@ -41,6 +41,10 @@ impl Sandbox {
         for engine in ["docker", "podman"] {
             sandbox.absent(engine);
         }
+        // No build of the machine's own runs, unless a test starts one.
+        let pgrep = sandbox.dir.join("bin/pgrep");
+        std::fs::write(&pgrep, "#!/bin/bash\nexit 1\n").unwrap();
+        std::fs::set_permissions(&pgrep, std::fs::Permissions::from_mode(0o755)).unwrap();
         sandbox
     }
 
@@ -734,6 +738,33 @@ fn upgrade_takes_the_repositories_first_then_the_aur_then_flatpak() {
     );
 }
 
+/// While another package is built, which an AUR helper would clear away, no AUR build starts, the
+/// rest still updates, and a failing pgrep fails the run.
+#[test]
+fn no_aur_build_starts_while_another_runs() {
+    let s = Sandbox::new("upgrade-building");
+    for c in ["pacman", "paru", "flatpak"] {
+        s.stub(c, "exit 0");
+    }
+    s.stub("pgrep", "echo 4242");
+    let all = [("SM_AUR", "paru"), ("SM_FLATPAK", "on")];
+    let o = s.run("upgrade", &["run"], &all);
+    assert_eq!(o.code, 15, "{}", o.events);
+    assert!(!o.calls.contains("paru"), "{}", o.calls);
+    assert!(o.calls.contains("flatpak update"), "{}", o.calls);
+    assert_eq!(o.events, "step\trepo\nstep\tflatpak\n");
+    let o = s.run("upgrade", &["run", "--reviewed", "foo"], &all);
+    assert_eq!(o.code, 15, "{}", o.events);
+    for change in [&["install", "aur", "foo"][..], &["change", "aur:foo"]] {
+        let o = s.run("packages", change, &[]);
+        assert_eq!(o.code, 14, "{change:?} {}", o.events);
+    }
+    assert!(!o.calls.contains("paru"), "{}", o.calls);
+    s.stub("pgrep", "exit 3");
+    let o = s.run("packages", &["install", "aur", "foo"], &[]);
+    assert_eq!(o.code, 1, "{}", o.events);
+}
+
 /// The helper also fails where nothing is left to do and the AUR is out of reach, so what it left
 /// decides the end.
 #[test]
@@ -794,6 +825,8 @@ fn in_the_terminal_the_tools_ask_and_every_program_is_echoed() {
         "",
         "\x1b[1;36m$\x1b[0m sudo pacman -Syu",
         "",
+        "\x1b[1;36m$\x1b[0m pgrep -x makepkg",
+        "",
         "\x1b[1;36m$\x1b[0m paru --skipreview -Sua",
         "",
         "\x1b[1;36m$\x1b[0m flatpak update",
@@ -836,6 +869,7 @@ fn a_run_names_every_program_on_fd_3() {
         [
             "step\trepo",
             "cmd\tsudo pacman -Syu",
+            "cmd\tpgrep -x makepkg",
             "step\taur",
             "cmd\tparu --skipreview -Sua",
             "step\tflatpak",

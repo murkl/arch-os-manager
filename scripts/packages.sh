@@ -105,7 +105,10 @@ op_install() {
     if behind; then exit 13; fi
     case "$source" in
     repo) sudo pacman -S --needed -- "$@" ;;
-    aur) aur_sync -S -- "${@/#/aur/}" ;;
+    aur)
+        if building; then exit 14; fi
+        aur_sync -S -- "${@/#/aur/}"
+        ;;
     esac
 }
 
@@ -128,6 +131,7 @@ op_change() {
         esac
     done
     if [ $((${#repo[@]} + ${#from_aur[@]})) -gt 0 ] && behind; then exit 13; fi
+    if [ "${#from_aur[@]}" -gt 0 ] && building; then exit 14; fi
     if [ "${#repo[@]}" -gt 0 ]; then sudo pacman -S --needed -- "${repo[@]}"; fi
     if [ "${#from_aur[@]}" -gt 0 ]; then aur_sync -S -- "${from_aur[@]/#/aur/}"; fi
     # What the installs replaced is gone. pacman -Q would still find its name in

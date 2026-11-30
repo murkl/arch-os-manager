@@ -35,6 +35,9 @@ errors:
   13: |
     System not up to date
     Update first.
+  14: |
+    Another package build running
+    Wait until it finishes.
 hints:
   - match: ["The requested URL returned error: 404"]
     text: Package no longer on the server

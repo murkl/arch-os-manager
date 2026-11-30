@@ -101,8 +101,8 @@ op_idle() {
 }
 
 # Repositories first, then what is built on top of them: after --reviewed the AUR
-# packages given and no other, else all the helper finds. A failing AUR helper
-# leaves Flatpak still to update. It also fails where nothing is left to do and
+# packages given and no other, else all the helper finds, none while another
+# package is built. A failing AUR helper leaves Flatpak still to update. It also fails where nothing is left to do and
 # the AUR is out of reach, so what it left decides the end.
 op_run() {
     local aur=0 reviewed="" yes
@@ -112,7 +112,9 @@ op_run() {
     fi
     step repo
     sudo pacman -Syu
-    if [ -n "$SM_AUR" ] && [ $# -gt 0 ]; then
+    if [ -n "$SM_AUR" ] && building; then
+        aur=15
+    elif [ -n "$SM_AUR" ] && [ $# -gt 0 ]; then
         step aur
         aur_sync -S -- "${@/#/aur/}" || aur=$?
     elif [ -n "$SM_AUR" ] && [ -z "$reviewed" ]; then
@@ -124,7 +126,9 @@ op_run() {
         if asks; then yes=(); else yes=(--assumeyes --noninteractive); fi
         flatpak update "${yes[@]}"
     fi
-    if [ "$aur" -ne 0 ]; then
+    if [ "$aur" -eq 15 ]; then
+        exit 15
+    elif [ "$aur" -ne 0 ]; then
         # A helper that no longer starts, as after a pacman update until it is rebuilt, ends
         # with its own status, so its error names the cause.
         if ! aur --version >/dev/null 2>&1; then exit "$aur"; fi

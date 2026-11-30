@@ -30,6 +30,9 @@ errors:
   14: |
     News not loaded
     Showing the cache.
+  15: |
+    Another package build running
+    Everything else is up to date.
 declined:
   11: |
     AUR update canceled
