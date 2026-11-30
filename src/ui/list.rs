@@ -7,9 +7,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
-use super::draw::{cut, cut_front, put, width, wrap};
+use super::draw::{card, cut, cut_front, put, width, wrap};
 use super::input::Input;
-use super::{Ctx, Key, Nav, Tone};
+use super::{Ctx, Does, Key, Nav, Tone};
 use crate::i18n::t;
 
 /// What stands in the column before a label: every row has it, so labels line up on every page.
@@ -280,6 +280,33 @@ impl NoYes {
             _ => return Picked::Ignored,
         }
         Picked::Used
+    }
+
+    /// The keys of the question in a card.
+    pub fn hints() -> Vec<(&'static str, Does)> {
+        vec![
+            ("←→", Does::Choose),
+            ("⏎", Does::Answer),
+            ("esc", Does::Close),
+        ]
+    }
+
+    /// The question in a card over the page: what is asked, what follows, then the answers.
+    pub fn ask(&self, area: Rect, buf: &mut Buffer, question: &str, follows: &str, ctx: &Ctx) {
+        let s = &ctx.style;
+        let inner = card(area, buf, 8, ctx);
+        let line = |text, tone| {
+            let text = cut(text, inner.width as usize, s.glyphs.ellipsis);
+            (text, tone)
+        };
+        let lines = [
+            line(question, s.bold(Tone::Normal)),
+            line(follows, s.tone(Tone::Muted)),
+        ];
+        for (y, (text, style)) in (inner.y + 1..).zip(lines) {
+            put(buf, inner.x, y, &text, inner.width, style);
+        }
+        self.draw(buf, inner.x, inner.y + 4, ctx);
     }
 
     /// Inverted, so the fill takes the accent and the label the background in every theme and

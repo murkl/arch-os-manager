@@ -20,6 +20,15 @@ struct Outcome {
     calls: String,
 }
 
+/// Kept after a failure, to look at what the script left.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 impl Sandbox {
     fn new(test: &str) -> Sandbox {
         let dir = std::env::temp_dir().join(format!("sm-scripts-{test}-{}", std::process::id()));
@@ -1455,7 +1464,10 @@ fn the_cache_is_trimmed_by_paccache_as_planned() {
     );
     s.stub(
         "paccache",
-        &format!("echo '==> Candidate packages:'; echo '{package}'; echo '{package}.sig'; echo"),
+        &format!(
+            "echo '==> Candidate packages:'; echo '{0}/{package}'; echo '{0}/{package}.sig'; echo",
+            cache.display()
+        ),
     );
     s.stub(
         "pacman",
@@ -1491,7 +1503,8 @@ fn the_cache_is_trimmed_by_paccache_as_planned() {
     s.stub(
         "paccache",
         &format!(
-            r#"case "$*" in *nowhere*) exit 1 ;; esac; echo '==> Candidate packages:'; echo '{package}'; echo"#
+            r#"case "$*" in *nowhere*) exit 1 ;; esac; echo '==> Candidate packages:'; echo '{}/{package}'; echo"#,
+            cache.display()
         ),
     );
     let o = s.run("cleanup", &["plan"], &[]);
@@ -2320,9 +2333,10 @@ fn a_service_changes_only_by_the_verbs_offered() {
 #[test]
 fn the_mirror_list_names_its_servers_and_a_ranking_tells_offline_from_failed() {
     let s = Sandbox::new("mirrors");
+    // A start that ExecCondition skips succeeds, with every Condition of the unit met.
     s.stub(
         "systemctl",
-        r#"case "$*" in *ConditionResult*) echo no ;; *) exit 0 ;; esac"#,
+        r#"case "$*" in *ConditionResult*) echo yes ;; *) exit 0 ;; esac"#,
     );
     let o = s.run("mirrors", &["list"], &[]);
     assert_eq!(o.code, 0, "{}", o.events);
@@ -2331,13 +2345,20 @@ fn the_mirror_list_names_its_servers_and_a_ranking_tells_offline_from_failed() {
         "{}",
         o.out
     );
-    assert_eq!(
-        s.run("mirrors", &["rank"], &[]).code,
-        10,
-        "a condition not met"
+    let list = s.dir.join("mirrorlist");
+    std::fs::write(&list, "Server = https://old.example/$repo\n").unwrap();
+    let env = [("SM_MIRRORLIST", list.to_str().unwrap())];
+    assert_eq!(s.run("mirrors", &["rank"], &env).code, 10, "skipped");
+    s.stub(
+        "systemctl",
+        &format!(
+            "echo 'Server = https://new.example/$repo' >'{}'",
+            list.display()
+        ),
     );
+    assert_eq!(s.run("mirrors", &["rank"], &env).code, 0, "ranked");
     s.stub("systemctl", "exit 1");
-    assert_eq!(s.run("mirrors", &["rank"], &[]).code, 11);
+    assert_eq!(s.run("mirrors", &["rank"], &env).code, 11);
 }
 
 /// The list reads as it is and is saved beside itself, then renamed over. One without a server

@@ -8,7 +8,6 @@ use crate::data::{ago, date};
 use crate::i18n::t;
 use crate::script::{Failure, op, query};
 use crate::ui::detail::{Act, Block, Detail, loaded};
-use crate::ui::draw::{card, cut, put};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
 use crate::ui::icon;
@@ -125,32 +124,14 @@ impl Page for EditPage {
             editor.draw(area, buf, ctx);
         }
         if let Some(answer) = self.discard {
-            let s = ctx.style;
-            let inner = card(area, buf, 8, ctx);
-            let line = |text| cut(text, inner.width as usize, s.glyphs.ellipsis);
-            let bold = s.bold(Tone::Normal);
-            put(
-                buf,
-                inner.x,
-                inner.y + 1,
-                &line(t("Discard changes?")),
-                inner.width,
-                bold,
-            );
-            let muted = s.tone(Tone::Muted);
-            let stays = line(t("The list stays as it was."));
-            put(buf, inner.x, inner.y + 2, &stays, inner.width, muted);
-            answer.draw(buf, inner.x, inner.y + 4, ctx);
+            let follows = t("The changes are lost.");
+            answer.ask(area, buf, t("Discard changes?"), follows, ctx);
         }
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
         if self.discard.is_some() {
-            return vec![
-                ("←→", Does::Choose),
-                ("⏎", Does::Answer),
-                ("esc", Does::Close),
-            ];
+            return NoYes::hints();
         }
         match &self.editor {
             Loaded::Ready(editor) if editor.changed() => {

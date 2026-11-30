@@ -37,6 +37,10 @@ lint:
 	actionlint
 	zizmor --offline .github
 	msgfmt --check-format -o /dev/null locales/de.po
+	# smithay-clipboard is pinned to the release on winit's smithay-client-toolkit.
+	[ "$$(grep -c '^name = "smithay-client-toolkit"$$' Cargo.lock)" -eq 1 ]
+	# Check and release build in one image.
+	[ "$$(grep -h '^ *container:' .github/workflows/*.yml | sort -u | wc -l)" -eq 1 ]
 
 test:
 	cargo test --locked

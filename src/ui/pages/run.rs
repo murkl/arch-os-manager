@@ -820,20 +820,19 @@ impl RunPage {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let fg = match cell.fgcolor() {
-                    vt100::Color::Idx(1 | 9) => s.error,
-                    vt100::Color::Idx(2 | 10) => s.success,
-                    vt100::Color::Idx(3 | 11) => s.warning,
-                    vt100::Color::Idx(4 | 5 | 6 | 12 | 13 | 14) => s.accent,
-                    vt100::Color::Idx(0 | 8) => s.muted,
-                    _ => s.text,
+                // A foreground without a slot is black, which only muted keeps readable.
+                let fg = slot(cell.fgcolor(), s).unwrap_or(match cell.fgcolor() {
+                    vt100::Color::Default => s.text,
+                    _ => s.muted,
+                });
+                let mut style = match (cell.inverse(), slot(cell.bgcolor(), s)) {
+                    (false, None) => s.base().fg(fg),
+                    // A slot is a colour of text, so text on it takes the background's.
+                    (false, Some(bg)) => s.base().fg(s.background).bg(bg),
+                    (true, bg) => s.base().fg(bg.unwrap_or(s.background)).bg(fg),
                 };
-                let mut style = s.base().fg(fg);
                 if cell.bold() {
                     style = style.add_modifier(Modifier::BOLD);
-                }
-                if cell.inverse() {
-                    style = style.fg(s.background).bg(fg);
                 }
                 let text = cell.contents();
                 buf[(area.x + c, area.y + r)]
@@ -1043,34 +1042,14 @@ impl Page for RunPage {
             self.draw_progress(area, buf, ctx);
         }
         if let Some(answer) = self.cancel {
-            let s = ctx.style;
-            let inner = card(area, buf, 8, ctx);
-            let line = |text| cut(text, inner.width as usize, s.glyphs.ellipsis);
-            put(
-                buf,
-                inner.x,
-                inner.y + 1,
-                &line(if self.stopping.is_some() {
-                    t("Leave anyway?")
-                } else {
-                    t("Stop the operation?")
-                }),
-                inner.width,
-                s.bold(Tone::Normal),
-            );
-            put(
-                buf,
-                inner.x,
-                inner.y + 2,
-                &line(if self.stopping.is_some() {
-                    t("The operation ends in the background.")
-                } else {
-                    t("Sends Ctrl+C.")
-                }),
-                inner.width,
-                s.tone(Tone::Muted),
-            );
-            answer.draw(buf, inner.x, inner.y + 4, ctx);
+            let (question, follows) = match self.stopping {
+                Some(_) => (
+                    t("Leave anyway?"),
+                    t("The operation ends in the background."),
+                ),
+                None => (t("Stop the operation?"), t("Sends Ctrl+C.")),
+            };
+            answer.ask(area, buf, question, follows, ctx);
         }
     }
 
@@ -1083,11 +1062,7 @@ impl Page for RunPage {
         // Verbose output has no compact view to switch to.
         let terminal = ctx.settings.terminal() || self.handed();
         if self.cancel.is_some() {
-            return vec![
-                ("←→", Does::Choose),
-                ("⏎", Does::Answer),
-                ("esc", Does::Close),
-            ];
+            return NoYes::hints();
         }
         if self.outcome.is_some() {
             if self.output.get() {
@@ -1423,6 +1398,48 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
 
 /// Below this the cache is not worth a step of its own.
 const CLEANUP_WORTH: u64 = 1024 * 1024 * 1024;
+
+/// The slot a colour of a program stands for: the sixteen by name, the others by hue, a grey by
+/// how light it is. None for the default and for black, the page's own background.
+fn slot(color: vt100::Color, s: &crate::ui::Style) -> Option<Color> {
+    let (r, g, b) = match color {
+        vt100::Color::Default | vt100::Color::Idx(0) => return None,
+        vt100::Color::Idx(1 | 9) => return Some(s.error),
+        vt100::Color::Idx(2 | 10) => return Some(s.success),
+        vt100::Color::Idx(3 | 11) => return Some(s.warning),
+        vt100::Color::Idx(4 | 5 | 6 | 12 | 13 | 14) => return Some(s.accent),
+        vt100::Color::Idx(8) => return Some(s.muted),
+        vt100::Color::Idx(7 | 15) => return Some(s.text),
+        // xterm's cube of six levels a side, then its greys.
+        vt100::Color::Idx(i @ 16..=231) => {
+            let (i, level) = (i - 16, |n: u8| if n == 0 { 0 } else { 55 + 40 * n });
+            (level(i / 36), level(i / 6 % 6), level(i % 6))
+        }
+        vt100::Color::Idx(i) => [8 + 10 * (i - 232); 3].into(),
+        vt100::Color::Rgb(r, g, b) => (r, g, b),
+    };
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let chroma = i32::from(max - min);
+    if chroma < 32 {
+        return match max {
+            0..64 => None,
+            64..192 => Some(s.muted),
+            _ => Some(s.text),
+        };
+    }
+    let [r, g, b] = [r, g, b].map(i32::from);
+    let hue = match i32::from(max) {
+        m if m == r => 60 * (g - b) / chroma,
+        m if m == g => 120 + 60 * (b - r) / chroma,
+        _ => 240 + 60 * (r - g) / chroma,
+    };
+    Some(match hue.rem_euclid(360) {
+        30..90 => s.warning,
+        90..150 => s.success,
+        150..330 => s.accent,
+        _ => s.error,
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -2034,6 +2051,30 @@ mod tests {
             !shown.contains('╭') && shown.matches("sudo pacman").count() == 1,
             "{shown}"
         );
+    }
+
+    /// A background a program sets stands in the slot of its colour, as vimdiff marks a change
+    /// by it alone. Black is the page's own.
+    #[test]
+    fn a_background_of_a_program_shows_in_the_slot_of_its_colour() {
+        let (mut app, mut term) = app();
+        app.ctx.settings.output = Some("verbose".into());
+        let colours = "\x1b[44mα\x1b[48;5;225mβ\x1b[48;5;242mγ\x1b[48;2;255;215;215mδ\x1b[40mε";
+        let run = Run::fed(op::UPGRADE_RUN, "repo", &format!("{colours}\x1b[0m\r\n"));
+        let page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+        open(&mut app, Box::new(page));
+        screen(&mut app, &mut term);
+        let s = &app.ctx.style;
+        let cells = term.backend().buffer().content();
+        let colour = |symbol: &str| {
+            let cell = cells.iter().find(|c| c.symbol() == symbol).unwrap();
+            (cell.fg, cell.bg)
+        };
+        assert_eq!(colour("α"), (s.background, s.accent));
+        assert_eq!(colour("β"), (s.background, s.accent));
+        assert_eq!(colour("γ"), (s.background, s.muted));
+        assert_eq!(colour("δ"), (s.background, s.error));
+        assert_eq!(colour("ε"), (s.text, s.background));
     }
 
     /// The output after the end names every program above its lines, a blank line before each

@@ -25,6 +25,8 @@ pub enum Block {
     Row(Lead, Vec<(String, Tone)>, Vec<(String, Tone)>),
     /// Text beside the lead column, wrapped under itself.
     Note(Lead, String, Tone),
+    /// A field beside the lead column, its value wrapped under itself.
+    Fact(Lead, String, String),
     Blank,
 }
 
@@ -277,7 +279,7 @@ enum Line {
 fn label_width(body: &[Block], w: usize) -> usize {
     body.iter()
         .filter_map(|b| match b {
-            Block::Field(l, ..) => Some(width(l)),
+            Block::Field(l, ..) | Block::Fact(_, l, _) => Some(width(l)),
             _ => None,
         })
         .max()
@@ -297,18 +299,18 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
     for block in body {
         match block {
             Block::Field(label, value, tone) => {
-                let room = w.saturating_sub(label_width + 2).max(1);
-                for (i, line) in wrap(value, room).into_iter().enumerate() {
-                    let head = if i == 0 {
-                        cut(label, label_width, mark)
-                    } else {
-                        String::new()
-                    };
-                    let pad = " ".repeat(label_width - width(&head) + 2);
-                    out.push(Line::Spans(vec![
-                        (head + &pad, Tone::Muted, false),
-                        (line, *tone, false),
-                    ]));
+                out.extend(field(label, value, w, label_width, mark).into_iter().map(
+                    |(head, line)| {
+                        Line::Spans(vec![(head, Tone::Muted, false), (line, *tone, false)])
+                    },
+                ))
+            }
+            Block::Fact(lead, label, value) => {
+                let lines = field(label, value, w.saturating_sub(3), label_width, mark);
+                for (i, (head, line)) in lines.into_iter().enumerate() {
+                    let lead = if i == 0 { *lead } else { Lead::None };
+                    let label = vec![(head, Tone::Muted), (line, Tone::Normal)];
+                    out.push(Line::Row(lead, label, Vec::new()));
                 }
             }
             Block::Text(text, tone) => out.extend(
@@ -347,6 +349,30 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
         }
     }
     out
+}
+
+/// A field's lines of the given width: the label in its column on the first, the value wrapped
+/// beside it. A label wider than its column takes a line of its own, the value under it.
+fn field(
+    label: &str,
+    value: &str,
+    w: usize,
+    label_width: usize,
+    mark: &str,
+) -> Vec<(String, String)> {
+    let room = w.saturating_sub(label_width + 2).max(1);
+    let blank = " ".repeat(label_width + 2);
+    let mut lines: Vec<(String, String)> = wrap(value, room)
+        .into_iter()
+        .map(|line| (blank.clone(), line))
+        .collect();
+    match lines.first_mut() {
+        Some((head, _)) if width(label) <= label_width => {
+            *head = format!("{label}{}", &blank[width(label)..]);
+        }
+        _ => lines.insert(0, (cut(label, w, mark), String::new())),
+    }
+    lines
 }
 
 /// Tabs as spaces to the next stop of eight from `column`, which moves along, as a terminal sets
@@ -601,6 +627,62 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["A manual step", "before the", "update"]);
+    }
+
+    /// A label wider than its column stands whole on a line of its own, as a command does.
+    #[test]
+    fn a_label_wider_than_its_column_takes_a_line_of_its_own() {
+        let (app, _) = crate::ui::app::tests::app();
+        let body = [
+            Block::Field("Time".into(), "12:00".into(), Tone::Normal),
+            Block::Field(
+                "system-manager check".into(),
+                "Lists updates.".into(),
+                Tone::Normal,
+            ),
+        ];
+        let texts: Vec<String> = render(&body, 30, &app.ctx)
+            .iter()
+            .filter_map(|l| match l {
+                Line::Spans(spans) => Some(spans.iter().map(|(t, ..)| t.as_str()).collect()),
+                Line::Row(..) => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Time        12:00",
+                "system-manager check",
+                "            Lists updates."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fact_wraps_under_its_value_with_the_lead_once() {
+        let (app, _) = crate::ui::app::tests::app();
+        let lead = Lead::Icon(icon::DONE, Tone::Muted);
+        let lines = render(
+            &[Block::Fact(lead, "Pages".into(), "one two three".into())],
+            18,
+            &app.ctx,
+        );
+        let rows: Vec<(Lead, String)> = lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Row(lead, label, _) => {
+                    Some((*lead, label.iter().map(|(t, _)| t.as_str()).collect()))
+                }
+                Line::Spans(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (lead, "Pages  one two".to_string()),
+                (Lead::None, "       three".to_string())
+            ]
+        );
     }
 
     #[test]

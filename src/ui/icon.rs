@@ -46,3 +46,7 @@ pub const MEMORY: &str = "\u{f035b}";
 pub const DISK: &str = "\u{f02ca}";
 pub const USAGE: &str = "\u{f029a}";
 pub const STATUS: &str = "\u{f0262}";
+pub const KERNEL: &str = "\u{f0768}";
+pub const DESKTOP: &str = "\u{f0379}";
+pub const BOOT: &str = "\u{f0425}";
+pub const PROJECT: &str = "\u{f02a4}";

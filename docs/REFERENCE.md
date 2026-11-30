@@ -11,7 +11,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager <page>` | Opens `upgrade`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
-| `system-manager notify` | Announces pending updates, with `--new` only unannounced ones |
+| `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
 
 `check` exits 2 without updates, 1 if none shows and a source failed. `check` and `notify` wait up to an hour for a running update.
 

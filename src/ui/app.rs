@@ -647,9 +647,13 @@ pub mod tests {
         use std::time::Duration;
         let dir = std::env::temp_dir().join(format!("sm-news-{}", std::process::id()));
         let archive = dir.join("news.json");
-        super::super::fetch::serial(|| std::thread::sleep(Duration::from_millis(300)));
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        super::super::fetch::serial(move || {
+            let _ = gate.recv();
+        });
         keep_news(archive.clone(), &[]);
         assert!(!archive.exists(), "written behind what came before");
+        drop(open);
         assert!(super::super::fetch::settle(Duration::from_secs(5)));
         assert_eq!(std::fs::read_to_string(&archive).unwrap(), "[]");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -742,7 +746,7 @@ pub mod tests {
         let (mut app, _) = app();
         example(&mut app);
         let mut term = Terminal::new(TestBackend::new(40, 16)).unwrap();
-        for target in crate::ui::target::ALL {
+        for target in crate::ui::target::all() {
             app.pages.truncate(1);
             for page in target.open(&mut app.ctx) {
                 app.push(page);
@@ -795,7 +799,7 @@ pub mod tests {
 
     #[test]
     fn every_page_keeps_to_its_column_and_names_whole_keys_at_any_size() {
-        use crate::ui::target::{ALL, Target};
+        use crate::ui::target::{Target, all};
         let many: String = (0..300)
             .map(|i| format!("repo\tpackage-{i}\t1.0.{i}-1\t1.0.{}-1\n", i + 1))
             .collect();
@@ -808,7 +812,7 @@ pub mod tests {
             Target::Pacnew,
             Target::Settings,
         ];
-        for &target in ALL {
+        for target in all() {
             for deeper in [false, true] {
                 if deeper && !lists.contains(&target) {
                     continue;
@@ -902,8 +906,7 @@ pub mod tests {
             vec![Box::new(pages::run::RunPage::finished(job, outcome))]
         };
         let locked = "error: failed to init transaction (unable to lock database)";
-        let mut all: Vec<Vec<Box<dyn Page>>> = crate::ui::target::ALL
-            .iter()
+        let mut all: Vec<Vec<Box<dyn Page>>> = crate::ui::target::all()
             .map(|target| target.open(&mut app.ctx))
             .collect();
         all.push(vec![Box::new(pages::splash::SplashPage::after(

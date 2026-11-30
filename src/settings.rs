@@ -141,39 +141,22 @@ impl Settings {
             let ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
             return Err(format!("cleanup: {part} is not one of {}", ids.join(", ")));
         }
-        if let Some(l) = &s.language
-            && crate::i18n::Lang::from_code(l).is_none()
-        {
-            return Err(format!("language: {l} is not one of en, de"));
-        }
-        if let Some(h) = &s.aur_helper
-            && h != "none"
-            && !AUR_HELPERS.contains(&h.as_str())
-        {
-            return Err(format!("aur-helper: {h} is not one of paru, yay, none"));
-        }
-        if let Some(d) = &s.diff_tool
-            && !DIFF_TOOLS.contains(&d.as_str())
-        {
-            return Err(format!(
-                "diff-tool: {d} is not one of {}",
-                DIFF_TOOLS.join(", ")
-            ));
-        }
-        if let Some(n) = &s.notify
-            && !NOTIFY.contains(&n.as_str())
-        {
-            return Err(format!("notify: {n} is not one of {}", NOTIFY.join(", ")));
-        }
-        if let Some(o) = &s.output
-            && !OUTPUT.contains(&o.as_str())
-        {
-            return Err(format!("output: {o} is not one of {}", OUTPUT.join(", ")));
-        }
-        if let Some(st) = &s.status
-            && !STATUS.contains(&st.as_str())
-        {
-            return Err(format!("status: {st} is not one of {}", STATUS.join(", ")));
+        let languages = crate::i18n::Lang::ALL.map(crate::i18n::Lang::code);
+        let helpers = [&AUR_HELPERS[..], &["none"]].concat();
+        for (key, value, allowed) in [
+            ("language", &s.language, &languages[..]),
+            ("aur-helper", &s.aur_helper, &helpers[..]),
+            ("diff-tool", &s.diff_tool, &DIFF_TOOLS[..]),
+            ("notify", &s.notify, &NOTIFY[..]),
+            ("output", &s.output, &OUTPUT[..]),
+            ("status", &s.status, &STATUS[..]),
+        ] {
+            if let Some(value) = value
+                && !allowed.contains(&value.as_str())
+            {
+                let allowed = allowed.join(", ");
+                return Err(format!("{key}: {value} is not one of {allowed}"));
+            }
         }
         Ok(s)
     }
