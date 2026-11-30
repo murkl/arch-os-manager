@@ -105,7 +105,7 @@ pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
 }
 
 fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
-    if job.op.meta().root && !ctx.authorized {
+    if job.op.meta().sudo && !ctx.authorized {
         Box::new(PasswordPage::new(job))
     } else {
         Box::new(RunPage::new(job))
@@ -430,7 +430,7 @@ impl Page for PasswordPage {
                     Some(_) => {
                         self.failed = Some(Failure {
                             known: said.known,
-                            offer: said.offer,
+                            page: said.page,
                             ..f
                         })
                     }
@@ -925,7 +925,7 @@ impl RunPage {
                     );
                 }
                 let mut acts = Vec::new();
-                if let Some(target) = f.offer.and_then(Target::from_id).filter(|_| !stopped) {
+                if let Some(target) = f.page.and_then(Target::from_id).filter(|_| !stopped) {
                     acts.push(
                         Act::new(target.label(), move |ctx: &mut Ctx| {
                             replace_with(target, ctx)

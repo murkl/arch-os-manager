@@ -1,0 +1,18 @@
+ops:
+  state:
+    title: Reading the system state
+  validate:
+    title: Checking sudo
+    sudo: true
+  renew:
+    title: Renewing the sudo time stamp
+    sudo: true
+  reboot:
+    title: Restarting
+    confirm: |
+      Restart now?
+      Unsaved work is lost.
+  errors:
+    title: Reading the system log
+errors:
+  10: sudo password required

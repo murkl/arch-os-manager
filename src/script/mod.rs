@@ -1,6 +1,6 @@
-//! The scripts in `scripts/`, the only code that touches the system. A script is a folder `<name>/`
-//! with `<name>.sh`, one `op_<name>` per operation, and `<name>.yaml` declaring them, `lib/` holds
-//! what they share.
+//! The scripts in `scripts/`, the only code that touches the system. A script is `<name>.sh`, one
+//! `op_<name>` per operation, and `<name>.yaml` declaring them, `lib` holds what they share and
+//! `data/` the files a script puts in place.
 
 mod lines;
 mod progress;
@@ -60,10 +60,11 @@ pub struct Meta {
     pub declined: BTreeMap<i32, String>,
     /// Output a failure is recognised by. lib.yaml's apply to every script.
     #[serde(default)]
-    pub hints: BTreeMap<String, Hint>,
-    /// features only: the optional packages by group, `packages` or `desktop`, then by name.
+    pub hints: Vec<Hint>,
+    /// features only: the optional packages by group, then by name. `probe_<name>` in the
+    /// script tells whether one works.
     #[serde(default)]
-    pub probe: BTreeMap<String, BTreeMap<String, Probe>>,
+    pub optional: BTreeMap<String, BTreeMap<String, Optional>>,
     /// features only: what a package may need of the system, with why it is not offered
     /// without. `fact_<name>` in the script tells whether it is there.
     #[serde(default)]
@@ -79,7 +80,7 @@ pub struct OpMeta {
     pub confirm: Option<String>,
     /// Calls sudo, so the password is asked before the run.
     #[serde(default)]
-    pub root: bool,
+    pub sudo: bool,
     /// Optional packages it cannot run without.
     #[serde(default)]
     pub needs: Vec<String>,
@@ -90,23 +91,24 @@ pub struct OpMeta {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hint {
+    /// What a line of the output holds, any of them.
+    #[serde(rename = "match")]
+    pub patterns: Vec<String>,
     /// Headline, then the next step if any.
     pub text: String,
     /// The page that fixes it, by the id the command line knows it by.
     #[serde(default)]
-    pub offer: Option<String>,
+    pub page: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Probe {
-    /// The call whose answer proves the package works.
-    pub command: Vec<String>,
+pub struct Optional {
     /// What the package adds, for the page that lists them.
     pub adds: String,
     /// The fact it is offered on.
     #[serde(default)]
-    pub needs: Option<String>,
+    pub fact: Option<String>,
     /// A GNOME extension: the desktop script sets it up from extensions.gnome.org, no package.
     #[serde(default)]
     pub extension: bool,
@@ -126,7 +128,7 @@ pub fn parse_meta(src: &[u8]) -> Result<Meta, String> {
     serde_saphyr::from_str(src).map_err(|e| e.to_string())
 }
 
-/// The yaml of a script, by its name, `lib` being lib/lib.yaml.
+/// The yaml of a script, by its name.
 pub fn meta(script: &str) -> &'static Meta {
     static METAS: OnceLock<BTreeMap<&str, Meta>> = OnceLock::new();
     METAS
@@ -134,10 +136,7 @@ pub fn meta(script: &str) -> &'static Meta {
             crate::embedded::SCRIPTS
                 .iter()
                 .filter_map(|(path, bytes)| {
-                    let (script, file) = path.split_once('/')?;
-                    if file != format!("{script}.yaml") {
-                        return None;
-                    }
+                    let script = path.strip_suffix(".yaml").filter(|s| !s.contains('/'))?;
                     let meta = parse_meta(bytes).unwrap_or_else(|e| panic!("scripts/{path}: {e}"));
                     Some((script, meta))
                 })
@@ -270,7 +269,7 @@ fn command(op: Op, args: &[String]) -> Result<Command, String> {
     let mut cmd = Command::new("bash");
     cmd.arg("--noprofile")
         .arg("--norc")
-        .arg(dir()?.join(op.script).join(format!("{}.sh", op.script)))
+        .arg(dir()?.join(format!("{}.sh", op.script)))
         .arg(op.name)
         .args(args);
     cmd.env("LC_ALL", "C.UTF-8")
@@ -326,7 +325,7 @@ pub struct Failure {
     /// Headline and next step of a declared error or a recognised hint, untranslated.
     pub known: Option<&'static str>,
     /// The page a recognised hint names as the fix.
-    pub offer: Option<&'static str>,
+    pub page: Option<&'static str>,
     /// Where it failed: file, line, command, exit code, or why it never ran.
     pub detail: String,
     /// The last lines of its output.
@@ -339,7 +338,7 @@ impl Failure {
             op,
             code: None,
             known: None,
-            offer: None,
+            page: None,
             detail: detail.into(),
             tail: Vec::new(),
         }
@@ -348,21 +347,22 @@ impl Failure {
     /// From an exit code, the first `fail` line lib.sh wrote, and the output.
     pub fn classify(op: Op, code: Option<i32>, fail: Option<&str>, tail: Vec<String>) -> Failure {
         let own = meta(op.script);
-        // The last line that names a cause. The longest key it holds is the most specific.
+        // The last line that names a cause. The longest pattern it holds is the most specific.
         let hint = || {
             tail.iter().rev().find_map(|line| {
                 own.hints
                     .iter()
                     .chain(&meta("lib").hints)
-                    .filter(|(key, _)| line.contains(key.as_str()))
-                    .max_by_key(|(key, _)| key.len())
+                    .flat_map(|h| h.patterns.iter().map(move |p| (p, h)))
+                    .filter(|(pattern, _)| line.contains(pattern.as_str()))
+                    .max_by_key(|(pattern, _)| pattern.len())
                     .map(|(_, h)| h)
             })
         };
-        let (known, offer) = match code.and_then(|c| own.errors.get(&c)) {
+        let (known, page) = match code.and_then(|c| own.errors.get(&c)) {
             Some(text) => (Some(text.as_str()), None),
             None => match hint() {
-                Some(h) => (Some(h.text.as_str()), h.offer.as_deref()),
+                Some(h) => (Some(h.text.as_str()), h.page.as_deref()),
                 None => (None, None),
             },
         };
@@ -382,7 +382,7 @@ impl Failure {
             op,
             code,
             known,
-            offer,
+            page,
             detail,
             tail,
         }
@@ -406,26 +406,35 @@ impl Failure {
 mod tests {
     use super::*;
 
-    /// The folders that hold a file named after them with an ending, `""` for any file.
+    /// The names of the files beside the scripts with an ending, sorted.
     fn named(ending: &str) -> Vec<String> {
         let mut v: Vec<String> = crate::embedded::SCRIPTS
             .iter()
-            .filter_map(|(f, _)| f.split_once('/'))
-            .filter(|(dir, file)| ending.is_empty() || *file == format!("{dir}{ending}"))
-            .map(|(dir, _)| dir.to_string())
+            .filter(|(f, _)| !f.contains('/'))
+            .filter_map(|(f, _)| f.strip_suffix(ending))
+            .map(str::to_string)
             .collect();
         v.sort();
-        v.dedup();
         v
     }
 
-    /// The folders with operations, lib left out.
+    /// The scripts with operations, lib left out.
     fn scripts() -> Vec<String> {
         named(".sh").into_iter().filter(|s| s != "lib").collect()
     }
 
     fn body(script: &str) -> String {
-        String::from_utf8(file(&format!("{script}/{script}.sh")).to_vec()).unwrap()
+        String::from_utf8(file(&format!("{script}.sh")).to_vec()).unwrap()
+    }
+
+    /// The names after a prefix of the functions of a script, as the yaml spells them.
+    fn defined(script: &str, prefix: &str) -> Vec<String> {
+        let mut v: Vec<String> = functions(script)
+            .into_keys()
+            .filter_map(|f| f.strip_prefix(prefix).map(|n| n.replace('_', "-")))
+            .collect();
+        v.sort();
+        v
     }
 
     /// Each function of a script, by name, with its lines, comments left out.
@@ -449,34 +458,38 @@ mod tests {
     }
 
     #[test]
-    fn every_folder_holds_its_script_and_its_yaml() {
-        assert_eq!(named(""), named(".sh"));
-        assert_eq!(named(""), named(".yaml"));
+    fn every_script_has_its_yaml_and_any_other_file_is_data_named_after_its_script() {
+        assert_eq!(named(".sh"), named(".yaml"));
+        for (f, _) in crate::embedded::SCRIPTS {
+            let fits = match f.split_once('/') {
+                None => f.ends_with(".sh") || f.ends_with(".yaml"),
+                Some(("data", file)) => {
+                    scripts().iter().any(|s| file.starts_with(&format!("{s}-")))
+                }
+                Some(_) => false,
+            };
+            assert!(fits, "scripts/{f} belongs to no script");
+        }
     }
 
     #[test]
     fn every_operation_is_a_function_and_every_function_named_op_an_operation() {
         for s in scripts() {
-            let mut defined: Vec<String> = functions(&s)
-                .into_keys()
-                .filter_map(|f| f.strip_prefix("op_").map(|o| o.replace('_', "-")))
-                .collect();
-            defined.sort();
             let declared: Vec<String> = meta(&s).ops.keys().cloned().collect();
-            assert_eq!(defined, declared, "{s}");
+            assert_eq!(defined(&s, "op_"), declared, "{s}");
         }
     }
 
     #[test]
-    fn root_is_declared_exactly_where_the_operation_calls_sudo() {
+    fn sudo_is_declared_exactly_where_the_operation_calls_it() {
         for o in op::ALL {
             let lines = &functions(o.script)[&format!("op_{}", o.name.replace('-', "_"))];
             let calls = lines.iter().any(|l| l.contains("sudo "));
             assert_eq!(
-                o.meta().root,
+                o.meta().sudo,
                 calls,
-                "{o}: root is {} but sudo {}",
-                o.meta().root,
+                "{o}: sudo is {} but {}",
+                o.meta().sudo,
                 if calls { "is called" } else { "is not" }
             );
         }
@@ -529,8 +542,8 @@ mod tests {
             assert_eq!(
                 first,
                 [
-                    "# shellcheck shell=bash source=../lib/lib.sh",
-                    ". \"${BASH_SOURCE[0]%/*}/../lib/lib.sh\" || exit 1"
+                    "# shellcheck shell=bash source=lib.sh",
+                    ". \"${BASH_SOURCE[0]%/*}/lib.sh\" || exit 1"
                 ],
                 "{s}"
             );
@@ -539,44 +552,69 @@ mod tests {
     }
 
     #[test]
-    fn needs_name_only_probed_packages_and_offers_only_pages() {
+    fn needs_name_only_optional_packages_and_hints_only_pages() {
         for o in op::ALL {
             for p in &o.meta().needs {
                 assert!(
                     crate::data::features::package(p).is_some(),
-                    "{o} needs {p}, which features does not probe"
+                    "{o} needs {p}, which features does not declare"
                 );
             }
         }
-        for s in scripts().iter().map(String::as_str).chain(["lib"]) {
-            for (key, h) in &meta(s).hints {
-                if let Some(page) = &h.offer {
+        for s in named(".yaml") {
+            for h in &meta(&s).hints {
+                if let Some(page) = &h.page {
                     assert!(
                         crate::ui::Target::from_id(page).is_some(),
-                        "{s}: hint {key:?} offers {page}, no page"
+                        "{s}: hint {:?} names {page}, no page",
+                        h.patterns
                     );
                 }
             }
         }
     }
 
+    /// Of two hints that hold the same pattern, the one a failure gets would be chance.
     #[test]
-    fn every_fact_a_package_needs_is_declared_and_told_by_a_function() {
-        let features = meta("features");
-        let defined = functions("features");
-        for name in features.facts.keys() {
-            assert!(
-                defined.contains_key(&format!("fact_{name}")),
-                "features declares {name} but defines no fact_{name}"
-            );
+    fn every_hint_has_a_pattern_and_no_script_reads_one_twice() {
+        for s in scripts() {
+            let mut patterns: Vec<&String> = meta(&s)
+                .hints
+                .iter()
+                .chain(&meta("lib").hints)
+                .inspect(|h| assert!(!h.patterns.is_empty(), "{s}: {:?} matches nothing", h.text))
+                .flat_map(|h| &h.patterns)
+                .collect();
+            let all = patterns.len();
+            patterns.sort();
+            patterns.dedup();
+            assert_eq!(patterns.len(), all, "{s}: a pattern in two hints");
         }
-        for (_, p, probe) in crate::data::features::packages() {
-            if let Some(need) = &probe.needs {
+    }
+
+    #[test]
+    fn every_package_and_fact_is_told_by_a_function_and_every_such_function_declared() {
+        let features = meta("features");
+        let mut packages: Vec<&str> = crate::data::features::packages()
+            .map(|(_, name, _)| name)
+            .collect();
+        packages.sort();
+        assert_eq!(defined("features", "probe_"), packages);
+        let facts: Vec<&str> = features.facts.keys().map(String::as_str).collect();
+        assert_eq!(defined("features", "fact_"), facts);
+        for (_, p, package) in crate::data::features::packages() {
+            if let Some(fact) = &package.fact {
                 assert!(
-                    features.facts.contains_key(need),
-                    "{p} needs {need}, which features does not declare"
+                    features.facts.contains_key(fact),
+                    "{p} is offered on {fact}, which features does not declare"
                 );
             }
+        }
+        for s in named(".yaml").iter().filter(|s| *s != "features") {
+            assert!(
+                meta(s).optional.is_empty() && meta(s).facts.is_empty(),
+                "{s} declares what only features reads"
+            );
         }
     }
 
@@ -601,24 +639,24 @@ mod tests {
             vec!["error: failed to init transaction (unable to lock database)".into()],
         );
         assert!(hinted.known.unwrap().contains("locked"));
-        assert_eq!(hinted.offer, Some("repair"));
+        assert_eq!(hinted.page, Some("repair"));
         let specific = Failure::classify(
             op::UPGRADE_RUN,
             Some(1),
             None,
             vec!["error: failed to synchronize all databases (invalid or corrupted database (PGP signature))".into()],
         );
-        assert_eq!(specific.offer, Some("mirrors"));
+        assert_eq!(specific.page, Some("mirrors"));
         let trapped = Failure::classify(
             op::PACKAGES_INSTALLED,
             Some(1),
-            Some("fail\t3\tpackages/packages.sh\t15\tsed 's/^/pkg/'"),
+            Some("fail\t3\tpackages.sh\t15\tsed 's/^/pkg/'"),
             vec![],
         );
         assert_eq!(trapped.known, None);
         assert_eq!(
             trapped.detail,
-            "packages/packages.sh:15: pacman -Q | sed 's/^/pkg\\t/; s/ /\\t/' (exit 3)"
+            "packages.sh:15: pacman -Q | sed 's/^/pkg\\t/; s/ /\\t/' (exit 3)"
         );
     }
 }

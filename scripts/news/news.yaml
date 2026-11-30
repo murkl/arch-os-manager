@@ -1,7 +1,0 @@
-ops:
-  fetch:
-    title: Loading the Arch Linux news
-errors:
-  10: |
-    News not loaded
-    Showing the cache.

@@ -3,7 +3,7 @@ SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 # Bash: the scripts the runtime runs and the tools.
-BASH_SCRIPTS  := $(wildcard scripts/*/*.sh tools/*.sh)
+BASH_SCRIPTS  := $(wildcard scripts/*.sh tools/*.sh)
 
 .PHONY: all build check secrets-check fmt fmt-check lint test aur-check run screenshots banner github clean
 
@@ -24,15 +24,15 @@ secrets-check:
 
 fmt:
 	cargo fmt
-	shfmt -w -i 4 $(BASH_SCRIPTS)
+	shfmt -w $(BASH_SCRIPTS)
 
 fmt-check:
 	cargo fmt --check
-	shfmt -d -i 4 $(BASH_SCRIPTS)
+	shfmt -d $(BASH_SCRIPTS)
 
 lint:
 	cargo clippy --all-targets --locked -- -D warnings
-	shellcheck -x -S style $(BASH_SCRIPTS)
+	shellcheck -S style $(BASH_SCRIPTS)
 	yamllint -s .
 	actionlint
 	zizmor --offline .github

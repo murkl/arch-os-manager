@@ -297,7 +297,7 @@ mod tests {
     /// The files are the ones pacnew.sh refuses to replace, both ways.
     #[test]
     fn merges_only_what_the_script_refuses_to_replace() {
-        let script = include_str!("../../../scripts/pacnew/pacnew.sh");
+        let script = include_str!("../../../scripts/pacnew.sh");
         let line = script
             .lines()
             .find(|l| l.contains("/etc/passwd |"))

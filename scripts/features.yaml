@@ -1,0 +1,57 @@
+ops:
+  probe:
+    title: Checking the optional packages
+  install:
+    title: Installing
+    sudo: true
+  remove:
+    title: Removing
+    sudo: true
+errors:
+  10: AUR unreachable
+  11: |
+    System not up to date
+    Update first.
+hints:
+  - match: ["The requested URL returned error: 404"]
+    text: Package no longer on the server
+    page: upgrade
+# What a package may need of the system, and why it is not offered without.
+# `fact_<name>` in the script tells whether it holds.
+facts:
+  desktop: needs a desktop
+  wayland: needs a Wayland session
+  gnome: needs GNOME
+# Each optional package under its group, and what it adds. `probe_<name>` in the
+# script tells whether it works. An extension is set up by the desktop script,
+# from extensions.gnome.org instead of a package.
+optional:
+  packages:
+    paru:
+      adds: Builds and updates packages from the AUR.
+    yay:
+      adds: Builds and updates packages from the AUR.
+    reflector:
+      adds: Ranks the mirrors by speed.
+    flatpak:
+      adds: Updates and cleans up Flatpak apps.
+      fact: desktop
+    fwupd:
+      adds: Updates the firmware of the device.
+  desktop:
+    gnome-arch-update:
+      adds: Shows pending updates in the top bar.
+      fact: gnome
+      extension: true
+    libnotify:
+      adds: Shows desktop notifications about new updates.
+      fact: desktop
+  diff:
+    meld:
+      adds: Merges configuration updates side by side.
+      fact: desktop
+    kdiff3:
+      adds: Merges configuration updates side by side.
+      fact: desktop
+    vim:
+      adds: Merges configuration updates in the terminal.

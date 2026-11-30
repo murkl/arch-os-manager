@@ -388,7 +388,10 @@ pub fn failure(f: &Failure) -> Vec<Block> {
     }
     b.push(Block::Blank);
     b.push(Block::Text(
-        crate::i18n::tf("Log: {path}", &[("path", &crate::paths::log().display())]),
+        crate::i18n::tf(
+            "Log: {path}",
+            &[("path", &crate::paths::shown(&crate::paths::log()))],
+        ),
         Tone::Muted,
     ));
     b
