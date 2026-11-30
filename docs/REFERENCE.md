@@ -7,11 +7,13 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | Command | Does |
 |---|---|
 | `system-manager` | Interface in the terminal, else in a window |
-| `system-manager --window` | Interface in a window |
+| `system-manager --window` | Interface in a window, also `-w` |
 | `system-manager <page>` | Opens `upgrade`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
+| `system-manager --help` | Lists the commands, also `-h` |
+| `system-manager --version` | Prints the version, also `-V` |
 
 `check` exits 2 without updates, 1 if none shows and a source failed. `check` and `notify` wait up to an hour for a running update.
 
@@ -62,7 +64,13 @@ A run shows its step and pacman's progress, `tab` the running command and its te
 
 Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep. A closed terminal does not stop it, a question only the person can answer then does.
 
-| Offer after a run | When |
+## After a Run
+
+A run ends with its outcome and what may follow, each with its reason.
+
+<p align="center"><img src="screenshots/done.png" width="100%" alt="The end of an update: what may follow, each with its reason"><br><sub><b>Done</b> · outcome and next steps</sub></p>
+
+| Offer | When |
 |---|---|
 | Restart | A new kernel waits |
 | Config updates | `.pacnew` or `.pacsave` files are open |
@@ -70,17 +78,13 @@ Any other prompt opens the details. `output: verbose` shows runs in the terminal
 | Clean up | Marked unneeded packages or 1 GiB in marked parts |
 | Update | Updates are pending |
 
-<p align="center"><img src="screenshots/done.png" width="100%" alt="The end of an update: what may follow, each with its reason"><br><sub><b>Done</b> · outcome and next steps</sub></p>
-
 ## Password
 
-Asked once per session before the first elevated run and checked with `sudo --validate`.
+Asked once per session before the first elevated run and checked with `sudo --validate`. It stays in memory and reaches `sudo --stdin` through a pipe.
 
 | Case | Behaviour |
 |---|---|
 | `NOPASSWD` | Not asked |
-| Storage | Memory only, never typed into a terminal |
-| Handover | Through a pipe to `sudo --stdin` |
 | AUR helper | Not asked, sudo's time stamp is renewed during the run |
 
 ## Update
@@ -169,7 +173,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `cleanup` | a part with `true` or `false` | `orphans`, `cache`, `aur`, `flatpak` |
 | `hidden-log` | hidden system log messages | none |
 
-An unparsable file is ignored and named under **Settings › About**. Every start and `init` set up the menu entry and the notification. The first start takes over the settings of Arch OS Manager 1.x.
+An unparsable file is ignored and named under **Settings › About**. Every start and `init` set up the menu entry and the notification.
 
 ## Themes
 
