@@ -7,7 +7,7 @@ use crate::data::{ago, journal};
 use crate::i18n::{t, tf, tn};
 use crate::ui::gauge;
 use crate::ui::list::{List, Picked, Row};
-use crate::ui::target::{ALL, HOME, Target};
+use crate::ui::target::{HOME, Target, all};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct HomePage {
@@ -26,9 +26,8 @@ impl HomePage {
 
     fn rows(&self, ctx: &Ctx) -> Vec<Row<Target>> {
         if self.list.typing() {
-            return ALL
-                .iter()
-                .filter(|t| visible(**t, ctx))
+            return all()
+                .filter(|t| visible(*t, ctx))
                 .map(|t| t.search_row())
                 .collect();
         }

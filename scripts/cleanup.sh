@@ -4,7 +4,7 @@
 # What the clean-up removes, one line each: orphan, cache, aur, then what each container
 # engine there is says.
 op_plan() {
-    local orphans names dir list file size cache
+    local orphans names dir list size
     local -a paths=()
     # Packages installed as a dependency that nothing needs any more, with their size.
     orphans="$(pacman -Qdtq)" || allow 1
@@ -18,15 +18,7 @@ op_plan() {
     cache_dirs
     if [ "${#caches[@]}" -gt 0 ]; then
         list="$(candidates --keep 3 && candidates --uninstalled --keep 0)"
-        while read -r file; do
-            if [ -z "$file" ] || [[ $file == *.sig ]]; then continue; fi
-            for cache in "${caches[@]}"; do
-                if [ -f "${cache}/$file" ]; then
-                    paths+=("${cache}/$file")
-                    break
-                fi
-            done
-        done < <(sort -u <<<"$list")
+        if [ -n "$list" ]; then mapfile -t paths < <(sort -u <<<"$list"); fi
     fi
     if [ "${#paths[@]}" -gt 0 ]; then stat -c $'cache\t%n\t%s' -- "${paths[@]}"; fi
 
@@ -97,8 +89,9 @@ tagged() {
     while IFS= read -r line; do printf '%s\t%s\n' "$1" "$line"; done
 }
 
+# Verbose twice, paccache names each candidate by its path.
 candidates() {
-    paccache --dryrun --verbose --nocolor "${caches[@]/#/--cachedir=}" "$@" | sed -n '/^==> Candidate packages:/,/^$/{/^==>/d;/^$/d;p}'
+    paccache --dryrun -vv --nocolor "${caches[@]/#/--cachedir=}" "$@" | sed -n '/\.sig$/d;\|^/|p'
 }
 
 # The package caches that exist, in the global `caches`, without a slash at

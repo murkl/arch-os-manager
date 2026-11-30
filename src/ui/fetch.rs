@@ -144,8 +144,12 @@ mod tests {
         }
         assert!(settle(Duration::from_secs(5)));
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
-        serial(|| std::thread::sleep(Duration::from_millis(200)));
+        let (open, gate) = mpsc::channel::<()>();
+        serial(move || {
+            let _ = gate.recv();
+        });
         assert!(!settle(Duration::from_millis(20)), "gives up at the limit");
+        drop(open);
         serial(move || tx.send(3).unwrap());
         assert_eq!(ordered(|| 4), 4);
         assert_eq!(

@@ -12,11 +12,13 @@ op_list() {
 }
 
 # reflector.service reads /etc/xdg/reflector/reflector.conf, as installing
-# reflector here writes it or as the person keeps it. A condition that is not
-# met, such as being offline, skips it.
+# reflector here writes it or as the person keeps it. A start that a condition
+# skips, such as being offline, succeeds, so the list tells whether it ran.
 op_rank() {
+    local before
+    before="$(stat -c %y -- "$list" 2>/dev/null || true)"
     sudo systemctl start reflector.service || exit 11
-    if [ "$(systemctl show --property=ConditionResult --value reflector.service)" = no ]; then exit 10; fi
+    if [ "$(stat -c %y -- "$list" 2>/dev/null || true)" = "$before" ]; then exit 10; fi
 }
 
 op_read() {

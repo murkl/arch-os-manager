@@ -1271,9 +1271,6 @@ msgstr "Artikel"
 
 
 
-msgid "Sets up the menu entry and the notification"
-msgstr "Richtet Menüeintrag und Benachrichtigung ein"
-
 
 msgid "System usage"
 msgstr "Systemauslastung"
@@ -1290,26 +1287,17 @@ msgstr "stündlich"
 msgid "every week"
 msgstr "wöchentlich"
 
-msgid "Interface"
-msgstr "Oberfläche"
-
 msgid "Commands"
 msgstr "Befehle"
-
-msgid "Opens the interface on a page"
-msgstr "Öffnet die Oberfläche auf einer Seite"
-
-msgid "Opens the interface in a window"
-msgstr "Öffnet die Oberfläche in einem Fenster"
 
 msgid "Files"
 msgstr "Dateien"
 
-msgid "Prints pending updates (exit code 2 without any)"
-msgstr "Gibt ausstehende Updates aus (Exit-Code 2 ohne welche)"
+msgid "Lists pending updates. Exits with 2 if there are none."
+msgstr "Listet ausstehende Updates auf. Endet mit 2, wenn keine anstehen."
 
-msgid "Announces pending updates, with --new only new ones"
-msgstr "Meldet ausstehende Updates, mit --new nur neue"
+msgid "Notifies about pending updates. With --new, only about new ones."
+msgstr "Benachrichtigt über ausstehende Updates. Mit --new nur über neue."
 
 msgid "Taking a snapshot"
 msgstr "Snapshot wird angelegt"
@@ -1415,9 +1403,6 @@ msgstr ""
 
 msgid "Discard changes?"
 msgstr "Änderungen verwerfen?"
-
-msgid "The list stays as it was."
-msgstr "Die Liste bleibt unverändert."
 
 msgid "The changes are lost."
 msgstr "Die Änderungen gehen verloren."

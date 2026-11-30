@@ -12,7 +12,8 @@ use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::icon;
+use crate::ui::list::{Lead, List, Picked, Row, draw_row};
 use crate::ui::target::{SETTINGS, Target};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Style, Tone};
 
@@ -523,26 +524,28 @@ impl Page for AboutPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         use crate::paths;
-        let field = |label: &str, value: String| Block::Field(label.into(), value, Tone::Normal);
-        let text = |value: String| Block::Text(value, Tone::Normal);
+        let lead = |icon| Lead::Icon(icon, Tone::Muted);
+        let fact = |icon, label: &str, value: String| Block::Fact(lead(icon), label.into(), value);
         let mut body = vec![Block::Heading(t("System").into())];
         if let Some(sys) = ctx.shared.system.ready() {
-            body.push(field(t("Kernel"), sys.kernel.clone()));
+            body.push(fact(icon::KERNEL, t("Kernel"), sys.kernel.clone()));
             if let Some(desktop) = &sys.desktop {
                 let session = sys.session.as_deref().map(|kind| {
                     let mut kind = kind.to_string();
                     kind[..1].make_ascii_uppercase();
                     format!(" {} {kind}", ctx.style.glyphs.separator)
                 });
-                body.push(field(
+                body.push(fact(
+                    icon::DESKTOP,
                     t("Desktop"),
                     format!("{desktop}{}", session.unwrap_or_default()),
                 ));
             }
-            body.push(field("Pacman", sys.pacman.clone()));
+            body.push(fact(icon::PACKAGE, "Pacman", sys.pacman.clone()));
             if let Some(booted) = sys.booted {
                 let local = booted.to_zoned(crate::data::zone().clone());
-                body.push(field(
+                body.push(fact(
+                    icon::BOOT,
                     t("Booted"),
                     local.strftime("%Y-%m-%d %H:%M").to_string(),
                 ));
@@ -551,20 +554,19 @@ impl Page for AboutPage {
         // The paths name their files, so they stand without labels.
         body.extend([Block::Blank, Block::Heading(t("Files").into())]);
         body.extend(
-            [paths::settings(), paths::themes(), paths::log()].map(|p| text(paths::shown(&p))),
+            [
+                (icon::SETTINGS, paths::settings()),
+                (icon::THEME, paths::themes()),
+                (icon::LOG, paths::log()),
+            ]
+            .map(|(icon, p)| Block::Note(lead(icon), paths::shown(&p), Tone::Normal)),
         );
-        // The pages to open stay in --help, where they are typed.
-        let [_, (_, commands)] = crate::cli::commands();
-        body.extend([
-            Block::Blank,
-            Block::Heading("system-manager".into()),
-            field("<page>", t("Opens the interface on a page").into()),
-            field("--window", t("Opens the interface in a window").into()),
-        ]);
+        // The command line as --help prints it.
+        let (title, rows) = crate::cli::commands();
+        body.extend([Block::Blank, Block::Heading(title.into())]);
         body.extend(
-            commands
-                .into_iter()
-                .map(|(arg, what)| field(arg.split(' ').next().unwrap_or(arg), what)),
+            rows.into_iter()
+                .map(|(arg, what)| Block::Field(arg.into(), what, Tone::Normal)),
         );
         if let Some(e) = &ctx.settings_error {
             body.push(Block::Blank);
@@ -588,8 +590,10 @@ impl Page for AboutPage {
         };
         self.detail.draw(body, buf, ctx);
         if area.height > 2 {
-            let style = ctx.style.tone(Tone::Muted);
-            put(buf, area.x, area.bottom() - 1, project, area.width, style);
+            let lead = (lead(icon::PROJECT), ctx.style.glyphs.icons);
+            let label = [(project, ctx.style.tone(Tone::Muted))];
+            let y = area.bottom() - 1;
+            draw_row(buf, area, y, lead, &label, (&[], false), ctx);
         }
     }
 
@@ -628,7 +632,8 @@ mod tests {
         assert!(!page.animating(&app.ctx));
     }
 
-    /// Each name once on the page: the version stays in the footer, the pages in --help.
+    /// Each name once on the page: the version stays in the footer. The command line stands as
+    /// --help prints it.
     #[test]
     fn the_about_page_names_each_thing_once() {
         let (mut app, mut term) = crate::ui::app::tests::app();
@@ -636,14 +641,20 @@ mod tests {
         crate::ui::app::tests::open(&mut app, Box::new(AboutPage::new()));
         let shown = crate::ui::app::tests::screen(&mut app, &mut term);
         assert_eq!(shown.matches(crate::version()).count(), 1, "{shown}");
-        assert!(
-            !shown.contains("https://") && !shown.contains("<page>,"),
-            "{shown}"
-        );
-        assert!(
-            shown.contains("--window  Opens the interface in a window"),
-            "{shown}"
-        );
+        assert!(!shown.contains("https://"), "{shown}");
+        // What a row says wraps under itself, so it reads joined, word by word.
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (title, rows) = crate::cli::commands();
+        let mut rest = words(&shown);
+        rest = rest
+            .split_once(&format!(" {title} "))
+            .map_or("", |(_, r)| r)
+            .into();
+        for (arg, what) in rows {
+            let row = words(&format!("{arg} {what}"));
+            assert!(rest.starts_with(&row), "{arg}: {shown}");
+            rest = rest[row.len()..].trim_start().into();
+        }
         let lines: Vec<&str> = shown
             .lines()
             .map(str::trim)
@@ -651,7 +662,7 @@ mod tests {
             .collect();
         assert_eq!(
             lines[lines.len() - 2],
-            "github.com/murkl/arch-os-manager",
+            format!("{}  github.com/murkl/arch-os-manager", icon::PROJECT),
             "{shown}"
         );
     }

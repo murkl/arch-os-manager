@@ -8,7 +8,7 @@ use crate::data::{aur, updates};
 use crate::i18n::{t, tf};
 use crate::script::{Failure, op, query};
 use crate::ui::detail::{Block, Detail, loaded};
-use crate::ui::draw::{card, cut, put};
+use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Fetch;
 use crate::ui::list::{List, NoYes, Picked, Row};
@@ -215,32 +215,6 @@ impl ReviewPage {
     }
 }
 
-/// The question whether to leave the changes, in a card over the editor.
-fn draw_discard(answer: NoYes, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
-    let s = ctx.style;
-    let inner = card(area, buf, 8, ctx);
-    let line = |text| cut(text, inner.width as usize, s.glyphs.ellipsis);
-    let bold = s.bold(Tone::Normal);
-    put(
-        buf,
-        inner.x,
-        inner.y + 1,
-        &line(t("Discard changes?")),
-        inner.width,
-        bold,
-    );
-    let stays = line(t("The changes are lost."));
-    put(
-        buf,
-        inner.x,
-        inner.y + 2,
-        &stays,
-        inner.width,
-        s.tone(Tone::Muted),
-    );
-    answer.draw(buf, inner.x, inner.y + 4, ctx);
-}
-
 impl Page for ReviewPage {
     fn title(&self) -> String {
         self.job.title()
@@ -283,7 +257,8 @@ impl Page for ReviewPage {
                 );
                 editor.draw(below, buf, ctx);
                 if let Some(answer) = discard {
-                    draw_discard(*answer, area, buf, ctx);
+                    let follows = t("The changes are lost.");
+                    answer.ask(area, buf, t("Discard changes?"), follows, ctx);
                 }
             }
         }
@@ -309,13 +284,7 @@ impl Page for ReviewPage {
                 h
             }
             Mode::Choosing(_) => vec![("↑↓", Does::Choose), ("⏎", Does::Edit), ("esc", Does::Back)],
-            Mode::Editing(_, _, Some(_)) => {
-                vec![
-                    ("←→", Does::Choose),
-                    ("⏎", Does::Answer),
-                    ("esc", Does::Close),
-                ]
-            }
+            Mode::Editing(_, _, Some(_)) => NoYes::hints(),
             Mode::Editing(_, editor, None) if editor.changed() => {
                 vec![("ctrl+s", Does::Save), ("esc", Does::Back)]
             }

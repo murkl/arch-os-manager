@@ -18,45 +18,36 @@ pub const PAGES: [&str; 12] = [
     "repair", "settings", "features",
 ];
 
-/// The command line in two groups, each row an argument and what it does. The help and the
-/// about page show them.
-pub fn commands() -> [(&'static str, Vec<(&'static str, String)>); 2] {
+/// The command line under its heading, each row a command and what it does. The help and the
+/// about page show it. An option of a command stands in what it does, so the command fits the
+/// label column of the page.
+pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
     let s = |text: &str| text.to_string();
-    [
+    let rows = vec![
+        ("system-manager", s("[--window] [<page>]")),
+        ("<page>", PAGES.join(", ")),
         (
-            t("Interface"),
-            vec![
-                ("system-manager", s("[--window] [<page>]")),
-                ("<page>", PAGES.join(", ")),
-            ],
+            "system-manager check",
+            s(t("Lists pending updates. Exits with 2 if there are none.")),
         ),
         (
-            t("Commands"),
-            vec![
-                ("init", s(t("Sets up the menu entry and the notification"))),
-                (
-                    "check",
-                    s(t("Prints pending updates (exit code 2 without any)")),
-                ),
-                (
-                    "notify [--new]",
-                    s(t("Announces pending updates, with --new only new ones")),
-                ),
-            ],
+            "system-manager notify",
+            s(t(
+                "Notifies about pending updates. With --new, only about new ones.",
+            )),
         ),
-    ]
+    ];
+    (t("Commands"), rows)
 }
 
 fn help() -> String {
-    let mut help = String::new();
-    for (title, rows) in commands() {
-        help += &format!("{title}\n");
-        for (arg, what) in rows {
-            help += &format!("  {arg:<16} {what}\n");
-        }
-        help += "\n";
+    let (title, rows) = commands();
+    let width = rows.iter().map(|(arg, _)| arg.len()).max().unwrap_or(0) + 2;
+    let mut help = format!("{title}\n");
+    for (arg, what) in rows {
+        help += &format!("  {arg:<width$} {what}\n");
     }
-    help
+    help + "\n"
 }
 
 #[derive(Debug, PartialEq)]
@@ -435,15 +426,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_help_lines_up_every_description_under_its_group() {
+    fn the_help_lines_up_every_description() {
         let help = help();
         let rows: Vec<&str> = help.lines().filter(|l| l.starts_with("  ")).collect();
-        assert!(rows.len() == 5, "{help}");
+        assert_eq!(rows.len(), 4, "{help}");
         for line in rows {
-            let (name, text) = line.split_at(19);
+            let (name, text) = line.split_at(26);
             assert!(name.ends_with(' ') && !text.starts_with(' '), "{line:?}");
         }
-        assert!(help.starts_with("Interface\n  system-manager   [--window] [<page>]\n"));
+        assert!(help.starts_with("Commands\n  system-manager    "));
+        assert!(
+            help.contains(
+                "\n  system-manager notify   Notifies about pending updates. With --new,"
+            )
+        );
         assert!(!help.contains("--version"));
     }
 

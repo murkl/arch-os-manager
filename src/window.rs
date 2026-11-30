@@ -6,7 +6,7 @@ use std::io;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key as Named, ModifiersState, NamedKey};
+use winit::keyboard::{Key as Named, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, WindowId};
 
@@ -374,8 +374,13 @@ impl Win {
         };
         let send = self.app.ctx.sender();
         std::thread::spawn(move || {
-            let text = clipboard.lock().unwrap_or_else(|e| e.into_inner()).load();
-            match text {
+            // One read at a time: behind one that hangs, every further paste would wait too.
+            let clipboard = match clipboard.try_lock() {
+                Ok(clipboard) => clipboard,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            match clipboard.load() {
                 Ok(text) => send(Msg::Paste(text)),
                 Err(e) => crate::info!("nothing to paste: {e}"),
             }
@@ -605,12 +610,13 @@ impl ApplicationHandler<()> for Win {
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
-                    && pastes(&event.logical_key, self.modifiers) =>
+                    && pastes(&event.logical_key, event.physical_key, self.modifiers) =>
             {
                 self.paste();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                for key in keys(&event.logical_key, event.text.as_deref(), self.modifiers) {
+                let (logical, physical) = (&event.logical_key, event.physical_key);
+                for key in keys(logical, physical, event.text.as_deref(), self.modifiers) {
                     let msg = if event.repeat {
                         Msg::Held(key)
                     } else {
@@ -707,18 +713,45 @@ fn blink_on(now: Instant) -> bool {
     beats(now, BLINK).is_multiple_of(2)
 }
 
-/// The interface keys of a key the window got, with the letters it typed.
+/// The letter a shortcut with ctrl means: the one the layout types, or where that is no Latin
+/// letter the one of the key's place, as terminals read it.
+fn letter(key: &Named, physical: PhysicalKey) -> Option<char> {
+    use KeyCode::*;
+    const PLACES: [KeyCode; 26] = [
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,
+        KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+    ];
+    let Named::Character(typed) = key else {
+        return None;
+    };
+    let typed = typed.chars().next()?;
+    let place = match physical {
+        PhysicalKey::Code(code) if !typed.is_ascii() => PLACES.iter().position(|k| *k == code),
+        _ => None,
+    };
+    Some(match place {
+        Some(i) => char::from(b'a' + i as u8),
+        None => typed.to_ascii_lowercase(),
+    })
+}
+
 /// Whether a key press pastes, as in a terminal: ctrl+shift+v or shift+insert.
-fn pastes(key: &Named, modifiers: ModifiersState) -> bool {
+fn pastes(key: &Named, physical: PhysicalKey, modifiers: ModifiersState) -> bool {
     let (ctrl, shift) = (modifiers.control_key(), modifiers.shift_key());
     match key {
-        Named::Character(s) => ctrl && shift && s.eq_ignore_ascii_case("v"),
+        Named::Character(_) => ctrl && shift && letter(key, physical) == Some('v'),
         Named::Named(NamedKey::Insert) => shift && !ctrl,
         _ => false,
     }
 }
 
-fn keys(key: &Named, text: Option<&str>, modifiers: ModifiersState) -> Vec<Key> {
+/// The interface keys of a key the window got, with the letters it typed.
+fn keys(
+    key: &Named,
+    physical: PhysicalKey,
+    text: Option<&str>,
+    modifiers: ModifiersState,
+) -> Vec<Key> {
     let ctrl = modifiers.control_key();
     let shift = modifiers.shift_key();
     let named = match key {
@@ -744,7 +777,7 @@ fn keys(key: &Named, text: Option<&str>, modifiers: ModifiersState) -> Vec<Key> 
             NamedKey::Space => Key::Char(' '),
             _ => return Vec::new(),
         }),
-        Named::Character(s) if ctrl => s.chars().next().map(|c| Key::Ctrl(c.to_ascii_lowercase())),
+        Named::Character(_) if ctrl => letter(key, physical).map(Key::Ctrl),
         Named::Character(_) => None,
         _ => return Vec::new(),
     };
@@ -1074,14 +1107,38 @@ pub mod tests {
     #[test]
     fn the_window_pastes_on_the_keys_of_a_terminal() {
         let (ctrl, shift) = (ModifiersState::CONTROL, ModifiersState::SHIFT);
-        let v = Named::Character("V".into());
-        assert!(pastes(&v, ctrl | shift));
-        assert!(pastes(&Named::Named(NamedKey::Insert), shift));
-        assert!(!pastes(&v, ctrl) && !pastes(&v, shift));
-        assert!(!pastes(
-            &Named::Named(NamedKey::Insert),
-            ModifiersState::empty()
-        ));
+        let (v, place) = (
+            Named::Character("V".into()),
+            PhysicalKey::Code(KeyCode::KeyV),
+        );
+        let insert = (
+            Named::Named(NamedKey::Insert),
+            PhysicalKey::Code(KeyCode::Insert),
+        );
+        assert!(pastes(&v, place, ctrl | shift));
+        assert!(pastes(&insert.0, insert.1, shift));
+        assert!(!pastes(&v, place, ctrl) && !pastes(&v, place, shift));
+        assert!(!pastes(&insert.0, insert.1, ModifiersState::empty()));
+    }
+
+    /// A layout without Latin letters keeps the shortcuts on the keys they are printed on. One
+    /// with Latin letters elsewhere, as Dvorak, keeps them on its letters.
+    #[test]
+    fn a_shortcut_with_ctrl_reads_the_place_of_a_key_that_types_no_latin_letter() {
+        let (ctrl, shift) = (ModifiersState::CONTROL, ModifiersState::SHIFT);
+        let at = |typed: &str, code| (Named::Character(typed.into()), PhysicalKey::Code(code));
+        let (es, place) = at("с", KeyCode::KeyC);
+        assert_eq!(keys(&es, place, Some("с"), ctrl), [Key::Ctrl('c')]);
+        assert_eq!(
+            keys(&es, place, Some("с"), ModifiersState::empty()),
+            [Key::Char('с')]
+        );
+        let (em, place) = at("М", KeyCode::KeyV);
+        assert!(pastes(&em, place, ctrl | shift));
+        let (j, place) = at("j", KeyCode::KeyC);
+        assert_eq!(keys(&j, place, Some("\n"), ctrl), [Key::Ctrl('j')]);
+        let (oe, place) = at("ö", KeyCode::Semicolon);
+        assert_eq!(keys(&oe, place, None, ctrl), [Key::Ctrl('ö')]);
     }
 
     #[test]
@@ -1132,6 +1189,8 @@ pub mod tests {
     fn the_window_keys_are_the_interface_keys() {
         let ctrl = ModifiersState::CONTROL;
         let named = |n| Named::Named(n);
+        let nowhere = PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Unidentified);
+        let keys = |key: &Named, text, modifiers| keys(key, nowhere, text, modifiers);
         assert_eq!(
             keys(&named(NamedKey::Backspace), None, ctrl),
             [Key::CtrlBackspace]

@@ -70,33 +70,12 @@ pub const SETTINGS: &[&[Target]] = &[
     &[Target::About],
 ];
 
-pub const ALL: &[Target] = &[
-    Target::Upgrade,
-    Target::Reboot,
-    Target::News,
-    Target::Packages,
-    Target::Services,
-    Target::Log,
-    Target::Cleanup,
-    Target::Mirrors,
-    Target::Pacnew,
-    Target::Firmware,
-    Target::Repair,
-    Target::Settings,
-    Target::Language,
-    Target::Theme,
-    Target::Usage,
-    Target::Status,
-    Target::Output,
-    Target::AurHelper,
-    Target::AurReview,
-    Target::DiffTool,
-    Target::Flatpak,
-    Target::Notifications,
-    Target::Desktop,
-    Target::Features,
-    Target::About,
-];
+/// Every target, in the order of the pages that offer it.
+pub fn all() -> impl Iterator<Item = Target> {
+    HOME.iter()
+        .chain(SETTINGS)
+        .flat_map(|group| group.iter().copied())
+}
 
 impl Target {
     /// The name on the command line and the row's id.
@@ -131,7 +110,7 @@ impl Target {
     }
 
     pub fn from_id(id: &str) -> Option<Target> {
-        ALL.iter().copied().find(|t| t.id() == id)
+        all().find(|t| t.id() == id)
     }
 
     pub fn label(self) -> &'static str {
@@ -307,12 +286,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_are_unique_and_every_target_is_reachable() {
-        for (i, a) in ALL.iter().enumerate() {
-            assert_eq!(Target::from_id(a.id()), Some(*a));
-            assert!(ALL[i + 1..].iter().all(|b| b.id() != a.id()));
-            let on_home = HOME.iter().any(|g| g.contains(a));
-            assert!(on_home || a.in_settings(), "{a:?} is on no page");
+    fn ids_are_unique() {
+        // The first target of an id is the one found, so a second one of it is not.
+        for target in all() {
+            assert_eq!(Target::from_id(target.id()), Some(target));
         }
     }
 }
