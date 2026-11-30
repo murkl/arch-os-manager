@@ -97,6 +97,7 @@ An update runs the repositories, the AUR, then Flatpak.
 | Foreign package | Named when the AUR does not know it |
 | AUR build | Every PKGBUILD shown first, `e` edits one |
 | Edited PKGBUILD | Built with makepkg from the AUR snapshot |
+| Other build running | AUR left out while makepkg runs |
 
 Patches and install files of a snapshot are not shown.
 

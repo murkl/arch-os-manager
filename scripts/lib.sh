@@ -161,6 +161,20 @@ behind() {
     [ -n "$pending" ]
 }
 
+# Whether a package is being built. An AUR helper builds in one folder per
+# package and clears it first, so a second build of it breaks the first, and it
+# holds no lock while makepkg runs. pgrep ends with 1 when nothing matches, and
+# a condition turns off errexit, so any other end fails here.
+building() {
+    local status=0
+    pgrep -x makepkg >/dev/null || status=$?
+    case "$status" in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) sm_failed "$status" "$LINENO" "pgrep -x makepkg" ;;
+    esac
+}
+
 # The status of the command before, unless it is one of the codes named, by
 # which that command says nothing went wrong: `cmd || allow 1`.
 allow() {
