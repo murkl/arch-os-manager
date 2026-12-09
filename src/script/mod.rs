@@ -179,6 +179,12 @@ pub fn configure(
     settings: &crate::settings::Settings,
     features: Option<&crate::data::features::Features>,
 ) {
+    AUR_SCREENING.store(settings.aur_screening, Ordering::Relaxed);
+    *AUR_REVIEW.lock().unwrap() = if settings.aur_review.unwrap_or(true) {
+        "on"
+    } else {
+        "off"
+    };
     set_terminal(settings.terminal());
     if let Some(features) = features {
         set_aur(features.aur_helper(settings.aur_helper.as_deref()));
@@ -199,6 +205,9 @@ pub fn aur() -> Option<String> {
     (!helper.is_empty()).then_some(helper)
 }
 
+static AUR_SCREENING: AtomicBool = AtomicBool::new(false);
+
+static AUR_REVIEW: Mutex<&str> = Mutex::new("on");
 static DIFF: Mutex<&str> = Mutex::new("");
 
 /// The diff tool scripts get as `$SM_DIFF`, empty for none.
@@ -272,8 +281,31 @@ fn command(op: Op, args: &[String]) -> Result<Command, String> {
         .arg(dir()?.join(format!("{}.sh", op.script)))
         .arg(op.name)
         .args(args);
+    // The transaction and its preflight must agree on the same saved blocks.
+    let mut screened = AUR_SCREENING.load(Ordering::Relaxed);
+    let (generation, known) =
+        if op == op::UPGRADE_RUN && args.first().is_none_or(|mode| mode != "system") {
+            let state = crate::state::State::try_load().map_err(|e| e.to_string())?;
+            let (saved, error) = crate::settings::Settings::load();
+            if !args.is_empty()
+                && let Some(e) = error
+            {
+                return Err(e);
+            }
+            screened |= saved.aur_screening;
+            (
+                state.aur_block_generation,
+                state.aur_malicious.into_keys().collect::<Vec<_>>(),
+            )
+        } else {
+            (0, Vec::new())
+        };
+    cmd.env("SM_AUR_BLOCK_GENERATION", generation.to_string())
+        .env("SM_AUR_BLOCKED", known.join("\n"));
     cmd.env("LC_ALL", "C.UTF-8")
         .env("SM_AUR", AUR.lock().unwrap().as_str())
+        .env("SM_AUR_SCREENING", if screened { "on" } else { "off" })
+        .env("SM_AUR_REVIEW", *AUR_REVIEW.lock().unwrap())
         .env("SM_DIFF", *DIFF.lock().unwrap())
         .env("SM_FLATPAK", *FLATPAK.lock().unwrap())
         .env("SUDO_PROMPT", sudo::PROMPT)

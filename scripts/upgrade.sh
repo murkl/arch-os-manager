@@ -1,6 +1,16 @@
 # shellcheck shell=bash source=lib.sh
 . "${BASH_SOURCE[0]%/*}/lib.sh" || exit 1
 
+# shellcheck source=data/upgrade-prerequisites.sh
+. "${BASH_SOURCE[0]%/*}/data/upgrade-prerequisites.sh" || exit 1
+
+# shellcheck source=data/upgrade-sources.sh
+. "${BASH_SOURCE[0]%/*}/data/upgrade-sources.sh" || exit 1
+
+op_scan() {
+    scan_source "$@"
+}
+
 # What the AUR would bring, or a line `failed` where it cannot be asked. The helper
 # ends with 1 both when nothing is pending and when it failed, and only a failure
 # says why. A package pacman ignores stays as it is.
@@ -83,7 +93,7 @@ op_aur() {
 }
 
 op_news() {
-    fetch https://archlinux.org/feeds/news/ || exit 14
+    fetch https://archlinux.org/feeds/news/ || exit 23
 }
 
 # Waits the seconds given at most while an upgrade of this user runs, as the
@@ -100,35 +110,202 @@ op_idle() {
     esac
 }
 
-# Repositories first, then what is built on top of them: after --reviewed the AUR
-# packages given and no other, else all the helper finds, none while another
-# package is built. A failing AUR helper leaves Flatpak still to update. It also fails where nothing is left to do and
-# the AUR is out of reach, so what it left decides the end.
-op_run() {
-    local aur=0 reviewed="" yes
-    if [ "${1:-}" = --reviewed ]; then
-        reviewed=1
-        shift
+# Scanner answers are data. Names remain a single encoded query parameter.
+op_audit() {
+    [[ $# == 1 && $1 =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*(,[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*)*$ ]] || exit 14
+    curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+        --connect-timeout 3 --max-time 7 --max-filesize 2097152 \
+        --get --data-urlencode "names=$1" https://aur-audit.wtako.net/package-analysis
+}
+
+# Stored blocks identify a specific package release.
+blocked_version() {
+    [[ $'\n'${SM_AUR_BLOCKED:-}$'\n' == *$'\n'"$1=$2"$'\n'* ]]
+}
+
+# Helpers build these local checkouts directly. Keep each upstream tracking branch
+# at the inspected commit even if the helper refreshes it before building.
+screened() {
+    local name version base pending status=0 old arrow new rest dir
+    local -A selected=() available=() bases=() selected_bases=() capabilities=()
+    local -a dirs=() ignored=()
+    local extra_output=false
+    (($# > 0 && $# % 3 == 0)) || exit 14
+    while (($#)); do
+        name=$1 version=$2 base=$3
+        [[ $name =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ &&
+            $base =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ &&
+            $version =~ ^[a-zA-Z0-9._+:~\-]+$ && ! -v selected[$name] ]] || exit 14
+        [[ ! -v bases[$base] || ${bases[$base]} == "$version" ]] || exit 14
+        if blocked_version "$name" "$version" || blocked_version "$base" "$version"; then exit 14; fi
+        selected["$name"]=$version
+        selected_bases["$name"]=$base
+        bases["$base"]=$version
+        shift 3
+    done
+    [[ -n $SM_AUR ]] || exit 17
+    pending=$(flock --wait 100 "${TMPDIR:-/tmp}/checkup-db-${UID}.lock" checkupdates) || status=$?
+    case $status in
+    0) exit 15 ;;
+    2) [[ -z $pending ]] || exit 15 ;;
+    *) exit 10 ;;
+    esac
+    if building; then exit 24; fi
+    # A local -Bi checkout is also makepkg's build tree when BUILDDIR is unset.
+    local cache=${XDG_CACHE_HOME:-$HOME/.cache}
+    [[ $cache == /* ]] || cache=$HOME/.cache
+    (
+        umask 077
+        mkdir -p -- "$cache"
+    )
+    TMPDIR="$cache" scratch
+    status=0
+    pending=$(aur -Qua 2>"$work/errors") || status=$?
+    if ((status > 1)) || [[ -s $work/errors ]]; then
+        cat "$work/errors" >&2
+        exit 17
     fi
+    while read -r name old arrow new rest; do
+        [[ -n $name ]] || continue
+        [[ $name =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ && $arrow == '->' && -n $new ]] || exit 17
+        if [[ $rest == *'[ignored]'* ]]; then
+            ignored+=(--ignore "$name")
+        elif [[ -v selected[$name] ]]; then
+            available["$name"]=$new
+        else
+            ignored+=(--ignore "$name")
+        fi
+    done <<<"$pending"
+    for name in "${!selected[@]}"; do
+        [[ ${available[$name]-} == "${selected[$name]}" ]] || exit 14
+    done
+    # Local build mode can target every output of a split recipe.
+    local metadata field equals value pkgver pkgrel epoch current actual_base arch
+    local -a dependencies=()
+    local -A seen=()
+    arch=$(uname -m)
+    for base in "${!bases[@]}"; do
+        dir="$work/recipes/$base"
+        git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always \
+            clone --quiet --depth 1 --single-branch --no-tags -- "https://aur.archlinux.org/$base.git" "$dir" || exit 19
+        git -C "$dir" remote set-url origin . || exit 19
+        [[ -f $dir/.SRCINFO && ! -L $dir/.SRCINFO && -f $dir/PKGBUILD && ! -L $dir/PKGBUILD ]] || exit 19
+        metadata=$(<"$dir/.SRCINFO")
+        dirs+=("$dir")
+        pkgver='' pkgrel='' epoch='' current='' actual_base=''
+        while read -r field equals value; do
+            [[ $equals == '=' ]] || continue
+            case $field in
+            pkgbase) actual_base=$value ;;
+            pkgver) pkgver=$value ;;
+            pkgrel) pkgrel=$value ;;
+            epoch) epoch=$value ;;
+            pkgname)
+                [[ $value =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ ]] || exit 19
+                current=$value
+                if [[ ! -v selected[$current] ]]; then
+                    extra_output=true
+                elif [[ ${selected_bases[$current]} != "$base" ]]; then
+                    exit 19
+                fi
+                seen["$current"]=1
+                ;;
+            esac
+        done <<<"$metadata"
+        [[ $actual_base == "$base" && -n $pkgver && -n $pkgrel ]] || exit 19
+        version=$pkgver-$pkgrel
+        [[ -z $epoch || $epoch == 0 ]] || version=$epoch:$version
+        [[ $version == "${bases[$base]}" ]] || exit 14
+        collect_prerequisites "$base" "$arch" "$metadata" || exit 19
+    done
+    for name in "${!selected[@]}"; do
+        [[ -v seen[$name] ]] || exit 19
+    done
+    if "$extra_output"; then exit 20; fi
+    if ((${#dependencies[@]})) && { ((${#ignored[@]})) || [[ $block_policy == strict ]]; }; then
+        prerequisites_satisfied "${dependencies[@]}" || exit 18
+    fi
+    step aur
+    if asks || [[ ${SM_AUR_REVIEW:-on} != off ]]; then
+        # In local build mode the helpers may skip their own recipe review.
+        printf 'terminal\ton\n' >&3
+        for dir in "${dirs[@]}"; do
+            printf '\n%s\n' "${dir##*/}"
+            git -C "$dir" --no-pager show --no-ext-diff --no-textconv --format= HEAD | cat -v
+        done
+        printf 'Build the displayed AUR recipes? [y/N] '
+        local answer
+        if ! IFS= read -r answer || [[ ${answer,,} != @(y|yes) ]]; then
+            printf 'terminal\toff\n' >&3
+            exit 21
+        fi
+        printf 'terminal\toff\n' >&3
+    fi
+    if building; then exit 24; fi
+    if aur_sync -Bi "${ignored[@]}" -- "${dirs[@]}"; then
+        return 0
+    else
+        status=$?
+    fi
+    if ! aur --version >/dev/null 2>&1; then exit "$status"; fi
+    if ((status == 130)); then exit 21; fi
+    exit 22
+}
+
+# Repositories first, then all AUR updates or the reviewed selection, then
+# Flatpak even if an AUR build fails or another build is running. System-only
+# runs skip AUR builds; screened runs build only pinned recipes.
+op_run() {
+    local aur=0 yes mode=${1:-all} block_policy=clear busy=false
+    case $mode in
+    screened | guarded)
+        shift
+        if [[ ${1:-} == --blocks ]]; then
+            [[ $# -ge 6 && $2 =~ ^[0-9]+$ && $2 == "${SM_AUR_BLOCK_GENERATION:-}" &&
+                ($3 == strict || $3 == clear) ]] || exit 14
+            block_policy=$3
+            shift 3
+        elif [[ $mode == guarded || -n ${SM_AUR_BLOCKED:-} ]]; then
+            exit 14
+        fi
+        if [[ $mode == screened ]]; then
+            screened "$@"
+            return
+        fi
+        [[ ${SM_AUR_SCREENING:-off} != on ]] || exit 16
+        ;;
+    system) [[ $# == 1 ]] || exit 14 ;;
+    all | --reviewed)
+        if [[ $mode == --reviewed ]]; then shift; else [[ $# == 0 ]] || exit 14; fi
+        [[ ${SM_AUR_SCREENING:-off} != on ]] || exit 16
+        [[ -z $SM_AUR || -z ${SM_AUR_BLOCKED:-} ]] || exit 16
+        ;;
+    *) exit 14 ;;
+    esac
     step repo
     sudo pacman -Syu
-    if [ -n "$SM_AUR" ] && building; then
-        aur=15
-    elif [ -n "$SM_AUR" ] && [ $# -gt 0 ]; then
-        step aur
-        aur_sync -S -- "${@/#/aur/}" || aur=$?
-    elif [ -n "$SM_AUR" ] && [ -z "$reviewed" ]; then
-        step aur
-        aur_sync -Sua || aur=$?
+    if [[ -n $SM_AUR && $mode == @(all|--reviewed) ]]; then
+        if building; then
+            busy=true
+        elif [[ $mode == all ]]; then
+            step aur
+            aur_sync -Sua || aur=$?
+        elif (($#)); then
+            step aur
+            aur_sync -S -- "${@/#/aur/}" || aur=$?
+        fi
     fi
     if [ "$SM_FLATPAK" = on ]; then
         step flatpak
         if asks; then yes=(); else yes=(--assumeyes --noninteractive); fi
         flatpak update "${yes[@]}"
     fi
-    if [ "$aur" -eq 15 ]; then
-        exit 15
-    elif [ "$aur" -ne 0 ]; then
+    if [[ $mode == guarded ]]; then
+        # Finish independent system updates even if the pinned AUR build cannot proceed.
+        screened "$@"
+    fi
+    if "$busy"; then exit 24; fi
+    if [ "$aur" -ne 0 ]; then
         # A helper that no longer starts, as after a pacman update until it is rebuilt, ends
         # with its own status, so its error names the cause.
         if ! aur --version >/dev/null 2>&1; then exit "$aur"; fi
@@ -137,7 +314,7 @@ op_run() {
         failed*) exit 13 ;;
         *) exit 11 ;;
         esac
-    elif [ -n "$SM_AUR" ] && [ -n "$reviewed" ] && [ $# -eq 0 ]; then
+    elif [[ -n $SM_AUR && $mode == --reviewed && $# == 0 ]]; then
         # A review that could not ask the AUR showed nothing either.
         case "$(aur_list)" in failed*) exit 13 ;; esac
     fi

@@ -3,7 +3,7 @@ SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 # Bash: the scripts the runtime runs and the tools.
-BASH_SCRIPTS  := $(wildcard scripts/*.sh tools/*.sh)
+BASH_SCRIPTS  := $(wildcard scripts/*.sh scripts/data/*.sh tools/*.sh)
 
 .PHONY: all build check secrets-check fmt fmt-check lint test aur-check run screenshots banner github clean
 

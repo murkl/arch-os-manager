@@ -89,7 +89,7 @@ Asked once per session before the first elevated run and checked with `sudo --va
 
 ## Update
 
-An update runs the repositories, the AUR, then Flatpak.
+Without AUR screening, an update runs the repositories, the AUR, then Flatpak.
 
 | Case | Behaviour |
 |---|---|
@@ -100,6 +100,43 @@ An update runs the repositories, the AUR, then Flatpak.
 | Other build running | AUR left out while makepkg runs |
 
 Patches and install files of a snapshot are not shown.
+
+### AUR update screening
+
+Open **Settings › AUR update screening** and turn on **Screen pending AUR updates**. All six public sources are selected initially. You can switch each source on or off and choose how the manager handles minor findings, suspicious findings, and missing scans. Screening is off by default.
+
+| Update group | Default action |
+|---|---|
+| Green · No findings | You can update the group or an individual package. |
+| Gray · Minor findings | Inspect the reports before approving the update. |
+| Yellow · Suspicious findings | The manager blocks the update. |
+| Orange · Missing scan | The manager defers the update until a clean scan arrives. |
+| Red · Confirmed malicious | The manager blocks the update. This policy is fixed. |
+
+<img src="screenshots/aur-screening.png" width="720" alt="The Update page groups example AUR packages by severity and offers separate actions for official updates, clean AUR updates and inspection.">
+
+**Inspect AUR findings** shows reports that identify the complete pending version, including the epoch and package release when present. Each report shows its source, native verdict, and findings. Click its link to open it in your default browser, or select it with **Tab** and press **Enter**. When no source identifies the pending version, the package appears under **Deferred: Missing scan** with the default policy.
+
+For services that index recipes by package base, the manager uses the AUR’s version-matched base name for split packages. Official updates remain available while scans run. A service that times out or returns an older or unversioned assessment contributes no report for that candidate.
+
+| Source | Evidence displayed |
+|---|---|
+| [WTAKO AUR Audit](https://wtako.net/services/aur-audit/docs) | The API returns the assessed version and individual flags. Yellow flags indicate minor findings, red flags indicate suspicious findings, and black flags identify confirmed malicious findings. |
+| [AURWatch](https://aurwatch.org/) | Its current lookup omits the assessed version, so these results cannot qualify for a pending update. |
+| [pkglint AUR Report Card](https://jamison.lahman.dev/pkglint/index.html) | The report supplies the assessed version, packaging hygiene grade, and lint findings. Errors and critical lint findings warrant inspection as suspicious. |
+| [AUR AI Reviewer](https://aur-review.com/) | Version-specific reviews score individual changes from 0 to 5. Scores 1–2 map to minor and 3–5 to suspicious. |
+| [AUR Sleuth](https://mgalgs.io/aur-sleuth/) | The manager reads the audits for the pending version. A provider-confirmed verdict blocks the release when its audits and the judge’s decision identify that same version. |
+| [Cretezy AUR Security](https://aur-security.cretezy.com/) | Commit-specific reports include the version, verdict, and available explanation. Suspicious and dangerous verdicts map to suspicious. |
+
+The manager shows **No findings** when at least one enabled source has a clean assessment for the candidate version and no matching assessment raises a concern. The most severe matching finding determines the category. A confirmed malicious finding blocks that release even when its source later becomes unavailable or is disabled.
+
+**Inspect** lets you approve the specific version and evidence you reviewed. If a provider temporarily returns only the summary of an approved finding, the update stays out of installation until the full assessment matches again. A changed finding requires a new approval. **Defer** keeps a package out of installation until a matching clean scan arrives or you change the policy that deferred it. **Block** disables approval while that category applies. You can also defer an individual update during inspection or cancel that deferral later. A confirmed block for the pending release can be cleared by a matching clean report from the source that raised it. A different release is assessed on its own results. When screening is off and there are remembered blocks, the manager pins any selected AUR updates to the displayed versions.
+
+Install pending official updates first. You can install one eligible package from its report, either eligible group on its own, or both groups together. The manager checks the reports and local decisions again, clones each selected recipe into a temporary directory, and verifies its name and version there. Yay or Paru builds those same directories with `-Bi`. Each run uses a private workspace under `$XDG_CACHE_HOME` (or `~/.cache`) and cleans it up on exit. The checkout stays at the verified commit during the run. A recipe that computes its version with `pkgver()` can still produce a different version from a moving source.
+
+A local build can install every output of a split recipe. The manager therefore requires the selection to include every output listed in that recipe. When the selection leaves out a pending update, build prerequisites must be available from installed packages, selected updates, or the configured sync repositories. The manager checks version constraints and virtual provisions for the selected split packages and architecture.
+
+Screening applies to pending updates on the Update page. New packages, newly introduced dependencies, helper rebuilds, and transactions started outside this page have their usual package-manager behavior. With **AUR review** or verbose output enabled, the manager shows the checked-out recipes and asks for confirmation before passing them to the helper.
 
 ## Config Updates
 
@@ -166,6 +203,9 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `status` | `all`, `important`, `none` | `all` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
+| `aur-screening` | `true`, `false` | `false` |
+| `aur-screening-sources` | Map of source IDs to `true` or `false`: `wtako`, `aurwatch`, `pkglint`, `aur-review`, `aur-sleuth`, `cretezy` | All sources enabled when screening is on |
+| `aur-screening-policies` | Map of `minor`, `suspicious`, and `missing` to `inspect`, `defer`, or `block` | `minor: inspect`, `suspicious: block`, `missing: defer` |
 | `diff-tool` | `meld`, `kdiff3`, `vim` | first installed |
 | `output` | `compact`, `verbose` | `compact` |
 | `app-menu` | `true`, `false` | `true` |

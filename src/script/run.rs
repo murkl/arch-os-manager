@@ -326,7 +326,9 @@ impl Run {
             self.tried = true;
         } else {
             crate::info!("{}: answered {text:?} to {line:?}", self.op);
-            if text == "n" && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. })) {
+            if text.eq_ignore_ascii_case("n")
+                && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. }))
+            {
                 self.declined = Some(self.program);
             }
         }
@@ -528,6 +530,26 @@ mod tests {
             "AUR update failed"
         );
         assert_eq!(known(true, no, 13), "AUR unreachable");
+        assert_eq!(known(true, no, 22), "AUR update canceled");
+        assert_eq!(known(false, "", 22), "Selected AUR updates failed");
+    }
+
+    #[test]
+    fn selected_helper_reports_declines_in_a_dialog_or_buffered_terminal_output() {
+        for handed in [false, true] {
+            let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "aur", "");
+            if handed {
+                run.on_event(Event::Script("terminal\ton".into()));
+                run.on_event(Event::Script("terminal\toff".into()));
+                run.on_event(Event::Output(b"Proceed to review? [Y/n]: n\r\n".to_vec()));
+            } else {
+                run.on_event(Event::Output(b"Proceed to review? [Y/n] ".to_vec()));
+                run.answer("n");
+            }
+            run.exit = Some((22, Instant::now() - SETTLE));
+            let failure = run.result().unwrap().unwrap_err();
+            assert_eq!(failure.headline(), "AUR update canceled");
+        }
     }
 
     /// While the script hands over, no question is answered for the person. Once it takes the

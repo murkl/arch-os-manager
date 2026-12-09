@@ -8,6 +8,8 @@ ops:
     title: Closing the notification
   open:
     title: Opening the manager
+  open-report:
+    title: Opening the scan report
   extension-install:
     title: Installing the GNOME extension
   extension-remove:
@@ -21,3 +23,5 @@ errors:
     Extension installed by a package
     Remove it on the Packages page.
   13: Update indicator not set up
+  14: |
+    Could not open the scan report
