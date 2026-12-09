@@ -181,6 +181,17 @@ impl Plan {
         }
     }
 
+    /// Whether a part has something to remove, none where only removing tells. A package or a
+    /// folder of no size counts.
+    pub fn any(&self, part: Part) -> Option<bool> {
+        match part {
+            Part::Orphans => Some(!self.orphans.is_empty()),
+            Part::Cache => Some(!self.cache.is_empty()),
+            Part::Aur => Some(!self.aur.is_empty()),
+            _ => self.bytes(part).map(|b| b > 0),
+        }
+    }
+
     pub fn engine(&self, part: Part) -> Option<&Engine> {
         match part {
             Part::Docker => self.docker.as_ref(),

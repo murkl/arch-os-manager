@@ -6,7 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::news::{NewsPage, unread};
-use super::run::{Job, start};
+use super::run::{Builds, Job, start};
 use crate::data::updates::{Source, Update};
 use crate::i18n::{t, tf, tn};
 use crate::script::op;
@@ -19,7 +19,6 @@ use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
 
 pub struct UpgradePage {
     detail: Detail,
-    focused: bool,
     /// The box that narrows the updates to the names holding its text, and what it lets through,
     /// in a view of its own without the actions, so enter starts no update.
     filter: Option<(Input, Detail)>,
@@ -39,7 +38,6 @@ impl UpgradePage {
     pub fn new() -> UpgradePage {
         UpgradePage {
             detail: Detail::default(),
-            focused: false,
             filter: None,
         }
     }
@@ -141,7 +139,7 @@ impl UpgradePage {
             );
         }
         if known_current {
-            acts.push(recheck(ctx));
+            acts.push(recheck(ctx, op::UPGRADE_LIST));
         } else if screened_update(ctx) {
             acts.extend(screening::actions(ctx));
         } else {
@@ -162,7 +160,11 @@ impl UpgradePage {
                             .collect();
                         Job::guarded(candidates)
                     } else {
-                        Job::new(op::UPGRADE_RUN, Vec::new())
+                        let mut job = Job::new(op::UPGRADE_RUN, Vec::new()).named(t("Install"));
+                        if crate::script::aur().is_some() {
+                            job = job.builds(Builds::Pending);
+                        }
+                        job
                     };
                     Flow::Push(start(job, ctx))
                 })
@@ -173,10 +175,6 @@ impl UpgradePage {
             }
         }
         self.detail.set(body, acts);
-        if !self.focused {
-            self.focused = true;
-            self.detail.focus(0);
-        }
     }
 }
 
@@ -422,6 +420,23 @@ mod tests {
         assert!(matches!(flow, Flow::Stay) && app.ctx.reload, "Check again");
     }
 
+    #[test]
+    fn install_now_runs_as_install() {
+        let (mut app, mut term) = app();
+        example(&mut app);
+        app.ctx.state.news_read = Some(vec!["a".into(), "b".into()]);
+        app.ctx.shared.updates =
+            Loaded::Ready(crate::data::updates::parse("repo\tlinux\t1-1\t2-1\n"));
+        open(&mut app, Box::new(UpgradePage::new()));
+        screen(&mut app, &mut term);
+        press(&mut app, &[Key::Enter]);
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("Update › Install") && !shown.contains("› Install now"),
+            "{shown}"
+        );
+    }
+
     /// Check again shows the progress in the middle and holds it for the least time.
     #[test]
     fn esc_leaves_the_page_while_it_checks() {
@@ -429,7 +444,7 @@ mod tests {
         let (mut app, mut term) = app();
         example(&mut app);
         open(&mut app, Box::new(UpgradePage::new()));
-        app.ctx.recheck();
+        app.ctx.recheck(op::UPGRADE_LIST);
         assert!(screen(&mut app, &mut term).contains("Looking for updates"));
         press(&mut app, &[Key::Esc]);
         let shown = screen(&mut app, &mut term);
@@ -448,7 +463,7 @@ mod tests {
         };
         assert!(shows(&mut app).contains("The system is up to date."));
         app.ctx.check = std::time::Duration::from_secs(60);
-        app.ctx.recheck();
+        app.ctx.recheck(op::UPGRADE_LIST);
         app.ctx.reload = false;
         let shown = shows(&mut app);
         assert!(shown.contains("Looking for updates"), "{shown}");

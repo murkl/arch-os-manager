@@ -140,7 +140,7 @@ pub(super) fn actions(ctx: &Ctx) -> Vec<Act> {
             .does(Does::Open),
         );
     }
-    acts.push(recheck(ctx));
+    acts.push(recheck(ctx, op::UPGRADE_LIST));
     acts
 }
 
@@ -896,7 +896,7 @@ mod tests {
         pending.screening = true;
         app.ctx.shared.updates = Loaded::Ready(pending);
         app.ctx.check = std::time::Duration::from_secs(60);
-        app.ctx.recheck();
+        app.ctx.recheck(op::UPGRADE_LIST);
         let page = UpgradePage::new();
         assert!(!page.animating(&app.ctx));
         open(&mut app, Box::new(page));

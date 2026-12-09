@@ -100,7 +100,7 @@ impl Page for ScreeningPage {
             Picked::Used => return Flow::Stay,
             Picked::Ignored => {
                 if self.sources_changed && key.nav(false) == Some(Nav::Back) {
-                    ctx.recheck();
+                    ctx.recheck(script::op::UPGRADE_LIST);
                 }
                 return Flow::Ignored;
             }

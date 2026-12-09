@@ -54,6 +54,7 @@ pub fn cut_front(s: &str, max: usize, mark: &str) -> String {
     while kept.width() > room {
         kept.remove(0);
     }
+    let mark = if max >= mark.width() { mark } else { "" };
     mark.to_string() + &kept
 }
 
@@ -276,13 +277,14 @@ pub fn footer(area: Rect, buf: &mut Buffer, ctx: &Ctx, hints: &[(&'static str, D
     let Some((x, width, _, bottom)) = geometry(area) else {
         return;
     };
-    let version = crate::version::version();
+    let version = crate::version();
     // The pages name their keys in the glyphs of the window. The console gets them as words.
     let keys: Vec<String> = hints
         .iter()
         .map(|(k, does)| {
             let key = match *k {
                 "↑↓" => s.glyphs.up_down,
+                "←→" => s.glyphs.left_right,
                 "⏎" => s.glyphs.enter,
                 "⇞⇟" => s.glyphs.page_keys,
                 other => other,
@@ -368,10 +370,15 @@ pub fn scrollbar(buf: &mut Buffer, area: Rect, lines: usize, offset: usize, ctx:
     }
 }
 
+/// The width of every card.
+pub const CARD: u16 = 68;
+// Within a run the waiting bar lies behind the password card, which covers it.
+const _: () = assert!(CARD >= BAR);
+
 /// A bordered card in the middle of `area`, cleared. Returns its inside.
-pub fn card(area: Rect, buf: &mut Buffer, w: u16, h: u16, ctx: &Ctx) -> Rect {
+pub fn card(area: Rect, buf: &mut Buffer, h: u16, ctx: &Ctx) -> Rect {
     let s = &ctx.style;
-    let w = w.min(area.width);
+    let w = CARD.min(area.width);
     let h = h.min(area.height);
     let x = area.x + (area.width - w) / 2;
     let y = area.y + (area.height - h) / 2;
@@ -451,10 +458,10 @@ mod tests {
         for s in ["⚠️ Warnung ⚠️ Warnung", "\x1b[1m\tFehler"] {
             for max in 0..12 {
                 assert!(cut(s, max, "…").width() <= max, "{s:?} at {max}");
-                assert!(
-                    cut_front(s, max, "…").width() <= max.max(1),
-                    "{s:?} at {max}"
-                );
+                for mark in ["…", "..."] {
+                    let front = cut_front(s, max, mark);
+                    assert!(front.width() <= max, "{s:?} at {max}: {front:?}");
+                }
             }
         }
     }
@@ -512,7 +519,7 @@ mod tests {
         for (w, h) in [(0, 0), (1, 1), (2, 2), (3, 1), (1, 3), (10, 4)] {
             let area = Rect::new(0, 0, w, h);
             let mut buf = Buffer::empty(area);
-            let inner = card(area, &mut buf, 60, 8, &app.ctx);
+            let inner = card(area, &mut buf, 8, &app.ctx);
             assert!(
                 area.union(inner) == area || inner.is_empty(),
                 "{w}x{h}: {inner:?}"

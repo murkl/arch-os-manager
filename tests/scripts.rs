@@ -20,6 +20,15 @@ struct Outcome {
     calls: String,
 }
 
+/// Kept after a failure, to look at what the script left.
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 impl Sandbox {
     fn new(test: &str) -> Sandbox {
         let dir = std::env::temp_dir().join(format!("sm-scripts-{test}-{}", std::process::id()));
@@ -32,6 +41,10 @@ impl Sandbox {
         for engine in ["docker", "podman"] {
             sandbox.absent(engine);
         }
+        // No build of the machine's own runs, unless a test starts one.
+        let pgrep = sandbox.dir.join("bin/pgrep");
+        std::fs::write(&pgrep, "#!/bin/bash\nexit 1\n").unwrap();
+        std::fs::set_permissions(&pgrep, std::fs::Permissions::from_mode(0o755)).unwrap();
         sandbox
     }
 
@@ -57,6 +70,16 @@ impl Sandbox {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// A PATH of the stand-ins and these commands of the machine, nothing else of it.
+    fn only(&self, commands: &[&str]) -> String {
+        let tools = self.dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        for command in commands {
+            let _ = std::os::unix::fs::symlink(format!("/usr/bin/{command}"), tools.join(command));
+        }
+        format!("{}:{}", self.dir.join("bin").display(), tools.display())
+    }
+
     fn run(&self, script: &str, args: &[&str], env: &[(&str, &str)]) -> Outcome {
         let scripts = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts");
         let events = self.dir.join("events");
@@ -64,7 +87,7 @@ impl Sandbox {
             .arg("-c")
             // What a run that elevates is given at fd 4 and fd 5, where a test names it.
             .arg(r#"exec 3>"$SM_EVENTS"; if [ -n "${SM_GIVEN:-}" ]; then exec 4<"$SM_GIVEN" 5<"$SM_GIVEN"; fi; exec bash --noprofile --norc "$0" "$@""#)
-            .arg(format!("{scripts}/{script}/{script}.sh"))
+            .arg(format!("{scripts}/{script}.sh"))
             .args(args)
             .env(
                 "PATH",
@@ -72,6 +95,7 @@ impl Sandbox {
             )
             .env("SM_EVENTS", &events)
             .env("SM_AUR", "")
+            .env("SM_DIFF", "")
             // The machine's own Flatpak stays out of reach, unless a test asks for it.
             .env("SM_FLATPAK", "off")
             // A session answers, unless a test takes it away.
@@ -118,7 +142,7 @@ esac"#,
     );
     let (program, given) = (s.dir.join("bin/system-manager"), s.dir.join("given"));
     let env = [
-        ("SM_RUN", "Checking the password"),
+        ("SM_RUN", "Checking sudo"),
         ("SM_PASSWORD", "on"),
         ("SM_PROGRAM", program.to_str().unwrap()),
         ("SM_GIVEN", given.to_str().unwrap()),
@@ -132,22 +156,19 @@ esac"#,
     };
 
     std::fs::write(&given, "right\n").unwrap();
-    let o = s.run("system", &["auth"], &env);
+    let o = s.run("system", &["validate"], &env);
     assert_eq!(o.code, 0, "{}{}", o.events, o.calls);
     let line = renewed();
     assert!(
         line.starts_with("sudo-renew ") && line.contains(" 60 "),
         "{line}"
     );
-    assert!(
-        line.trim_end().ends_with("/system/system.sh right"),
-        "{line}"
-    );
+    assert!(line.trim_end().ends_with("/system.sh right"), "{line}");
 
     std::fs::remove_file(s.dir.join("stamp")).unwrap();
     std::fs::remove_file(&renewal).unwrap();
     std::fs::write(&given, "wrong\n").unwrap();
-    let o = s.run("system", &["auth"], &env);
+    let o = s.run("system", &["validate"], &env);
     assert_eq!(o.code, 10, "{}{}", o.events, o.calls);
     assert!(o.events.contains("refused\n"), "{}", o.events);
     assert!(o.err.contains("Sorry, try again."), "{}", o.err);
@@ -155,7 +176,7 @@ esac"#,
     assert!(!renewal.exists(), "a refused password is renewed");
 
     std::fs::remove_file(s.dir.join("calls")).unwrap();
-    let o = s.run("system", &["auth"], &[("SM_RUN", "Checking the password")]);
+    let o = s.run("system", &["validate"], &[("SM_RUN", "Checking sudo")]);
     assert_eq!(o.code, 10);
     assert!(!o.calls.contains("--stdin"), "{}", o.calls);
 }
@@ -273,16 +294,16 @@ esac"#,
 }
 
 #[test]
-fn nopasswd_asks_sudo_without_a_prompt_and_tells_a_needed_password_by_its_code() {
-    let s = Sandbox::new("nopasswd");
+fn validate_asks_sudo_without_a_prompt_and_tells_a_needed_password_by_its_code() {
+    let s = Sandbox::new("validate");
     s.stub("sudo", "echo 'sudo: a password is required' >&2; exit 1");
-    let o = s.run("system", &["nopasswd"], &[]);
+    let o = s.run("system", &["validate"], &[]);
     assert_eq!(
         (o.code, o.calls.as_str()),
         (10, "sudo --non-interactive --validate\n")
     );
     s.stub("sudo", "exit 0");
-    assert_eq!(s.run("system", &["nopasswd"], &[]).code, 0);
+    assert_eq!(s.run("system", &["validate"], &[]).code, 0);
 }
 
 #[test]
@@ -293,11 +314,7 @@ fn an_unexpected_failure_names_file_line_and_command() {
     assert_eq!(o.code, 1);
     let first = o.events.lines().next().unwrap_or_default();
     let f: Vec<&str> = first.split('\t').collect();
-    assert_eq!(
-        f[..4],
-        ["fail", "3", "packages/packages.sh", "15"],
-        "{first}"
-    );
+    assert_eq!(f[..4], ["fail", "3", "packages.sh", "15"], "{first}");
 }
 
 /// A run holds shutdown and sleep off while it lasts, a query does not.
@@ -319,7 +336,7 @@ fn a_run_holds_shutdown_off_and_a_query_does_not() {
     assert!(calls.contains(held), "{calls}");
     let q = Sandbox::new("hold-query");
     q.stub("systemd-inhibit", "exit 0");
-    let o = q.run("system", &["nopasswd"], &[]);
+    let o = q.run("system", &["validate"], &[]);
     assert!(!o.calls.contains("systemd-inhibit"), "{}", o.calls);
 }
 
@@ -386,11 +403,7 @@ fn a_failure_in_a_helper_names_the_line_of_the_script() {
     let o = s.run("packages", &["search", "x"], &[]);
     let first = o.events.lines().next().unwrap_or_default();
     let f: Vec<&str> = first.split('\t').collect();
-    assert_eq!(
-        f[..4],
-        ["fail", "3", "packages/packages.sh", "23"],
-        "{first}"
-    );
+    assert_eq!(f[..4], ["fail", "3", "packages.sh", "23"], "{first}");
 }
 
 #[test]
@@ -413,7 +426,7 @@ fn versions_come_from_the_cache_and_the_archive() {
         std::fs::write(cache.join(f), "").unwrap();
     }
     s.stub("pacman-conf", &format!("echo '{}/'", cache.display()));
-    s.stub("curl", r#"echo '<a href="foo-0.9-1-x86_64.pkg.tar.zst">x</a> <a href="foo-0.9-1-x86_64.pkg.tar.zst.sig">'"#);
+    s.stub("curl", r#"printf '<a href="foo-0.9-1-x86_64.pkg.tar.zst">x</a> <a href="foo-0.9-1-x86_64.pkg.tar.zst.sig">\n200'"#);
     let o = s.run("packages", &["versions", "foo"], &[]);
     assert_eq!(o.code, 0, "{}", o.events);
     let want = format!(
@@ -421,16 +434,18 @@ fn versions_come_from_the_cache_and_the_archive() {
         cache.display()
     );
     assert_eq!(o.out, want);
-    // Not in the archive is no error. Out of reach, the cache still counts.
-    s.stub("curl", "exit 22");
-    assert_eq!(s.run("packages", &["versions", "foo"], &[]).code, 0);
-    s.stub("curl", "exit 6");
+    // Not in the archive is no error. Out of reach, the cache still counts, as when the server
+    // fails.
+    let cached = format!("cache\t{}/foo-1.0-1-x86_64.pkg.tar.zst\n", cache.display());
+    s.stub("curl", r"printf '\n404'; exit 22");
     let o = s.run("packages", &["versions", "foo"], &[]);
-    let want = format!(
-        "cache\t{}/foo-1.0-1-x86_64.pkg.tar.zst\nfailed\tarchive\n",
-        cache.display()
-    );
-    assert_eq!((o.code, o.out), (0, want));
+    assert_eq!((o.code, o.out), (0, cached.clone()));
+    let failed = format!("{cached}failed\tarchive\n");
+    for stub in ["exit 6", r"printf '\n503'; exit 22"] {
+        s.stub("curl", stub);
+        let o = s.run("packages", &["versions", "foo"], &[]);
+        assert_eq!((o.code, o.out), (0, failed.clone()), "{stub}");
+    }
 }
 
 /// A held lock stays, a leftover goes, and the keyring package is updated before the system, the
@@ -699,11 +714,7 @@ fn upgrade_takes_the_repositories_first_then_the_aur_then_flatpak() {
     for c in ["pacman", "paru", "flatpak"] {
         s.stub(c, "exit 0");
     }
-    let all = [
-        ("SM_AUR", "paru"),
-        ("SM_FLATPAK", "on"),
-        ("SM_AUR_REVIEW", "off"),
-    ];
+    let all = [("SM_AUR", "paru"), ("SM_FLATPAK", "on")];
     let o = s.run("upgrade", &["run"], &all);
     assert_eq!(o.code, 0, "{}", o.events);
     let order: Vec<&str> = o.calls.lines().filter(|l| !l.starts_with("sudo")).collect();
@@ -1008,6 +1019,18 @@ fn a_remembered_compromise_cannot_become_an_explicit_screened_target() {
     let older = bulk("blocked=1-1");
     assert_eq!(older.code, 16);
     assert!(!older.calls.contains("paru -Sua"));
+    for (setting, value) in [
+        ("SM_AUR_BLOCKED", "blocked=2-1"),
+        ("SM_AUR_SCREENING", "on"),
+    ] {
+        let o = s.run(
+            "upgrade",
+            &["run", "--reviewed", "blocked"],
+            &[("SM_AUR", "paru"), (setting, value)],
+        );
+        assert_eq!(o.code, 16);
+        assert!(!o.calls.contains("pacman -Syu"), "{}", o.calls);
+    }
 }
 
 #[test]
@@ -1194,6 +1217,37 @@ fn aur_audit_encodes_valid_names_and_bounds_the_request() {
     }
 }
 
+/// While another package is built, which an AUR helper would clear away, no AUR build starts, the
+/// rest still updates, and a failing pgrep fails the run.
+#[test]
+fn no_aur_build_starts_while_another_runs() {
+    let s = Sandbox::new("upgrade-building");
+    for c in ["pacman", "paru", "flatpak"] {
+        s.stub(c, "exit 0");
+    }
+    s.stub("pgrep", "echo 4242");
+    let all = [("SM_AUR", "paru"), ("SM_FLATPAK", "on")];
+    let o = s.run("upgrade", &["run"], &all);
+    assert_eq!(o.code, 24, "{}", o.events);
+    assert!(!o.calls.contains("paru"), "{}", o.calls);
+    assert!(o.calls.contains("flatpak update"), "{}", o.calls);
+    assert_eq!(o.events, "step\trepo\nstep\tflatpak\n");
+    let o = s.run("upgrade", &["run", "--reviewed", "foo"], &all);
+    assert_eq!(o.code, 24, "{}", o.events);
+    s.stub("checkupdates", "exit 2");
+    let o = s.run("upgrade", &["run", "screened", "foo", "2-1", "foo"], &all);
+    assert_eq!(o.code, 24, "{}", o.events);
+    assert!(!o.calls.contains("git "), "{}", o.calls);
+    for change in [&["install", "aur", "foo"][..], &["change", "aur:foo"]] {
+        let o = s.run("packages", change, &[]);
+        assert_eq!(o.code, 14, "{change:?} {}", o.events);
+    }
+    assert!(!o.calls.contains("paru"), "{}", o.calls);
+    s.stub("pgrep", "exit 3");
+    let o = s.run("packages", &["install", "aur", "foo"], &[]);
+    assert_eq!(o.code, 1, "{}", o.events);
+}
+
 /// The helper also fails where nothing is left to do and the AUR is out of reach, so what it left
 /// decides the end.
 #[test]
@@ -1204,12 +1258,7 @@ fn a_failing_helper_ends_by_what_it_left() {
         |qua: &str| format!(r#"case "$*" in *-Qua*) {qua} ;; --version) exit 0 ;; esac; exit 1"#);
     let ends = |qua: &str| {
         s.stub("paru", &left(qua));
-        s.run(
-            "upgrade",
-            &["run"],
-            &[("SM_AUR", "paru"), ("SM_AUR_REVIEW", "off")],
-        )
-        .code
+        s.run("upgrade", &["run"], &[("SM_AUR", "paru")]).code
     };
     assert_eq!(ends("echo 'bar 1-1 -> 2-1'"), 11);
     assert_eq!(ends("echo 'error: dns error' >&2"), 13);
@@ -1227,18 +1276,14 @@ fn a_helper_that_no_longer_starts_ends_the_run_with_its_own_error() {
         "paru",
         "echo 'paru: error while loading shared libraries: libalpm.so.16: cannot open shared object file: No such file or directory' >&2; exit 127",
     );
-    let o = s.run(
-        "upgrade",
-        &["run"],
-        &[("SM_AUR", "paru"), ("SM_AUR_REVIEW", "off")],
-    );
+    let o = s.run("upgrade", &["run"], &[("SM_AUR", "paru")]);
     assert_eq!(o.code, 127, "{}", o.events);
     let tail = o.err.lines().map(str::to_string).collect();
     let failure = system_manager::script::Failure::classify(op::UPGRADE_RUN, Some(127), None, tail);
-    assert_eq!(failure.offer, Some("features"), "{failure:?}");
+    assert_eq!(failure.page, Some("features"), "{failure:?}");
 }
 
-/// In the terminal no tool is told yes, the AUR helper keeps its review, and every program is
+/// In the terminal no tool is told yes, the AUR helper asks on it, and every program is
 /// echoed before it runs, the helper through its variable too, the script's own logic not. A
 /// failure is reported as ever, and echoed as nothing.
 #[test]
@@ -1255,21 +1300,25 @@ fn in_the_terminal_the_tools_ask_and_every_program_is_echoed() {
     let o = s.run("upgrade", &["run"], &all);
     assert_eq!(o.code, 0, "{}", o.events);
     let calls: Vec<&str> = o.calls.lines().filter(|l| !l.starts_with("sudo")).collect();
-    assert_eq!(calls, ["pacman -Syu", "paru -Sua", "flatpak update"]);
+    assert_eq!(
+        calls,
+        ["pacman -Syu", "paru --skipreview -Sua", "flatpak update"]
+    );
     let echoed = [
-        " \x1b[90m$\x1b[0m sudo pacman -Syu",
-        " \x1b[90m$\x1b[0m paru -Sua",
-        " \x1b[90m$\x1b[0m flatpak update",
+        "",
+        "\x1b[1;36m$\x1b[0m sudo pacman -Syu",
+        "",
+        "\x1b[1;36m$\x1b[0m pgrep -x makepkg",
+        "",
+        "\x1b[1;36m$\x1b[0m paru --skipreview -Sua",
+        "",
+        "\x1b[1;36m$\x1b[0m flatpak update",
     ];
     assert_eq!(o.err.lines().collect::<Vec<_>>(), echoed);
     s.stub("flatpak", "exit 3");
     let o = s.run("upgrade", &["run"], &all);
     assert_eq!(o.code, 1);
-    assert!(
-        o.events.contains("fail\t3\tupgrade/upgrade.sh\t"),
-        "{}",
-        o.events
-    );
+    assert!(o.events.contains("fail\t3\tupgrade.sh\t"), "{}", o.events);
     assert_eq!(o.err.lines().collect::<Vec<_>>(), echoed);
 }
 
@@ -1303,10 +1352,9 @@ fn a_run_names_every_program_on_fd_3() {
         [
             "step\trepo",
             "cmd\tsudo pacman -Syu",
+            "cmd\tpgrep -x makepkg",
             "step\taur",
-            "terminal\ton",
-            "cmd\tparu -Sua",
-            "terminal\toff",
+            "cmd\tparu --skipreview -Sua",
             "step\tflatpak",
             "cmd\tflatpak update --assumeyes --noninteractive",
         ]
@@ -1324,11 +1372,7 @@ fn a_run_names_every_program_on_fd_3() {
         "{}",
         o.events
     );
-    assert!(
-        fail.starts_with("fail\t3\tupgrade/upgrade.sh\t"),
-        "{}",
-        o.events
-    );
+    assert!(fail.starts_with("fail\t3\tupgrade.sh\t"), "{}", o.events);
 }
 
 /// The clean-up of lib.sh is named nowhere, also where the program before it would turn the
@@ -1343,17 +1387,16 @@ fn a_run_names_no_clean_up() {
         ("SM_MIRRORLIST", list.to_str().unwrap()),
         ("SM_TERMINAL", "off"),
     ];
-    let o = s.run("mirrors", &["edit"], &env);
+    let text = "Server = https://b.example/$repo\n";
+    let o = s.run("mirrors", &["save", text], &env);
     assert_eq!(o.code, 0, "{}", o.events);
     let named = named(&o);
-    let edit = format!("sudo -e -- '{}'", list.display());
-    let check = format!(
-        "grep -Eq '^[[:space:]]*Server[[:space:]]*=' '{}'",
-        list.display()
-    );
-    assert_eq!(named.last(), Some(&check.as_str()), "{}", o.events);
+    let save = format!("sudo mv -f -- '{0}.new' '{0}'", list.display());
+    assert_eq!(named.last(), Some(&save.as_str()), "{}", o.events);
     assert!(
-        named.contains(&edit.as_str()) && !named.iter().any(|c| c.starts_with("rm ")),
+        !named
+            .iter()
+            .any(|c| c.starts_with("rm ") || c.contains("b.example")),
         "{}",
         o.events
     );
@@ -1797,23 +1840,85 @@ fn the_menu_entry_and_the_timer_follow_on_and_off() {
     assert!(!data.join("applications/system-manager.desktop").exists());
 }
 
+/// What a probe needs of the machine, so no package installed there counts.
+const PROBE: [&str; 4] = ["bash", "mktemp", "rm", "timeout"];
+
+/// A helper whose library is gone ends with 127 from the loader, as the shell does for a command
+/// it does not find: it is there and broken, not missing.
 #[test]
 fn features_tell_working_missing_and_broken_apart() {
     let s = Sandbox::new("features");
-    s.stub("good", "exit 0");
-    s.stub("bad", "exit 1");
-    s.stub("pacman", "echo 'good 1.0-1'");
+    s.stub("paru", "exit 0");
+    s.stub("yay", "exit 127");
+    s.stub("pacman", "echo 'paru 1.0-1'");
+    let path = s.only(&PROBE);
     let o = s.run(
         "features",
-        &[
-            "probe",
-            "good=good --help",
-            "bad=bad --version",
-            "gone=no-such-command --version",
-        ],
-        &[],
+        &["probe", "paru", "yay", "reflector"],
+        &[("PATH", &path)],
     );
-    assert_eq!(o.out, "good\tok\t1.0-1\nbad\tbroken\ngone\tmissing\n");
+    assert_eq!(o.out, "paru\tok\t1.0-1\nyay\tbroken\nreflector\tmissing\n");
+}
+
+#[test]
+fn a_package_or_a_fact_without_its_function_fails_the_probe() {
+    let s = Sandbox::new("features-unknown");
+    for name in ["nothing", "@nothing"] {
+        let o = s.run("features", &["probe", "paru", name], &[]);
+        assert_eq!((o.code, o.out.as_str()), (1, ""), "{name}");
+        assert!(
+            o.events.starts_with("fail\t1\tfeatures.sh\t"),
+            "{}",
+            o.events
+        );
+    }
+}
+
+/// kdiff3 answers --version in a dialog, meld takes over half a second for it: both are only
+/// looked up, their version still found.
+#[test]
+fn diff_tools_count_without_being_started() {
+    let s = Sandbox::new("features-found");
+    s.stub("kdiff3", "exit 1");
+    s.stub("meld", "exit 1");
+    s.stub(
+        "pacman",
+        r#"[ "$1 $3" = "-Q meld" ] && echo 'meld 3.24.1-1' || exit 1"#,
+    );
+    let path = s.only(&PROBE);
+    let o = s.run(
+        "features",
+        &["probe", "kdiff3", "meld", "vim"],
+        &[("PATH", &path)],
+    );
+    assert_eq!(o.out, "kdiff3\tok\t\nmeld\tok\t3.24.1-1\nvim\tmissing\n");
+    assert!(
+        !o.calls.contains("kdiff3 ") && !o.calls.contains("meld "),
+        "{}",
+        o.calls
+    );
+}
+
+/// pacman names a package by what provides it, as paru-bin for paru: the version is still found.
+#[test]
+fn a_feature_provided_by_another_package_has_its_version() {
+    let s = Sandbox::new("provided");
+    s.stub("paru", "exit 0");
+    s.stub("pacman", r#"shift 2; for p; do echo "$p-bin 2.0-1"; done"#);
+    let o = s.run("features", &["probe", "paru"], &[]);
+    assert_eq!(o.out, "paru\tok\t2.0-1\n");
+    // Removed is the package that is installed for the name, as neovim-symlinks is for vim.
+    s.stub(
+        "pacman",
+        r#"if [ "$1" = -Qq ]; then echo neovim-symlinks; fi"#,
+    );
+    let o = s.run("features", &["remove", "vim"], &[]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(
+        o.calls.ends_with("pacman -Rns -- neovim-symlinks\n"),
+        "{}",
+        o.calls
+    );
 }
 
 /// A -bin helper links the libalpm of its build and breaks at pacman's next soname, so the
@@ -1876,7 +1981,10 @@ fn the_cache_is_trimmed_by_paccache_as_planned() {
     );
     s.stub(
         "paccache",
-        &format!("echo '==> Candidate packages:'; echo '{package}'; echo '{package}.sig'; echo"),
+        &format!(
+            "echo '==> Candidate packages:'; echo '{0}/{package}'; echo '{0}/{package}.sig'; echo",
+            cache.display()
+        ),
     );
     s.stub(
         "pacman",
@@ -1912,7 +2020,8 @@ fn the_cache_is_trimmed_by_paccache_as_planned() {
     s.stub(
         "paccache",
         &format!(
-            r#"case "$*" in *nowhere*) exit 1 ;; esac; echo '==> Candidate packages:'; echo '{package}'; echo"#
+            r#"case "$*" in *nowhere*) exit 1 ;; esac; echo '==> Candidate packages:'; echo '{}/{package}'; echo"#,
+            cache.display()
         ),
     );
     let o = s.run("cleanup", &["plan"], &[]);
@@ -2270,11 +2379,7 @@ fn packages_install_remove_and_go_back_through_pacman_or_the_helper() {
         ),
     ];
     for (args, call) in runs {
-        let o = s.run(
-            "packages",
-            args,
-            &[("SM_AUR", "paru"), ("SM_AUR_REVIEW", "off")],
-        );
+        let o = s.run("packages", args, &[("SM_AUR", "paru")]);
         assert_eq!(o.code, 0, "{args:?}: {}", o.events);
         assert!(o.calls.ends_with(call), "{args:?}: {}", o.calls);
     }
@@ -2282,13 +2387,21 @@ fn packages_install_remove_and_go_back_through_pacman_or_the_helper() {
     assert!(o.calls.ends_with("pacman -Si -- extra/a\n"), "{}", o.calls);
     s.stub("pacman", "exit 1");
     assert_eq!(s.run("packages", &["info", "local", "gone"], &[]).code, 11);
+    // pacman -Q answers for a name with the package that provides it, which is not installed
+    // under that name.
+    s.stub(
+        "pacman",
+        r#"case "$1" in -Qq) echo neovim-symlinks ;; -Qi) echo "Name : neovim-symlinks" ;; esac"#,
+    );
+    assert_eq!(s.run("packages", &["info", "local", "vim"], &[]).code, 11);
+    let o = s.run("packages", &["info", "local", "neovim-symlinks"], &[]);
+    assert_eq!((o.code, o.out.as_str()), (0, "Name : neovim-symlinks\n"));
 }
 
-/// With its review, as by default, the helper asks the person on the terminal, which the runtime
-/// is told to show while it runs, also when it fails. Switched off, it goes without the review and
-/// its menus.
+/// The helper never reviews, as the interface shows the PKGBUILDs before. In verbose output it
+/// answers on the terminal, which the runtime is told to show while it runs, also when it fails.
 #[test]
-fn the_aur_helper_reviews_on_the_terminal_unless_switched_off() {
+fn the_aur_helper_skips_its_review_and_asks_on_the_terminal_only_in_verbose_output() {
     let s = Sandbox::new("aur-review");
     s.stub("pacman", "exit 0");
     for (helper, skip) in [
@@ -2299,28 +2412,197 @@ fn the_aur_helper_reviews_on_the_terminal_unless_switched_off() {
         ),
     ] {
         s.stub(helper, "exit 0");
+        let call = format!("{helper} {skip} -S -- aur/c\n");
         let handed = "terminal\ton\nterminal\toff\n";
-        for (review, call, events) in [
-            (None, format!("{helper} -S -- aur/c\n"), handed),
-            (Some("on"), format!("{helper} -S -- aur/c\n"), handed),
-            (Some("off"), format!("{helper} {skip} -S -- aur/c\n"), ""),
-        ] {
-            let mut env = vec![("SM_AUR", helper)];
-            env.extend(review.map(|r| ("SM_AUR_REVIEW", r)));
+        for (terminal, events) in [("off", ""), ("on", handed)] {
+            let env = [("SM_AUR", helper), ("SM_TERMINAL", terminal)];
             let o = s.run("packages", &["install", "aur", "c"], &env);
-            assert_eq!(o.code, 0, "{helper} {review:?}: {}", o.events);
-            assert!(o.calls.ends_with(&call), "{helper} {review:?}: {}", o.calls);
-            assert_eq!(o.events, events, "{helper} {review:?}");
+            assert_eq!(o.code, 0, "{helper} {terminal}: {}", o.events);
+            assert!(o.calls.ends_with(&call), "{helper} {terminal}: {}", o.calls);
+            let handing: String = o
+                .events
+                .lines()
+                .filter(|l| l.starts_with("terminal\t"))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert_eq!(handing, events, "{helper} {terminal}");
         }
         s.stub(helper, "exit 7");
-        let o = s.run("packages", &["install", "aur", "c"], &[("SM_AUR", helper)]);
+        let env = [("SM_AUR", helper), ("SM_TERMINAL", "on")];
+        let o = s.run("packages", &["install", "aur", "c"], &env);
         assert_eq!(o.code, 1, "{helper}: {}", o.events);
         assert!(
-            o.events.starts_with(handed) && o.events.contains("fail\t7\tpackages/packages.sh\t"),
+            o.events.starts_with(handed) && o.events.contains("fail\t7\tpackages.sh\t"),
             "{helper}: {}",
             o.events
         );
     }
+}
+
+/// An edited PKGBUILD is built from the snapshot with the text given, what it misses first through
+/// the helper, and the helper leaves its packages out, not running where nothing is left. Of the
+/// packages its base builds, those asked for or installed go in, as the helper takes them.
+#[test]
+fn an_edited_pkgbuild_is_built_as_edited_and_the_helper_leaves_it_out() {
+    let s = Sandbox::new("aur-edited");
+    let fixture = s.dir.join("fixture/foo");
+    std::fs::create_dir_all(&fixture).unwrap();
+    std::fs::write(fixture.join("PKGBUILD"), "pkgname=foo\n").unwrap();
+    s.stub(
+        "curl",
+        &format!(
+            "tar -czf - -C '{}' foo",
+            fixture.parent().unwrap().display()
+        ),
+    );
+    let built = s.dir.join("built");
+    s.stub(
+        "makepkg",
+        &format!(
+            r#"case "$1" in
+--printsrcinfo) printf 'pkgbase = foo\n\tdepends = bar>=2\n\tmakedepends = cargo\npkgname = foo\npkgname = foo-doc\n' ;;
+--packagelist) printf '/out/%s-1.0-1-any.pkg.tar.zst\n' foo foo-doc foo-debug ;;
+*) cat PKGBUILD >'{}' ;;
+esac"#,
+            built.display()
+        ),
+    );
+    let pacman = |installed: &str| {
+        let body = format!(
+            r#"case "$1" in -T) echo 'bar>=2'; exit 127 ;; -Qq) printf '%s\n' {installed} ;; esac"#
+        );
+        s.stub("pacman", &body);
+    };
+    pacman("bash");
+    s.stub("paru", "exit 0");
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(s.dir.join("calls"));
+        let o = s.run("packages", args, &[("SM_AUR", "paru")]);
+        assert_eq!(o.code, 0, "{}", o.events);
+        let calls: Vec<String> = o
+            .calls
+            .lines()
+            .filter(|l| !l.starts_with("sudo") && !l.starts_with("curl") && !l.contains("-Qu"))
+            .map(str::to_string)
+            .collect();
+        calls
+    };
+    let edited = [
+        "install",
+        "--pkgbuild",
+        "foo",
+        "pkgname=foo\nedited\n",
+        "aur",
+    ];
+    let calls = run(&[&edited[..], &["foo", "other"]].concat());
+    assert_eq!(
+        std::fs::read_to_string(&built).unwrap(),
+        "pkgname=foo\nedited\n"
+    );
+    assert_eq!(
+        calls,
+        [
+            "makepkg --printsrcinfo",
+            "pacman -T -- bar>=2 cargo",
+            "paru --skipreview -S --asdeps --needed -- bar",
+            "makepkg --syncdeps --noconfirm",
+            "makepkg --packagelist",
+            "pacman -Qq",
+            "pacman -U --noconfirm -- /out/foo-1.0-1-any.pkg.tar.zst",
+            "paru --skipreview -S -- aur/other",
+        ]
+    );
+    // One of its packages that is installed is updated along, and nothing is left for the helper.
+    pacman("bash foo-doc");
+    let calls = run(&[&edited[..], &["foo"]].concat());
+    assert_eq!(
+        calls[6..],
+        [
+            "pacman -U --noconfirm -- /out/foo-1.0-1-any.pkg.tar.zst /out/foo-doc-1.0-1-any.pkg.tar.zst"
+        ]
+    );
+    // Built only for what was asked for, its packages go in as dependencies.
+    pacman("bash");
+    let calls = run(&[&edited[..], &["other"]].concat());
+    assert_eq!(
+        calls[6..],
+        [
+            "pacman -U --asdeps --noconfirm -- /out/foo-1.0-1-any.pkg.tar.zst /out/foo-doc-1.0-1-any.pkg.tar.zst",
+            "paru --skipreview -S -- aur/other",
+        ]
+    );
+    s.stub("curl", "exit 22");
+    let args = [&edited[..], &["foo"]].concat();
+    assert_ne!(s.run("packages", &args, &[("SM_AUR", "paru")]).code, 0);
+}
+
+/// An update builds the AUR packages reviewed, without them all the helper finds.
+#[test]
+fn an_update_builds_the_aur_packages_given() {
+    let s = Sandbox::new("upgrade-reviewed");
+    s.stub("pacman", "exit 0");
+    s.stub("paru", "exit 0");
+    let o = s.run(
+        "upgrade",
+        &["run", "--reviewed", "a", "b"],
+        &[("SM_AUR", "paru")],
+    );
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(
+        o.calls.ends_with("paru --skipreview -S -- aur/a aur/b\n"),
+        "{}",
+        o.calls
+    );
+    let o = s.run("upgrade", &["aur"], &[("SM_AUR", "paru")]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(o.calls.ends_with("paru -Qua\n"), "{}", o.calls);
+}
+
+/// A review that showed nothing builds nothing, whatever the helper would find by then, and an
+/// AUR out of reach is still told.
+#[test]
+fn an_update_reviewed_builds_nothing_that_was_not_shown() {
+    let s = Sandbox::new("upgrade-reviewed-none");
+    s.stub("pacman", "exit 0");
+    s.stub("paru", "exit 0");
+    let o = s.run("upgrade", &["run", "--reviewed"], &[("SM_AUR", "paru")]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(!o.calls.contains("paru --skipreview"), "{}", o.calls);
+    assert_eq!(o.events, "step\trepo\n");
+    let o = s.run(
+        "upgrade",
+        &["run", "--reviewed", "a"],
+        &[("SM_AUR", "paru")],
+    );
+    assert!(
+        o.calls.ends_with("paru --skipreview -S -- aur/a\n"),
+        "{}",
+        o.calls
+    );
+    s.stub("paru", "echo 'error: dns error' >&2; exit 1");
+    let o = s.run("upgrade", &["run", "--reviewed"], &[("SM_AUR", "paru")]);
+    assert_eq!(o.code, 13, "{}", o.events);
+}
+
+/// pacman -T names what is not installed, pacman -S finds the rest in a repository, a provider
+/// included, and what is left only the AUR can have.
+#[test]
+fn unmet_dependencies_are_neither_installed_nor_in_a_repository() {
+    let s = Sandbox::new("packages-unmet");
+    s.stub(
+        "pacman",
+        r#"case "$1" in
+-T) printf '%s\n' 'b>=2' c; exit 127 ;;
+-Sddp) [ "$6" = 'b>=2' ] ;;
+esac"#,
+    );
+    let o = s.run("packages", &["unmet", "a", "b>=2", "c"], &[]);
+    assert_eq!((o.code, o.out.as_str()), (0, "c\n"), "{}", o.events);
+    s.stub("pacman", "exit 0");
+    let o = s.run("packages", &["unmet", "a"], &[]);
+    assert_eq!((o.code, o.out.as_str()), (0, ""), "{}", o.events);
+    s.stub("pacman", "exit 1");
+    assert_eq!(s.run("packages", &["unmet", "a"], &[]).code, 1);
 }
 
 #[test]
@@ -2340,11 +2622,7 @@ fn a_change_installs_first_and_removes_only_what_is_still_there_by_its_own_name(
         "remove:b",
         "remove:sh",
     ];
-    let o = s.run(
-        "packages",
-        &args,
-        &[("SM_AUR", "paru"), ("SM_AUR_REVIEW", "off")],
-    );
+    let o = s.run("packages", &args, &[("SM_AUR", "paru")]);
     assert_eq!(o.code, 0, "{}", o.events);
     let calls: Vec<&str> = o
         .calls
@@ -2402,11 +2680,57 @@ fn a_merge_over_a_link_keeps_the_mode_of_its_target() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     std::fs::write(&new, "a=2\n").unwrap();
     s.stub("pacdiff", &format!("echo '{}'", new.display()));
-    let o = s.run("pacnew", &["merge", new.to_str().unwrap()], &[]);
+    let o = s.run(
+        "pacnew",
+        &["merge", new.to_str().unwrap()],
+        &[("SM_DIFF", "meld")],
+    );
     assert_eq!(o.code, 0, "{}", o.events);
     assert_eq!(std::fs::read_to_string(&link).unwrap(), "merged\n");
     let mode = std::fs::metadata(&link).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o644);
+}
+
+/// Each diff tool saves the merge on the left, vim on the terminal handed over to the person.
+/// Without one nothing changes.
+#[test]
+fn each_diff_tool_saves_the_merge_on_the_left() {
+    let s = Sandbox::new("pacnew-tools");
+    s.stub("snapper", "exit 0");
+    let etc = s.dir.join("etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    let (current, new) = (etc.join("foo.conf"), etc.join("foo.conf.pacnew"));
+    let file = new.to_str().unwrap();
+    s.stub("pacdiff", &format!("echo '{file}'"));
+    s.stub("meld", r#"echo meld >"$1""#);
+    s.stub("kdiff3", r#"[ "$3" = -o ] && echo kdiff3 >"$4""#);
+    s.stub("vim", r#"[ "$1" = -d ] && echo vim >"$2""#);
+    for tool in ["meld", "kdiff3", "vim"] {
+        std::fs::write(&current, "a=1\n").unwrap();
+        std::fs::write(&new, "a=2\n").unwrap();
+        let o = s.run("pacnew", &["merge", file], &[("SM_DIFF", tool)]);
+        assert_eq!(o.code, 0, "{tool}: {}{}", o.events, o.err);
+        assert_eq!(
+            std::fs::read_to_string(&current).unwrap(),
+            format!("{tool}\n")
+        );
+        let handed = o.events.contains("terminal\ton\n") && o.events.contains("terminal\toff\n");
+        assert_eq!(handed, tool == "vim", "{tool}: {}", o.events);
+    }
+    std::fs::write(&new, "a=2\n").unwrap();
+    s.stub("vim", "exit 1");
+    let o = s.run("pacnew", &["merge", file], &[("SM_DIFF", "vim")]);
+    assert_eq!(o.code, 1);
+    assert!(
+        o.events.contains("terminal\toff\n"),
+        "taken back: {}",
+        o.events
+    );
+    let before = o.calls.len();
+    let o = s.run("pacnew", &["merge", file], &[]);
+    assert_eq!(o.code, 15);
+    let calls = &o.calls[before..];
+    assert!(new.exists() && !calls.contains("snapper"), "{calls}");
 }
 
 #[test]
@@ -2443,13 +2767,13 @@ fn a_configuration_update_is_compared_kept_or_merged_where_meld_saved() {
 
     // Meld closed without a change: nothing happens.
     s.stub("meld", "exit 0");
-    let o = s.run("pacnew", &["merge", &path(&new)], &[]);
+    let o = s.run("pacnew", &["merge", &path(&new)], &[("SM_DIFF", "meld")]);
     assert_eq!(o.code, 12, "{}{}", o.events, o.calls);
     assert!(new.exists());
     assert!(!o.calls.contains("snapper"), "no snapshot of nothing");
     // Saved on the left: that goes into the configuration, and the update is done.
     s.stub("meld", r#"echo merged >"$1""#);
-    let o = s.run("pacnew", &["merge", &path(&new)], &[]);
+    let o = s.run("pacnew", &["merge", &path(&new)], &[("SM_DIFF", "meld")]);
     assert_eq!(o.code, 0, "{}", o.events);
     assert_eq!(std::fs::read_to_string(&current).unwrap(), "merged\n");
     assert!(!new.exists());
@@ -2471,7 +2795,8 @@ fn a_configuration_update_is_compared_kept_or_merged_where_meld_saved() {
     std::fs::write(&sudoers, "%wheel ALL=(ALL:ALL) ALL\n").unwrap();
     std::fs::write(&update, "x\n").unwrap();
     s.stub("visudo", "exit 1");
-    assert_eq!(s.run("pacnew", &["merge", &path(&update)], &[]).code, 13);
+    let o = s.run("pacnew", &["merge", &path(&update)], &[("SM_DIFF", "meld")]);
+    assert_eq!(o.code, 13);
     assert_eq!(
         std::fs::read_to_string(&sudoers).unwrap(),
         "%wheel ALL=(ALL:ALL) ALL\n"
@@ -2529,9 +2854,10 @@ fn a_service_changes_only_by_the_verbs_offered() {
 #[test]
 fn the_mirror_list_names_its_servers_and_a_ranking_tells_offline_from_failed() {
     let s = Sandbox::new("mirrors");
+    // A start that ExecCondition skips succeeds, with every Condition of the unit met.
     s.stub(
         "systemctl",
-        r#"case "$*" in *ConditionResult*) echo no ;; *) exit 0 ;; esac"#,
+        r#"case "$*" in *ConditionResult*) echo yes ;; *) exit 0 ;; esac"#,
     );
     let o = s.run("mirrors", &["list"], &[]);
     assert_eq!(o.code, 0, "{}", o.events);
@@ -2540,50 +2866,52 @@ fn the_mirror_list_names_its_servers_and_a_ranking_tells_offline_from_failed() {
         "{}",
         o.out
     );
-    assert_eq!(
-        s.run("mirrors", &["rank"], &[]).code,
-        10,
-        "a condition not met"
+    let list = s.dir.join("mirrorlist");
+    std::fs::write(&list, "Server = https://old.example/$repo\n").unwrap();
+    let env = [("SM_MIRRORLIST", list.to_str().unwrap())];
+    assert_eq!(s.run("mirrors", &["rank"], &env).code, 10, "skipped");
+    s.stub(
+        "systemctl",
+        &format!(
+            "echo 'Server = https://new.example/$repo' >'{}'",
+            list.display()
+        ),
     );
+    assert_eq!(s.run("mirrors", &["rank"], &env).code, 0, "ranked");
     s.stub("systemctl", "exit 1");
-    assert_eq!(s.run("mirrors", &["rank"], &[]).code, 11);
+    assert_eq!(s.run("mirrors", &["rank"], &env).code, 11);
 }
 
+/// The list reads as it is and is saved beside itself, then renamed over. One without a server
+/// is never written.
 #[test]
-fn editing_the_mirror_list_hands_over_the_terminal_and_keeps_a_list_with_a_server() {
-    let s = Sandbox::new("mirrors-edit");
+fn the_mirror_list_is_read_as_it_is_and_saved_only_with_a_server() {
+    let s = Sandbox::new("mirrors-save");
     let list = s.dir.join("mirrorlist");
     let env = [("SM_MIRRORLIST", list.to_str().unwrap())];
-    std::fs::write(&list, "Server = https://a.example/$repo\n").unwrap();
-    s.stub("sudo", "exit 0");
-    let o = s.run("mirrors", &["edit"], &env);
+    let before = "# ranked\nServer = https://a.example/$repo\n";
+    std::fs::write(&list, before).unwrap();
+    let o = s.run("mirrors", &["read"], &env);
+    assert_eq!((o.code, o.out.as_str()), (0, before), "{}", o.events);
+    s.stub("sudo", r#"exec "$@""#);
+    let after = "#Server = https://a.example/$repo\n Server=https://b.example/$repo\n";
+    let o = s.run("mirrors", &["save", after], &env);
     assert_eq!(o.code, 0, "{}", o.events);
-    assert!(
-        o.calls
-            .ends_with(&format!("sudo -e -- {}\n", list.display())),
-        "{}",
-        o.calls
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), after);
+    assert!(!list.with_extension("new").exists() && !s.dir.join("mirrorlist.new").exists());
+    let o = s.run(
+        "mirrors",
+        &["save", "#Server = https://a.example/$repo\n"],
+        &env,
     );
-    let (on, off) = (
-        o.events.find("terminal\ton"),
-        o.events.find("terminal\toff"),
-    );
-    assert!(on < off && on.is_some(), "{}", o.events);
-    // An editor that leaves no server: the list before is put back.
-    s.stub(
-        "sudo",
-        r#"if [ "$1" = -e ]; then : >"$SM_MIRRORLIST"; else exec "$@"; fi"#,
-    );
-    let o = s.run("mirrors", &["edit"], &env);
-    assert_eq!(o.code, 13, "{}", o.events);
+    assert_eq!(o.code, 12, "{}", o.events);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), after);
     assert_eq!(
-        std::fs::read_to_string(&list).unwrap(),
-        "Server = https://a.example/$repo\n"
+        o.calls.matches("sudo").count(),
+        2,
+        "only the save before: {}",
+        o.calls
     );
-    s.stub("sudo", "exit 1");
-    let o = s.run("mirrors", &["edit"], &env);
-    assert_eq!(o.code, 12);
-    assert!(o.events.contains("terminal\toff"), "{}", o.events);
 }
 
 #[test]
@@ -2678,7 +3006,7 @@ fn the_news_the_log_and_a_restart_ask_their_tools() {
     s.stub("curl", "echo '<rss/>'");
     s.stub("journalctl", "exit 0");
     s.stub("systemctl", "exit 0");
-    let o = s.run("news", &["fetch"], &[]);
+    let o = s.run("upgrade", &["news"], &[]);
     assert_eq!((o.code, o.out.as_str()), (0, "<rss/>\n"));
     assert!(
         o.calls.contains("https://archlinux.org/feeds/news/"),
@@ -2686,8 +3014,8 @@ fn the_news_the_log_and_a_restart_ask_their_tools() {
         o.calls
     );
     s.stub("curl", "exit 6");
-    assert_eq!(s.run("news", &["fetch"], &[]).code, 10);
-    let o = s.run("log", &["errors"], &[]);
+    assert_eq!(s.run("upgrade", &["news"], &[]).code, 23);
+    let o = s.run("system", &["errors"], &[]);
     assert!(
         o.calls
             .contains("journalctl --boot --priority=3 --lines=500 --output=json --all"),
@@ -2702,7 +3030,7 @@ fn the_news_the_log_and_a_restart_ask_their_tools() {
     );
     // Without a time stamp from the password lib.sh hands sudo, the check says so.
     s.stub("sudo", "exit 1");
-    assert_eq!(s.run("system", &["auth"], &[]).code, 10);
+    assert_eq!(s.run("system", &["validate"], &[]).code, 10);
 }
 
 /// A configuration as packaged gets the last word appended: by speed, in the country of the time
@@ -2854,12 +3182,18 @@ esac"#,
             units.display()
         ),
     );
+    // The two readings of the usage meet, so one after the other fails.
     s.stub(
         "docker",
-        r#"case "$*" in
+        r#"meet() {
+    touch "$HOME/$1"
+    for _ in $(seq 50); do [ -e "$HOME/$2" ] && return 0; sleep 0.1; done
+    return 1
+}
+case "$*" in
 --version) echo 'Docker version 29.9.1' ;;
-*" system df --format json") [ ! -e "$HOME/broken" ] && echo '{"Type":"Images","Reclaimable":"1GB (50%)"}' ;;
-*" system df --verbose --format json") echo '{"Images":[]}' ;;
+*" system df --format json") [ ! -e "$HOME/broken" ] && meet df du && echo '{"Type":"Images","Reclaimable":"1GB (50%)"}' ;;
+*" system df --verbose --format json") { [ -e "$HOME/broken" ] || meet du df; } && echo '{"Images":[]}' ;;
 *" image prune "*) [ ! -e "$HOME/broken" ] ;;
 esac"#,
     );
@@ -3014,6 +3348,38 @@ esac"#,
     std::fs::write(s.dir.join("broken"), "").unwrap();
     let o = s.run("cleanup", &["plan"], &[]);
     assert!(o.out.ends_with("podman\tfailed\n"), "{}", o.out);
+}
+
+/// A build that broke off leaves its package folder closed, as makepkg keeps it until it packs,
+/// and a Go build leaves its modules read-only. Both are still measured and removed.
+#[test]
+fn cleanup_measures_and_removes_a_build_that_broke_off() {
+    let s = Sandbox::new("cleanup-broken-build");
+    let build = s.dir.join("cache/paru/clone/gone-pkg");
+    for (dir, mode) in [("pkg", 0o111), ("src/go/mod", 0o555)] {
+        let dir = build.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), "x").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    s.stub(
+        "pacman-conf",
+        r#"case "$1" in CacheDir) echo /nowhere/ ;; DBPath) echo /var/lib/pacman/ ;; esac"#,
+    );
+    s.stub(
+        "pacman",
+        r#"case "$1" in -Qdtq) exit 1 ;; *) exec /usr/bin/pacman "$@" ;; esac"#,
+    );
+    let o = s.run("cleanup", &["plan"], &[]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(
+        o.out.contains(&format!("aur\t{}\t", build.display())),
+        "{}",
+        o.out
+    );
+    let o = s.run("cleanup", &["run", "aur"], &[]);
+    assert_eq!(o.code, 0, "{}", o.events);
+    assert!(!build.exists());
 }
 
 #[test]

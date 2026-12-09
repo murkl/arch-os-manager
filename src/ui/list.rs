@@ -7,9 +7,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
-use super::draw::{cut, cut_front, put, width, wrap};
+use super::draw::{card, cut, cut_front, put, width, wrap};
 use super::input::Input;
-use super::{Ctx, Key, Nav, Tone};
+use super::{Ctx, Does, Key, Nav, Tone};
 use crate::i18n::t;
 
 /// What stands in the column before a label: every row has it, so labels line up on every page.
@@ -214,6 +214,7 @@ pub fn changes(pairs: &[(&str, &str)], arrow: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+#[derive(Debug, PartialEq)]
 pub enum Picked<I> {
     Used,
     Open(I),
@@ -251,6 +252,86 @@ impl<I> Default for List<I> {
             filterable: false,
             always: false,
             height: 0,
+        }
+    }
+}
+
+/// The answers to a yes or no question side by side as buttons of one width, no first, the one
+/// chosen filled. The arrows to the side and h, l choose, so up and down stay free to scroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NoYes {
+    yes: bool,
+}
+
+/// The space inside a button on each side of its label, and between the buttons.
+const PAD: usize = 2;
+
+impl NoYes {
+    /// The cursor on the answer given, as a program's default.
+    pub fn on(yes: bool) -> NoYes {
+        NoYes { yes }
+    }
+
+    pub fn key(&mut self, key: Key) -> Picked<bool> {
+        match key {
+            Key::Left | Key::Char('h') => self.yes = false,
+            Key::Right | Key::Char('l') => self.yes = true,
+            Key::Enter => return Picked::Open(self.yes),
+            _ => return Picked::Ignored,
+        }
+        Picked::Used
+    }
+
+    /// The keys of the question in a card.
+    pub fn hints() -> Vec<(&'static str, Does)> {
+        vec![
+            ("←→", Does::Choose),
+            ("⏎", Does::Answer),
+            ("esc", Does::Close),
+        ]
+    }
+
+    /// The question in a card over the page: what is asked, what follows, then the answers.
+    pub fn ask(&self, area: Rect, buf: &mut Buffer, question: &str, follows: &str, ctx: &Ctx) {
+        let s = &ctx.style;
+        let inner = card(area, buf, 8, ctx);
+        let line = |text, tone| {
+            let text = cut(text, inner.width as usize, s.glyphs.ellipsis);
+            (text, tone)
+        };
+        let lines = [
+            line(question, s.bold(Tone::Normal)),
+            line(follows, s.tone(Tone::Muted)),
+        ];
+        for (y, (text, style)) in (inner.y + 1..).zip(lines) {
+            put(buf, inner.x, y, &text, inner.width, style);
+        }
+        self.draw(buf, inner.x, inner.y + 4, ctx);
+    }
+
+    /// Inverted, so the fill takes the accent and the label the background in every theme and
+    /// on the console.
+    pub fn draw(&self, buf: &mut Buffer, x: u16, y: u16, ctx: &Ctx) {
+        use crate::i18n::t;
+        use ratatui::style::Modifier;
+        let s = &ctx.style;
+        let answers = [(false, t("No")), (true, t("Yes"))];
+        let inner = answers.iter().map(|(_, l)| width(l)).max().unwrap_or(0) + 2 * PAD;
+        // The first button starts where the text above does.
+        let mut at = x;
+        for (yes, label) in answers {
+            let left = (inner - width(label)) / 2;
+            let button = format!(
+                "{}{label}{}",
+                " ".repeat(left),
+                " ".repeat(inner - left - width(label))
+            );
+            let style = match yes == self.yes {
+                true => s.bold(Tone::Accent).add_modifier(Modifier::REVERSED),
+                false => s.tone(Tone::Normal),
+            };
+            let room = buf.area.right().saturating_sub(at);
+            at = put(buf, at, y, &button, room, style) + PAD as u16;
         }
     }
 }
@@ -454,7 +535,8 @@ impl<I: Clone + Ord> List<I> {
         let visible: Vec<usize> = (0..self.rows.len())
             .filter(|&i| shown[i] || (self.rows[i].heading && (!query_active || under(i))))
             .collect();
-        if !shown.contains(&true) {
+        // Without a filter the headings still stand, which may say why there is no row.
+        if !shown.contains(&true) && (query_active || !self.rows.iter().any(|r| r.heading)) {
             if query_active && y < area.bottom() {
                 put(
                     buf,
@@ -583,6 +665,35 @@ impl<I: Clone + Ord> List<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_and_yes_are_chosen_to_the_side_and_answered_with_enter() {
+        let mut answer = NoYes::default();
+        assert_eq!(answer.key(Key::Enter), Picked::Open(false));
+        assert_eq!(answer.key(Key::Right), Picked::Used);
+        assert_eq!(answer.key(Key::Enter), Picked::Open(true));
+        assert_eq!(answer.key(Key::Char('h')), Picked::Used);
+        assert_eq!(answer.key(Key::Enter), Picked::Open(false));
+        for key in [Key::Up, Key::Down, Key::Esc, Key::Backspace] {
+            assert_eq!(answer.key(key), Picked::Ignored, "{key:?}");
+        }
+    }
+
+    /// Two buttons of one width, the one chosen filled.
+    #[test]
+    fn the_answer_chosen_is_the_filled_button() {
+        use ratatui::style::Modifier;
+        let (app, _) = crate::ui::app::tests::app();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 30, 1));
+        NoYes::on(true).draw(&mut buf, 0, 0, &app.ctx);
+        let text: String = (0..30).map(|x| buf[(x, 0)].symbol().to_string()).collect();
+        assert_eq!(text.trim_end(), "  No       Yes");
+        let filled = |x: u16| buf[(x, 0)].modifier.contains(Modifier::REVERSED);
+        assert!(
+            (0..7).all(|x| !filled(x)) && (9..16).all(filled),
+            "{text:?}"
+        );
+    }
 
     #[test]
     fn changes_put_every_arrow_in_one_column() {

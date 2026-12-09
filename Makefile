@@ -3,7 +3,7 @@ SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 # Bash: the scripts the runtime runs and the tools.
-BASH_SCRIPTS  := $(wildcard scripts/*/*.sh tools/*.sh)
+BASH_SCRIPTS  := $(wildcard scripts/*.sh scripts/data/*.sh tools/*.sh)
 
 .PHONY: all build check secrets-check fmt fmt-check lint test aur-check run screenshots banner github clean
 
@@ -24,19 +24,23 @@ secrets-check:
 
 fmt:
 	cargo fmt
-	shfmt -w -i 4 $(BASH_SCRIPTS)
+	shfmt -w $(BASH_SCRIPTS)
 
 fmt-check:
 	cargo fmt --check
-	shfmt -d -i 4 $(BASH_SCRIPTS)
+	shfmt -d $(BASH_SCRIPTS)
 
 lint:
 	cargo clippy --all-targets --locked -- -D warnings
-	shellcheck -x -S style $(BASH_SCRIPTS)
+	shellcheck -S style $(BASH_SCRIPTS)
 	yamllint -s .
 	actionlint
 	zizmor --offline .github
 	msgfmt --check-format -o /dev/null locales/de.po
+	# smithay-clipboard is pinned to the release on winit's smithay-client-toolkit.
+	[ "$$(grep -c '^name = "smithay-client-toolkit"$$' Cargo.lock)" -eq 1 ]
+	# Check and release build in one image.
+	[ "$$(grep -h '^ *container:' .github/workflows/*.yml | sort -u | wc -l)" -eq 1 ]
 
 test:
 	cargo test --locked

@@ -38,7 +38,7 @@ impl Page for PacnewPage {
         if files.is_empty() {
             self.none.set(
                 vec![done(t("Every configuration is up to date."))],
-                vec![recheck(ctx)],
+                vec![recheck(ctx, op::PACNEW_LIST)],
             );
             self.none.draw(area, buf, ctx);
             return;
@@ -165,7 +165,11 @@ impl Page for FilePage {
         let target = target.to_string();
         // A .pacsave or .pacorig is the configuration as it was, which pacman saved.
         let saved = kind != "new";
-        let apply = |verb: crate::script::Op, label: &str, question: String, file: String| {
+        let apply = |verb: crate::script::Op,
+                     label: &str,
+                     name: &'static str,
+                     question: String,
+                     file: String| {
             let glyph = if verb == op::PACNEW_TAKE {
                 crate::ui::icon::TAKE
             } else {
@@ -173,15 +177,18 @@ impl Page for FilePage {
             };
             Act::new(label, move |ctx: &mut Ctx| {
                 Flow::Push(start(
-                    Job::new(verb, vec![file.clone()]).confirm(question.clone()),
+                    Job::new(verb, vec![file.clone()])
+                        .confirm(question.clone())
+                        .named(name),
                     ctx,
                 ))
             })
             .icon(glyph)
         };
-        let (take, taken, kept) = match saved {
+        let (take, took, taken, kept) = match saved {
             true => (
                 t("Restore the saved version"),
+                t("Restore"),
                 tf(
                     "Restore the saved version?\nReplaces {target}.",
                     &[("target", &target)],
@@ -190,6 +197,7 @@ impl Page for FilePage {
             ),
             false => (
                 t("Use the new version"),
+                t("Use"),
                 tf(
                     "Use the new version?\nReplaces {target}.",
                     &[("target", &target)],
@@ -198,7 +206,7 @@ impl Page for FilePage {
             ),
         };
         let mut acts = vec![
-            apply(op::PACNEW_TAKE, take, taken, self.file.clone()).unless(
+            apply(op::PACNEW_TAKE, take, took, taken, self.file.clone()).unless(
                 MERGE_ONLY
                     .contains(&target.as_str())
                     .then(|| t("merge required").to_string()),
@@ -206,18 +214,26 @@ impl Page for FilePage {
             apply(
                 op::PACNEW_KEEP,
                 t("Keep the current version"),
+                t("Keep"),
                 kept.to_string(),
                 self.file.clone(),
             ),
         ];
         let file = self.file.clone();
-        let meld = (!ctx.available(op::PACNEW_MERGE)).then(|| t("needs meld").to_string());
+        let tool = ctx.diff_tool();
+        let merge = match tool {
+            Some(tool) => tf("Merge in {tool}", &[("tool", &tool)]),
+            None => t("Merge").into(),
+        };
         acts.push(
-            Act::new(t("Merge in Meld"), move |ctx: &mut Ctx| {
-                Flow::Push(start(Job::new(op::PACNEW_MERGE, vec![file.clone()]), ctx))
+            Act::new(merge, move |ctx: &mut Ctx| {
+                Flow::Push(start(
+                    Job::new(op::PACNEW_MERGE, vec![file.clone()]).named(t("Merge")),
+                    ctx,
+                ))
             })
             .icon(crate::ui::icon::PACNEW)
-            .unless(meld),
+            .unless(tool.is_none().then(|| t("needs a diff tool").to_string())),
         );
         self.detail.set(body, acts);
         self.detail.draw(area, buf, ctx);
@@ -259,10 +275,29 @@ mod tests {
         assert!(!shown.contains("Replaces /etc/shadow."), "{shown}");
     }
 
+    /// The merge names the diff tool in use, and without one says what it needs.
+    #[test]
+    fn the_merge_names_its_diff_tool() {
+        for (tool, label) in [(Some("vim"), "Merge in vim"), (None, "needs a diff tool")] {
+            let (mut app, mut term) = app();
+            app.ctx.shared.features = Loaded::Ready(crate::data::features::Features::parse(
+                &tool.map_or(String::new(), |t| format!("{t}\tok\t1\n")),
+            ));
+            let page = FilePage {
+                file: "/etc/foo.conf.pacnew".into(),
+                diff: Fetch::new(|| Ok(String::new())),
+                detail: Detail::default(),
+            };
+            open(&mut app, Box::new(page));
+            let shown = screen(&mut app, &mut term);
+            assert!(shown.contains(label), "{shown}");
+        }
+    }
+
     /// The files are the ones pacnew.sh refuses to replace, both ways.
     #[test]
     fn merges_only_what_the_script_refuses_to_replace() {
-        let script = include_str!("../../../scripts/pacnew/pacnew.sh");
+        let script = include_str!("../../../scripts/pacnew.sh");
         let line = script
             .lines()
             .find(|l| l.contains("/etc/passwd |"))
@@ -296,6 +331,11 @@ mod tests {
         assert!(!shown.contains("new version"), "{shown}");
         press(&mut app, &[Key::Down, Key::Enter]);
         let shown = screen(&mut app, &mut term);
-        assert!(shown.contains("Deletes the saved version."), "{shown}");
+        assert!(
+            shown.contains("Deletes the saved version.")
+                && shown.contains("pacsave › Keep")
+                && !shown.contains("› Keep the"),
+            "{shown}"
+        );
     }
 }

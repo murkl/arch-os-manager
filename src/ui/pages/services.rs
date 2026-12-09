@@ -191,7 +191,7 @@ impl ServicePage {
                 other => other,
             };
             body.push(Block::Field(
-                t("Start").into(),
+                t("Autostart").into(),
                 enabled.to_string(),
                 Tone::Normal,
             ));
@@ -208,7 +208,12 @@ impl ServicePage {
                 ));
             }
             Loaded::Ready(_) => body.push(Block::Text(t("No log entries.").into(), Tone::Muted)),
-            _ => {}
+            Loaded::Loading if ctx.page_waited() => body.push(Block::Text(
+                format!("{}  {}", ctx.style.spinner(), t("Loading")),
+                Tone::Muted,
+            )),
+            Loaded::Failed(f) => body.push(Block::Text(f.headline(), Tone::Error)),
+            Loaded::Loading | Loaded::Missing(_) => {}
         }
         let (script, unit) = (
             if s.user {
@@ -273,6 +278,10 @@ impl Page for ServicePage {
     fn done(&mut self, _: &mut Ctx) -> Flow {
         self.log.receive();
         Flow::Stay
+    }
+
+    fn animating(&self, _: &Ctx) -> bool {
+        matches!(self.log.value, Loaded::Loading)
     }
 }
 
@@ -364,6 +373,40 @@ mod tests {
     }
 
     /// What the graphical session cannot do without asks first, opening on no.
+    /// The log says that it loads, and why it is missing once its read failed.
+    #[test]
+    fn the_log_shows_that_it_loads_and_that_it_failed() {
+        let (mut app, _) = app();
+        let unit = Service {
+            user: false,
+            unit: "sshd.service".into(),
+            description: "OpenSSH Daemon".into(),
+            active: "active".into(),
+            enabled: "enabled".into(),
+            session: false,
+        };
+        let failed = crate::script::Failure::new(op::SERVICES_LOG, "journal gone");
+        let headline = failed.headline();
+        let mut page = ServicePage::new(unit);
+        page.log = Fetch::new(move || Err(failed.clone()));
+        let area = Rect::new(0, 0, 60, 20);
+        let drawn = |page: &mut ServicePage, ctx: &mut Ctx| {
+            let mut buf = Buffer::empty(area);
+            page.draw(area, &mut buf, ctx);
+            (0..20)
+                .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(page.animating(&app.ctx));
+        assert!(drawn(&mut page, &mut app.ctx).contains("Loading"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while page.animating(&app.ctx) && std::time::Instant::now() < until {
+            page.log.receive();
+        }
+        assert!(drawn(&mut page, &mut app.ctx).contains(&headline));
+    }
+
     #[test]
     fn a_unit_the_session_needs_asks_before_it_stops() {
         let (mut app, mut term) = app();
@@ -381,8 +424,7 @@ mod tests {
         let asked = screen(&mut app, &mut term);
         assert!(asked.contains("Restart gdm?"), "{asked}");
         assert!(asked.contains("Ends the session."), "{asked}");
-        let no = asked.lines().find(|l| l.contains("No")).unwrap_or_default();
-        assert!(no.contains(app.ctx.style.glyphs.cursor), "{asked}");
+        assert_eq!(crate::ui::app::tests::filled(&term), "No", "{asked}");
         assert_eq!(
             warning("disable", "gdm").as_deref(),
             Some("Disable gdm?\nThe next boot has no graphical session.")

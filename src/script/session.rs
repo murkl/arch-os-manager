@@ -3,7 +3,7 @@
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{Mode, OFlags};
@@ -24,6 +24,21 @@ pub enum Event {
 
 /// What waits to be typed at most. More is dropped: the program does not read.
 const INPUT: usize = 64;
+
+/// Programs started that have not ended. The process outlives them, since a script writes its
+/// events and output to pipes only this process reads, and dies at the next write without it.
+static LIVE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Whether a program started here still runs.
+pub fn running() -> bool {
+    *LIVE.0.lock().unwrap() > 0
+}
+
+/// Waits until every program started here has ended.
+pub fn wait() {
+    let (count, ended) = &LIVE;
+    drop(ended.wait_while(count.lock().unwrap(), |n| *n > 0));
+}
 
 pub struct Session {
     master: Arc<OwnedFd>,
@@ -98,6 +113,7 @@ impl Session {
             });
         }
         let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
+        *LIVE.0.lock().unwrap() += 1;
         drop(cmd);
         drop((events_w, given));
 
@@ -110,6 +126,8 @@ impl Session {
                 Err(_) => 1,
             };
             sink(Event::Exit(code));
+            *LIVE.0.lock().unwrap() -= 1;
+            LIVE.1.notify_all();
         });
         Ok(session)
     }
@@ -121,8 +139,23 @@ impl Session {
     }
 
     /// Signals what runs in the foreground of the terminal, as the terminal itself would. A
-    /// program that reads ^C as a key of its own still receives it this way.
+    /// program that reads ^C as a key of its own still receives it this way. The interrupt
+    /// comes from the kernel, which sends no other signal but quit and stop: sudo is root's
+    /// and takes none of this user's.
     pub fn signal(&self, signal: rustix::process::Signal) {
+        // TIOCSIG of <asm-generic/ioctls.h>, which pty.c of the kernel serves on the master.
+        const TIOCSIG: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<i32>(b'T', 0x36);
+        if signal == rustix::process::Signal::INT {
+            // SAFETY: the opcode takes the number of a signal by value.
+            let sent = unsafe {
+                let number = signal.as_raw() as usize;
+                let number = rustix::ioctl::IntegerSetter::<TIOCSIG>::new_usize(number);
+                rustix::ioctl::ioctl(&*self.master, number)
+            };
+            if sent.is_ok() {
+                return;
+            }
+        }
         if let Ok(group) = rustix::termios::tcgetpgrp(&*self.master) {
             let _ = rustix::process::kill_process_group(group, signal);
         }
@@ -208,10 +241,6 @@ fn drain(events: &OwnedFd, pending: &mut Vec<u8>) -> bool {
     }
 }
 
-/// The command of a run, and what it is given at fd 4 and on. Only what elevates holds shutdown
-/// off: systemctl refuses a reboot while its caller's own lock blocks it. With the password held,
-/// sudo takes it from fd 4 and this program's renewal from fd 5, never from the terminal, where
-/// any program of the run could ask for it in sudo's words.
 fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
     while !bytes.is_empty() {
         match rustix::io::write(terminal, bytes) {
@@ -222,10 +251,14 @@ fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
     }
 }
 
+/// The command of a run, and what it is given at fd 4 and on. Only what elevates holds shutdown
+/// off: systemctl refuses a reboot while its caller's own lock blocks it. With the password held,
+/// sudo takes it from fd 4 and this program's renewal from fd 5, never from the terminal, where
+/// any program of the run could ask for it in sudo's words.
 fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<OwnedFd>), String> {
     let mut cmd = command(op, args)?;
     let mut given = Vec::new();
-    if op.meta().root {
+    if op.meta().sudo {
         cmd.env("SM_RUN", op.title());
         if let Some(password) = super::sudo::get() {
             cmd.env("SM_PASSWORD", "on");
@@ -323,24 +356,52 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut cmd = std::process::Command::new("bash");
         cmd.arg("-c").arg(
-            r#"trap 'exit 7' HUP; stty raw -isig; echo ready >&3; while :; do sleep 0.05; done"#,
+            r#"trap 'echo int >&3' INT; trap 'exit 7' HUP; stty raw -isig; echo ready >&3
+            while :; do sleep 0.05; done"#,
         );
         let session = Session::spawn(cmd, (24, 80), move |e| {
             let _ = tx.send(e);
         })
         .unwrap();
         let timeout = std::time::Duration::from_secs(10);
-        loop {
-            if matches!(rx.recv_timeout(timeout), Ok(Event::Script(s)) if s == "ready") {
+        let told = |line: &str| loop {
+            if matches!(rx.recv_timeout(timeout), Ok(Event::Script(s)) if s == line) {
                 break;
             }
-        }
+        };
+        told("ready");
+        session.signal(rustix::process::Signal::INT);
+        told("int");
         session.signal(rustix::process::Signal::HUP);
         loop {
             if let Event::Exit(code) = rx.recv_timeout(timeout).unwrap() {
                 return assert_eq!(code, 7);
             }
         }
+    }
+
+    /// With the interface gone the events and the output still find their reader, so the script
+    /// writes on and ends its work before the process does.
+    #[test]
+    fn the_process_waits_for_a_script_that_outlives_the_interface() {
+        let marker = std::env::temp_dir().join(format!("sm-live-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let mut cmd = std::process::Command::new("bash");
+        cmd.arg("-c").arg(format!(
+            "sleep 0.3; echo after >&3; echo output; touch '{}'",
+            marker.display()
+        ));
+        let session = Session::spawn(cmd, (24, 80), move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        drop(session);
+        assert!(running());
+        wait();
+        assert!(marker.exists());
+        let _ = std::fs::remove_file(&marker);
     }
 
     /// Closing the terminal hangs up on the foreground, and a script of lib.sh ignores that, so
@@ -367,7 +428,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2500));
             marker.exists()
         };
-        let lib = concat!(". '", env!("CARGO_MANIFEST_DIR"), "/scripts/lib/lib.sh'");
+        let lib = concat!(". '", env!("CARGO_MANIFEST_DIR"), "/scripts/lib.sh'");
         assert!(work(lib, "lib"), "the work of a script goes on");
         let bare = "operation() { op_x; }";
         assert!(!work(bare, "bare"), "else the hang-up ends it");

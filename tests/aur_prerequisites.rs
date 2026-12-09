@@ -5,7 +5,7 @@ use std::process::Command;
 fn check(body: &str) {
     let source = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/scripts/upgrade/prerequisites.sh"
+        "/scripts/data/upgrade-prerequisites.sh"
     );
     let output = Command::new("bash")
         .args(["--noprofile", "--norc", "-eu", "-o", "pipefail", "-c"])

@@ -22,6 +22,8 @@ optdepends=(
     'fwupd: updates the firmware of the device'
     'libnotify: desktop notifications about new updates'
     'meld: merges configuration updates side by side'
+    'kdiff3: merges configuration updates side by side'
+    'vim: merges configuration updates in the terminal'
 )
 provides=('system-manager')
 conflicts=('system-manager')

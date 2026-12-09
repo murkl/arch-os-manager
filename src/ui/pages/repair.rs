@@ -29,19 +29,19 @@ impl RepairPage {
         let repairs = [
             Repair {
                 op: op::REPAIR_RUN,
-                name: t("Repair the package management"),
+                name: t("Package management"),
                 icon: icon::REPAIR,
                 note: t("Removes a stale lock, updates the keyring and the system."),
             },
             Repair {
                 op: op::REPAIR_KEYRING,
-                name: t("Recreate the keyring"),
+                name: t("Keyring"),
                 icon: icon::KEYRING,
                 note: t("Rebuilds the keyring from the keyring packages."),
             },
             Repair {
                 op: op::REPAIR_FILES,
-                name: t("Check the package files"),
+                name: t("Package files"),
                 icon: icon::VERIFY,
                 note: t("Finds packages with missing or altered files."),
             },
@@ -99,7 +99,7 @@ mod tests {
         press(&mut app, &[Key::Down, Key::Down, Key::Enter]);
         let shown = screen(&mut app, &mut term);
         assert!(
-            shown.contains("Repair › Check the package files"),
+            shown.contains("Repair › Package files"),
             "the header names the action, not the step: {shown}"
         );
     }
@@ -117,17 +117,14 @@ mod tests {
                 .position(|l| l.contains(text))
                 .unwrap_or_else(|| panic!("{text}: {shown}"))
         };
-        assert_eq!(
-            at("Removes a stale lock"),
-            at("Repair the package management") + 1
-        );
-        assert_eq!(at("Rebuilds the keyring"), at("Recreate the keyring") + 1);
-        assert_eq!(at("Finds packages"), at("Check the package files") + 1);
+        assert_eq!(at("Removes a stale lock"), at("Package management") + 1);
+        assert_eq!(at("Rebuilds the keyring"), at("Keyring") + 1);
+        assert_eq!(at("Finds packages"), at("Package files") + 1);
         press(&mut app, &[Key::Down]);
         let shown = screen(&mut app, &mut term);
         let row = shown
             .lines()
-            .find(|l| l.contains("Recreate the keyring"))
+            .find(|l| l.contains("Keyring"))
             .unwrap_or_default();
         assert!(row.contains(app.ctx.style.glyphs.cursor), "{shown}");
     }

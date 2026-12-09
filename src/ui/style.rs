@@ -43,6 +43,7 @@ pub struct Glyphs {
     pub mark: &'static str,
     /// The keys as the footer names them: up and down, enter, page up and down.
     pub up_down: &'static str,
+    pub left_right: &'static str,
     pub enter: &'static str,
     pub page_keys: &'static str,
     /// What stands for a typed letter of a password.
@@ -71,6 +72,7 @@ pub static UNICODE: Glyphs = Glyphs {
     scroll: ["│", "┃"],
     mark: super::icon::CHECK,
     up_down: "↑↓",
+    left_right: "←→",
     enter: "⏎",
     page_keys: "⇞⇟",
     mask: "•",
@@ -96,6 +98,7 @@ pub static ASCII: Glyphs = Glyphs {
     scroll: ["|", "#"],
     mark: "+",
     up_down: "up/down",
+    left_right: "left/right",
     enter: "enter",
     page_keys: "pgup/pgdn",
     mask: "*",

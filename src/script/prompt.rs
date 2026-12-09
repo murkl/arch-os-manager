@@ -134,6 +134,13 @@ pub fn declined(line: &str) -> bool {
     })
 }
 
+/// Whether a finished line is a yes or no question, with its answer or without one.
+pub fn answered(line: &str) -> bool {
+    let line = line.trim_end();
+    let asks = |q: &str| matches!(Prompt::detect(q, &[]), Some(Prompt::YesNo { .. }));
+    asks(line) || line.rsplit_once(' ').is_some_and(|(q, _)| asks(q))
+}
+
 fn translate(q: &str) -> String {
     let q = q.trim();
     if let Some(rest) = q.strip_prefix("Replace ")

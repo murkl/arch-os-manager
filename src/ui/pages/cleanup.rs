@@ -55,7 +55,7 @@ fn removes(plan: &Plan, ctx: &Ctx) -> Vec<Part> {
     parts(plan, ctx)
         .into_iter()
         .filter(|p| ctx.settings.cleans(*p) && plan.ready(*p))
-        .filter(|p| plan.bytes(*p).is_none_or(|b| b > 0))
+        .filter(|p| plan.any(*p).unwrap_or(true))
         .collect()
 }
 
@@ -153,7 +153,7 @@ impl Page for CleanupPage {
             .iter()
             .map(|&p| {
                 let marked = ctx.settings.cleans(p);
-                let counts = marked && plan.ready(p) && plan.bytes(p).is_some_and(|b| b > 0);
+                let counts = marked && plan.ready(p) && plan.any(p) == Some(true);
                 let tone = if counts { Tone::Normal } else { Tone::Muted };
                 Row::new(Item::Part(p), label(p))
                     .detail(size(&plan, p), tone)
@@ -202,15 +202,22 @@ impl Page for CleanupPage {
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        let enter = match self.list.selected().and_then(|r| r.id) {
-            Some(Item::Remove) => Does::Run,
-            _ => Does::Mark,
+        let does = match self.list.selected().and_then(|r| r.id) {
+            Some(Item::Remove) => ("⏎", Does::Run),
+            _ => ("tab", Does::Mark),
         };
-        vec![("↑↓", Does::Choose), ("⏎", enter), ("esc", Does::Back)]
+        vec![("↑↓", Does::Choose), does, ("esc", Does::Back)]
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.list.key(key) {
+        let picked = match key {
+            Key::Tab => match self.list.selected().and_then(|r| r.id) {
+                Some(part @ Item::Part(_)) => Picked::Open(part),
+                _ => Picked::Used,
+            },
+            key => self.list.key(key),
+        };
+        match picked {
             Picked::Open(Item::Part(part)) => {
                 let marked = ctx.settings.cleans(part);
                 ctx.settings.set_cleans(part, !marked);
@@ -231,7 +238,12 @@ impl Page for CleanupPage {
                     &[("parts", &names.join(", "))],
                 );
                 let args = removes.iter().map(|p| p.id().to_string()).collect();
-                Flow::Push(start(Job::new(op::CLEANUP_RUN, args).confirm(text), ctx))
+                Flow::Push(start(
+                    Job::new(op::CLEANUP_RUN, args)
+                        .confirm(text)
+                        .named(t("Remove")),
+                    ctx,
+                ))
             }
             Picked::Used => Flow::Stay,
             Picked::Ignored => Flow::Ignored,
@@ -274,6 +286,17 @@ mod tests {
             "\n",
             "podman\tfailed\n",
         ))
+    }
+
+    /// A package without files of its own, as a meta package, has no size and is removed all
+    /// the same.
+    #[test]
+    fn an_unneeded_package_of_no_size_is_still_removed() {
+        let (mut app, _) = app();
+        example(&mut app);
+        let plan = Plan::parse("orphan\texample-meta\t0.00 B\n");
+        assert!(removes(&plan, &app.ctx).contains(&Part::Orphans));
+        assert!(!removes(&Plan::parse(""), &app.ctx).contains(&Part::Orphans));
     }
 
     #[test]
@@ -331,11 +354,11 @@ mod tests {
             shown.contains("1 unused image: example/dev:latest."),
             "{shown}"
         );
-        assert!(shown.contains("⏎ mark"), "{shown}");
+        assert!(shown.contains("tab mark"), "{shown}");
     }
 
     #[test]
-    fn enter_marks_a_part_in_the_settings_and_the_action_takes_the_marked() {
+    fn tab_or_enter_marks_a_part_in_the_settings_and_the_action_takes_the_marked() {
         let (mut app, mut term) = app();
         example(&mut app);
         app.ctx.shared.cleanup = Loaded::Ready(engines());
@@ -348,12 +371,16 @@ mod tests {
         let shown = screen(&mut app, &mut term);
         let remove = shown.lines().find(|l| l.contains("Remove now")).unwrap();
         assert!(remove.ends_with("2.8 GiB"), "{shown}");
-        press(&mut app, &[Key::Up, Key::Enter]);
+        press(&mut app, &[Key::Up]);
+        assert!(screen(&mut app, &mut term).contains("tab mark"));
+        press(&mut app, &[Key::Tab]);
         assert!(!app.ctx.settings.cleans(Part::Flatpak));
         press(&mut app, &[Key::End, Key::Enter]);
         let shown = screen(&mut app, &mut term);
         assert!(
-            shown.contains("Permanently removes: Unneeded packages, Package cache, Docker images."),
+            shown.contains("Permanently removes: Unneeded packages, Package cache, Docker images.")
+                && shown.contains("Clean up › Remove")
+                && !shown.contains("› Remove now"),
             "the podman that did not answer stays out: {shown}"
         );
     }

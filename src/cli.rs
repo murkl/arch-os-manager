@@ -12,50 +12,42 @@ use crate::settings::Settings;
 use crate::state::State;
 use crate::ui::Target;
 
+/// The pages the command line opens, as the help names them.
 pub const PAGES: [&str; 12] = [
     "upgrade", "news", "packages", "services", "log", "cleanup", "pacnew", "mirrors", "firmware",
     "repair", "settings", "features",
 ];
 
-/// The command line in two groups, each row an argument and what it does. The help and the
-/// about page show them.
-pub fn commands() -> [(&'static str, Vec<(&'static str, String)>); 2] {
+/// The command line under its heading, each row a command and what it does. The help and the
+/// about page show it. An option of a command stands in what it does, so the command fits the
+/// label column of the page.
+pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
     let s = |text: &str| text.to_string();
-    [
+    let rows = vec![
+        ("system-manager", s("[--window] [<page>]")),
+        ("<page>", PAGES.join(", ")),
         (
-            t("Interface"),
-            vec![
-                ("system-manager", s("[--window] [<page>]")),
-                ("<page>", PAGES.join(", ")),
-            ],
+            "system-manager check",
+            s(t("Lists pending updates. Exits with 2 if there are none.")),
         ),
         (
-            t("Commands"),
-            vec![
-                ("init", s(t("Sets up the menu entry and the notification"))),
-                (
-                    "check",
-                    s(t("Prints pending updates (exit code 2 without any)")),
-                ),
-                (
-                    "notify [--new]",
-                    s(t("Announces pending updates, with --new only new ones")),
-                ),
-            ],
+            "system-manager notify",
+            s(t(
+                "Notifies about pending updates. With --new, only about new ones.",
+            )),
         ),
-    ]
+    ];
+    (t("Commands"), rows)
 }
 
 fn help() -> String {
-    let mut help = String::new();
-    for (title, rows) in commands() {
-        help += &format!("{title}\n");
-        for (arg, what) in rows {
-            help += &format!("  {arg:<16} {what}\n");
-        }
-        help += "\n";
+    let (title, rows) = commands();
+    let width = rows.iter().map(|(arg, _)| arg.len()).max().unwrap_or(0) + 2;
+    let mut help = format!("{title}\n");
+    for (arg, what) in rows {
+        help += &format!("  {arg:<width$} {what}\n");
     }
-    help
+    help + "\n"
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,9 +74,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
             "init" => command = Some("init"),
             "check" => command = Some("check"),
             "notify" => command = Some("notify"),
-            page => match Target::from_id(page) {
-                Some(t) => target = Some(t),
-                None => return Err(format!("unknown argument {page}")),
+            page => match PAGES.contains(&page).then(|| Target::from_id(page)) {
+                Some(Some(t)) => target = Some(t),
+                _ => return Err(format!("unknown argument {page}")),
             },
         }
     }
@@ -114,7 +106,7 @@ pub fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Ask::Version) => {
-            println!("system-manager {}", crate::version::version());
+            println!("system-manager {}", crate::version());
             return ExitCode::SUCCESS;
         }
         Ok(Ask::Start {
@@ -155,7 +147,7 @@ pub fn main() -> ExitCode {
     }
     crate::info!(
         "start {} {:?}",
-        crate::version::version(),
+        crate::version(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
     let code = match command {
@@ -182,6 +174,8 @@ pub fn main() -> ExitCode {
             }
         }
     };
+    // The interface stays with a run it left. Whatever still runs ends its work first.
+    script::wait();
     // What was chosen right before quitting may still be on its way to the disk.
     if !crate::ui::settle(WRITES) {
         crate::warn!(
@@ -432,15 +426,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_help_lines_up_every_description_under_its_group() {
+    fn the_help_lines_up_every_description() {
         let help = help();
         let rows: Vec<&str> = help.lines().filter(|l| l.starts_with("  ")).collect();
-        assert!(rows.len() == 5, "{help}");
+        assert_eq!(rows.len(), 4, "{help}");
         for line in rows {
-            let (name, text) = line.split_at(19);
+            let (name, text) = line.split_at(26);
             assert!(name.ends_with(' ') && !text.starts_with(' '), "{line:?}");
         }
-        assert!(help.starts_with("Interface\n  system-manager   [--window] [<page>]\n"));
+        assert!(help.starts_with("Commands\n  system-manager    "));
+        assert!(
+            help.contains(
+                "\n  system-manager notify   Notifies about pending updates. With --new,"
+            )
+        );
         assert!(!help.contains("--version"));
     }
 
@@ -472,6 +471,8 @@ mod tests {
             Err("--new goes with notify".into())
         );
         assert_eq!(ask(&["neews"]), Err("unknown argument neews".into()));
+        // Only the pages the help names, no row of a page such as the restart.
+        assert_eq!(ask(&["reboot"]), Err("unknown argument reboot".into()));
         for page in PAGES {
             assert!(Target::from_id(page).is_some(), "{page}");
         }

@@ -10,11 +10,12 @@ use ratatui::layout::Rect;
 use super::features::FeaturesPage;
 use crate::i18n::{self, Lang, t, tf};
 use crate::script::{self, Failure, op};
-use crate::settings::{AUR_HELPERS, NOTIFY, OUTPUT};
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::icon;
+use crate::ui::list::{Lead, List, Picked, Row, draw_row};
 use crate::ui::target::{SETTINGS, Target};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Style, Tone};
 
@@ -50,16 +51,21 @@ impl SettingsPage {
                 let (text, tone) = on_off(ctx.settings.usage.unwrap_or(true));
                 (text.into(), tone, false)
             }
-            Target::Status => {
-                let (text, tone) = on_off(ctx.settings.status.unwrap_or(true));
-                (text.into(), tone, false)
-            }
-            Target::AurHelper => {
-                let helper = script::aur().unwrap_or_else(|| t("none").into());
-                let text = if ctx.settings.aur_helper.is_none() {
-                    tf("{helper}, automatic", &[("helper", &helper)])
+            Target::Status => (
+                status_label(ctx.settings.status()).0.into(),
+                Tone::Muted,
+                false,
+            ),
+            Target::AurHelper | Target::DiffTool => {
+                let (value, chosen) = match target {
+                    Target::AurHelper => (script::aur(), &ctx.settings.aur_helper),
+                    _ => (ctx.diff_tool().map(str::to_string), &ctx.settings.diff_tool),
+                };
+                let value = value.unwrap_or_else(|| t("none").into());
+                let text = if chosen.is_none() {
+                    tf("{name}, automatic", &[("name", &value)])
                 } else {
-                    helper
+                    value
                 };
                 (text, Tone::Muted, false)
             }
@@ -127,15 +133,16 @@ impl SettingsPage {
         if self.applying.is_some() {
             return;
         }
-        let on = ctx.settings.app_menu.unwrap_or(true);
-        ctx.settings.app_menu = crate::settings::switch(!on);
+        crate::settings::flip(&mut ctx.settings.app_menu);
         ctx.save_settings();
         let Some(features) = ctx.features().cloned() else {
             return;
         };
         let settings = ctx.settings.clone();
         self.failed = None;
-        let task = Task::start(ctx, move || crate::integration::apply(&settings, &features));
+        let task = Task::start(ctx, move || {
+            crate::ui::fetch::ordered(move || crate::integration::apply(&settings, &features))
+        });
         self.applying = Some((Instant::now(), task));
     }
 }
@@ -154,6 +161,15 @@ fn label(every: &str) -> &'static str {
         "daily" => t("every day"),
         "weekly" => t("every week"),
         _ => t("off"),
+    }
+}
+
+/// What a choice of `STATUS` is called, and what it shows.
+fn status_label(shown: &str) -> (&'static str, &'static str) {
+    match shown {
+        "important" => (t("Important"), t("updates, warnings and errors")),
+        "none" => (t("Off"), ""),
+        _ => (t("All"), ""),
     }
 }
 
@@ -237,9 +253,12 @@ impl Page for SettingsPage {
             Picked::Ignored => return Flow::Ignored,
         };
         match target {
-            t @ (Target::Language | Target::Theme | Target::AurHelper | Target::Output) => {
-                Flow::Push(choice(t, ctx))
-            }
+            t @ (Target::Language
+            | Target::Theme
+            | Target::AurHelper
+            | Target::DiffTool
+            | Target::Output
+            | Target::Status) => Flow::Push(choice(t, ctx)),
             Target::Notifications | Target::Desktop if target.lacks(ctx).is_some() => Flow::Stay,
             Target::Notifications
                 if ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY) =>
@@ -252,21 +271,13 @@ impl Page for SettingsPage {
                 Flow::Stay
             }
             Target::Usage => {
-                let on = ctx.settings.usage.unwrap_or(true);
-                ctx.settings.usage = crate::settings::switch(!on);
-                ctx.save_settings();
-                Flow::Stay
-            }
-            Target::Status => {
-                let on = ctx.settings.status.unwrap_or(true);
-                ctx.settings.status = crate::settings::switch(!on);
+                crate::settings::flip(&mut ctx.settings.usage);
                 ctx.save_settings();
                 Flow::Stay
             }
             // The check, the update and the notification follow at once.
             Target::Flatpak => {
-                let on = !ctx.settings.flatpak.unwrap_or(true);
-                ctx.settings.flatpak = crate::settings::switch(on);
+                crate::settings::flip(&mut ctx.settings.flatpak);
                 script::configure(&ctx.settings, ctx.features());
                 ctx.reload();
                 ctx.save_settings();
@@ -274,8 +285,7 @@ impl Page for SettingsPage {
             }
             Target::AurScreening => Flow::Push(screening::open()),
             Target::AurReview => {
-                let on = !ctx.settings.aur_review.unwrap_or(true);
-                ctx.settings.aur_review = crate::settings::switch(on);
+                crate::settings::flip(&mut ctx.settings.aur_review);
                 script::configure(&ctx.settings, ctx.features());
                 ctx.save_settings();
                 Flow::Stay
@@ -348,14 +358,34 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
                 .collect(),
             ctx.settings.output().into(),
         ),
+        Target::Status => (
+            STATUS
+                .iter()
+                .map(|shown| {
+                    let (name, does) = status_label(shown);
+                    Row::new(shown.to_string(), name).detail(does, Tone::Muted)
+                })
+                .collect(),
+            ctx.settings.status().into(),
+        ),
         _ => {
+            let (tools, automatic, chosen) = match target {
+                Target::DiffTool => (
+                    &DIFF_TOOLS[..],
+                    t("first installed"),
+                    &ctx.settings.diff_tool,
+                ),
+                _ => (
+                    &AUR_HELPERS[..],
+                    t("paru, else yay"),
+                    &ctx.settings.aur_helper,
+                ),
+            };
             let installed = |h: &str| ctx.features().is_some_and(|f| f.ok(h));
             let broken = |h: &str| ctx.features().is_some_and(|f| f.broken(h));
-            let mut rows = vec![
-                Row::new("auto".to_string(), t("Automatic"))
-                    .detail(t("paru, else yay"), Tone::Muted),
-            ];
-            rows.extend(AUR_HELPERS.iter().map(|h| {
+            let mut rows =
+                vec![Row::new("auto".to_string(), t("Automatic")).detail(automatic, Tone::Muted)];
+            rows.extend(tools.iter().map(|h| {
                 let (text, tone) = if installed(h) {
                     (t("installed"), Tone::Ok)
                 } else if broken(h) {
@@ -367,14 +397,10 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
                     .detail(text, tone)
                     .dim(!installed(h))
             }));
-            rows.push(Row::new("none".to_string(), t("None")).detail(t("no AUR"), Tone::Muted));
-            (
-                rows,
-                ctx.settings
-                    .aur_helper
-                    .clone()
-                    .unwrap_or_else(|| "auto".into()),
-            )
+            if target == Target::AurHelper {
+                rows.push(Row::new("none".to_string(), t("None")).detail(t("no AUR"), Tone::Muted));
+            }
+            (rows, chosen.clone().unwrap_or_else(|| "auto".into()))
         }
     };
     let rows = rows
@@ -421,6 +447,8 @@ impl ChoicePage {
             Target::Output => {
                 ctx.settings.output = (id != OUTPUT[0]).then(|| id.to_string());
             }
+            Target::Status => ctx.settings.status = (id != STATUS[0]).then(|| id.to_string()),
+            Target::DiffTool => ctx.settings.diff_tool = (id != "auto").then(|| id.to_string()),
             _ => {
                 ctx.settings.aur_helper = (id != "auto").then(|| id.to_string());
                 ctx.reload();
@@ -502,59 +530,51 @@ impl Page for AboutPage {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        let path = |p: std::path::PathBuf| p.display().to_string();
-        let field = |label: &str, value: String| Block::Field(label.into(), value, Tone::Normal);
-        let mut body = Vec::new();
+        use crate::paths;
+        let lead = |icon| Lead::Icon(icon, Tone::Muted);
+        let fact = |icon, label: &str, value: String| Block::Fact(lead(icon), label.into(), value);
+        let mut body = vec![Block::Heading(t("System").into())];
         if let Some(sys) = ctx.shared.system.ready() {
-            body.push(field(t("Kernel"), sys.kernel.clone()));
+            body.push(fact(icon::KERNEL, t("Kernel"), sys.kernel.clone()));
             if let Some(desktop) = &sys.desktop {
                 let session = sys.session.as_deref().map(|kind| {
                     let mut kind = kind.to_string();
                     kind[..1].make_ascii_uppercase();
                     format!(" {} {kind}", ctx.style.glyphs.separator)
                 });
-                body.push(field(
+                body.push(fact(
+                    icon::DESKTOP,
                     t("Desktop"),
                     format!("{desktop}{}", session.unwrap_or_default()),
                 ));
             }
-            body.push(field("Pacman", sys.pacman.clone()));
+            body.push(fact(icon::PACKAGE, "Pacman", sys.pacman.clone()));
             if let Some(booted) = sys.booted {
-                let local = booted.to_zoned(jiff::tz::TimeZone::system());
-                body.push(field(
+                let local = booted.to_zoned_datetime(crate::data::zone().clone());
+                body.push(fact(
+                    icon::BOOT,
                     t("Booted"),
                     local.strftime("%Y-%m-%d %H:%M").to_string(),
                 ));
             }
-            body.push(Block::Blank);
         }
-        body.extend([
-            Block::Field(
-                t("Version").into(),
-                crate::version::version().into(),
-                Tone::Normal,
-            ),
-            field(t("Project"), env!("CARGO_PKG_REPOSITORY").into()),
-            Block::Field(
-                t("Settings").into(),
-                path(crate::paths::settings()),
-                Tone::Normal,
-            ),
-            Block::Field(
-                t("Own themes").into(),
-                path(crate::paths::themes()),
-                Tone::Normal,
-            ),
-            Block::Field(t("Log").into(), path(crate::paths::log()), Tone::Normal),
-        ]);
-        for (title, rows) in crate::cli::commands() {
-            body.push(Block::Blank);
-            body.push(Block::Heading(title.into()));
-            body.extend(
-                rows.into_iter()
-                    .map(|(arg, what)| Block::Field(arg.into(), what, Tone::Normal)),
-            );
-        }
+        // The paths name their files, so they stand without labels.
+        body.extend([Block::Blank, Block::Heading(t("Files").into())]);
+        body.extend(
+            [
+                (icon::SETTINGS, paths::settings()),
+                (icon::THEME, paths::themes()),
+                (icon::LOG, paths::log()),
+            ]
+            .map(|(icon, p)| Block::Note(lead(icon), paths::shown(&p), Tone::Normal)),
+        );
+        // The command line as --help prints it.
+        let (title, rows) = crate::cli::commands();
+        body.extend([Block::Blank, Block::Heading(title.into())]);
+        body.extend(
+            rows.into_iter()
+                .map(|(arg, what)| Block::Field(arg.into(), what, Tone::Normal)),
+        );
         if let Some(e) = &ctx.settings_error {
             body.push(Block::Blank);
             body.push(Block::Text(
@@ -569,7 +589,19 @@ impl Page for AboutPage {
             ));
         }
         self.detail.set(body, Vec::new());
-        self.detail.draw(area, buf, ctx);
+        // The project closes the page, a blank line above it.
+        let project = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://");
+        let body = Rect {
+            height: area.height.saturating_sub(2),
+            ..area
+        };
+        self.detail.draw(body, buf, ctx);
+        if area.height > 2 {
+            let lead = (lead(icon::PROJECT), ctx.style.glyphs.icons);
+            let label = [(project, ctx.style.tone(Tone::Muted))];
+            let y = area.bottom() - 1;
+            draw_row(buf, area, y, lead, &label, (&[], false), ctx);
+        }
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
@@ -607,6 +639,41 @@ mod tests {
         assert!(!page.animating(&app.ctx));
     }
 
+    /// Each name once on the page: the version stays in the footer. The command line stands as
+    /// --help prints it.
+    #[test]
+    fn the_about_page_names_each_thing_once() {
+        let (mut app, mut term) = crate::ui::app::tests::app();
+        crate::ui::app::tests::example(&mut app);
+        crate::ui::app::tests::open(&mut app, Box::new(AboutPage::new()));
+        let shown = crate::ui::app::tests::screen(&mut app, &mut term);
+        assert_eq!(shown.matches(crate::version()).count(), 1, "{shown}");
+        assert!(!shown.contains("https://"), "{shown}");
+        // What a row says wraps under itself, so it reads joined, word by word.
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (title, rows) = crate::cli::commands();
+        let mut rest = words(&shown);
+        rest = rest
+            .split_once(&format!(" {title} "))
+            .map_or("", |(_, r)| r)
+            .into();
+        for (arg, what) in rows {
+            let row = words(&format!("{arg} {what}"));
+            assert!(rest.starts_with(&row), "{arg}: {shown}");
+            rest = rest[row.len()..].trim_start().into();
+        }
+        let lines: Vec<&str> = shown
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(
+            lines[lines.len() - 2],
+            format!("{}  github.com/murkl/arch-os-manager", icon::PROJECT),
+            "{shown}"
+        );
+    }
+
     #[test]
     fn only_the_app_menu_entry_waits_while_it_is_put_in_place() {
         let (app, _) = crate::ui::app::tests::app();
@@ -637,7 +704,6 @@ mod tests {
         let shown = screen(&mut app, &mut term);
         let row = shown.lines().find(|l| l.contains("AUR review"));
         assert!(row.is_some_and(|r| r.ends_with("off")), "{shown}");
-        script::set_aur_review(true);
     }
 
     /// A helper that no longer starts says so where the helper is chosen.
@@ -677,6 +743,28 @@ mod tests {
         assert_eq!(app.ctx.settings.aur_helper, None);
         let shown = screen(&mut app, &mut term);
         assert!(shown.contains("Optional packages"), "{shown}");
+    }
+
+    /// The diff tool chosen is stored, out of the ones there are and with no way to go without.
+    #[test]
+    fn the_diff_tool_chosen_is_stored() {
+        use crate::ui::app::tests::{app, open, press, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.features = Loaded::Ready(crate::data::features::Features::parse(
+            "paru\tok\t2\nmeld\tok\t3.22-1\nkdiff3\tmissing\nvim\tok\t9.1-1\n",
+        ));
+        let page = choice(Target::DiffTool, &mut app.ctx);
+        open(&mut app, page);
+        let shown = screen(&mut app, &mut term);
+        let row = |name: &str| {
+            let row = shown.lines().find(|l| l.trim_start().contains(name));
+            row.unwrap_or_default()
+        };
+        assert!(row("Automatic").ends_with("first installed"), "{shown}");
+        assert!(row("kdiff3").ends_with("not installed"), "{shown}");
+        assert!(!shown.contains("None"), "{shown}");
+        press(&mut app, &[Key::Down, Key::Down, Key::Down, Key::Enter]);
+        assert_eq!(app.ctx.settings.diff_tool.as_deref(), Some("vim"));
     }
 
     /// What the system does not offer opens from nowhere, the search and the command line included.
@@ -888,37 +976,48 @@ mod tests {
     }
 
     #[test]
-    fn the_status_switch_clears_the_right_of_the_start_page_and_back() {
+    fn the_status_choice_keeps_the_right_of_the_start_page_all_important_or_clear() {
         use crate::ui::app::tests::{app, example, open, press, screen};
         let (mut app, mut term) = app();
         example(&mut app);
-        let update = |shown: &str| {
-            let row = shown
-                .lines()
-                .find(|l| l.contains("Update"))
-                .unwrap_or_default();
+        let row = |shown: &str, name: &str| {
+            let row = shown.lines().find(|l| l.contains(name)).unwrap_or_default();
             row.trim_end().to_string()
         };
-        assert!(update(&screen(&mut app, &mut term)).ends_with("updates"));
-        for page in Target::Status.open(&mut app.ctx) {
-            open(&mut app, page);
-        }
-        screen(&mut app, &mut term);
-        press(&mut app, &[Key::Enter]);
-        assert_eq!(app.ctx.settings.status, Some(false));
-        let shown = screen(&mut app, &mut term);
-        let row = shown.lines().find(|l| l.contains("Main menu status"));
-        assert!(row.is_some_and(|r| r.ends_with("off")), "{shown}");
+        type Term = ratatui::Terminal<ratatui::backend::TestBackend>;
+        let choose = |app: &mut crate::ui::App, term: &mut Term, keys: &[Key]| {
+            for page in Target::Status.open(&mut app.ctx) {
+                open(app, page);
+            }
+            screen(app, term);
+            press(app, keys);
+            screen(app, term)
+        };
+        let shown = choose(&mut app, &mut term, &[Key::Down, Key::Enter]);
+        assert_eq!(app.ctx.settings.status.as_deref(), Some("important"));
+        assert!(
+            row(&shown, "Main menu status").ends_with("Important"),
+            "{shown}"
+        );
         press(&mut app, &[Key::Esc]);
         let shown = screen(&mut app, &mut term);
-        assert!(update(&shown).ends_with("Update"), "{shown}");
-        for page in Target::Status.open(&mut app.ctx) {
-            open(&mut app, page);
-        }
-        screen(&mut app, &mut term);
-        press(&mut app, &[Key::Enter, Key::Esc]);
-        assert_eq!(app.ctx.settings.status, None, "on is the default");
-        assert!(update(&screen(&mut app, &mut term)).ends_with("updates"));
+        assert!(row(&shown, "Update").ends_with("updates"), "{shown}");
+        assert!(row(&shown, "Services").ends_with("failed"), "{shown}");
+        assert!(row(&shown, "Packages").ends_with("Packages"), "{shown}");
+
+        choose(&mut app, &mut term, &[Key::Down, Key::Enter, Key::Esc]);
+        assert_eq!(app.ctx.settings.status.as_deref(), Some("none"));
+        let shown = screen(&mut app, &mut term);
+        assert!(row(&shown, "Update").ends_with("Update"), "{shown}");
+
+        choose(
+            &mut app,
+            &mut term,
+            &[Key::Up, Key::Up, Key::Enter, Key::Esc],
+        );
+        assert_eq!(app.ctx.settings.status, None, "all is the default");
+        let shown = screen(&mut app, &mut term);
+        assert!(row(&shown, "Packages").ends_with("1284"), "{shown}");
     }
 
     #[test]

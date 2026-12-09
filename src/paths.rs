@@ -34,6 +34,22 @@ pub fn news_archive() -> PathBuf {
     home().join("news.json")
 }
 
+/// A path for people, the home as `~`.
+pub fn shown(path: &std::path::Path) -> String {
+    tilde(path, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home
+        .filter(|h| h.is_absolute())
+        .and_then(|h| path.strip_prefix(h).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 static PROGRAM: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 /// This program where it lay at the start. An update replaces the file while it runs, and the
@@ -67,6 +83,27 @@ pub fn write_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_shows_as_a_tilde() {
+        let home = Some(std::path::Path::new("/home/user"));
+        let shown = |p: &str| tilde(std::path::Path::new(p), home);
+        assert_eq!(
+            shown("/home/user/.arch-os/settings.yaml"),
+            "~/.arch-os/settings.yaml"
+        );
+        assert_eq!(shown("/home/user"), "~");
+        assert_eq!(shown("/home/username/x"), "/home/username/x");
+        assert_eq!(shown("/tmp/x"), "/tmp/x");
+        assert_eq!(
+            tilde(
+                std::path::Path::new("/tmp/x"),
+                Some(std::path::Path::new(""))
+            ),
+            "/tmp/x"
+        );
+        assert_eq!(tilde(std::path::Path::new("/tmp/x"), None), "/tmp/x");
+    }
 
     /// Whichever test asks first, none writes into the real home.
     #[test]

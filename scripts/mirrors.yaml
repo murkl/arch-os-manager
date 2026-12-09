@@ -1,0 +1,22 @@
+ops:
+  list:
+    title: Reading the mirror list
+  rank:
+    title: Ranking the mirrors
+    sudo: true
+    needs: [reflector]
+  read:
+    title: Reading the mirror list
+  save:
+    title: Saving the mirror list
+    sudo: true
+errors:
+  10: |
+    Mirrors not ranked
+    No internet connection.
+  11: |
+    reflector failed
+    journalctl -u reflector
+  12: |
+    Mirror list without a server
+    The list stays as it was.

@@ -9,7 +9,7 @@ use super::icon;
 use super::list::{Lead, List, Picked, Row, draw_row};
 use super::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 use crate::i18n::t;
-use crate::script::{Failure, op, query};
+use crate::script::{Failure, Op, op, query};
 use crate::ui::fetch::Task;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +28,8 @@ pub enum Block {
     Row(Lead, Vec<(String, Tone)>, Vec<(String, Tone)>),
     /// Text beside the lead column, wrapped under itself.
     Note(Lead, String, Tone),
+    /// A field beside the lead column, its value wrapped under itself.
+    Fact(Lead, String, String),
     Blank,
 }
 
@@ -149,10 +151,6 @@ impl Detail {
             .map_or(0, |at| at + 1);
     }
 
-    pub fn focus(&mut self, index: usize) {
-        self.list.focus(&index);
-    }
-
     /// Tab walks the report links in reading order, then returns focus to the actions.
     fn cycle_link(&mut self, reverse: bool) -> bool {
         let mut links = Vec::new();
@@ -211,7 +209,8 @@ impl Detail {
         }
         self.focused_link = None;
         self.reveal_link = false;
-        let scroll_only = self.acts.is_empty();
+        // One action leaves nothing to choose.
+        let scroll_only = self.acts.len() <= 1;
         match key.nav(false) {
             Some(Nav::PageUp) => self.scroll = self.scroll.saturating_sub(self.page.max(1)),
             Some(Nav::PageDown) => self.scroll += self.page.max(1),
@@ -259,30 +258,23 @@ impl Detail {
 
     pub fn hints(&self) -> Vec<(&'static str, Does)> {
         let mut h = Vec::new();
-        if self.acts.is_empty() {
-            if self.overflow {
-                h.push(("↑↓", Does::Scroll));
-            }
-        } else {
-            h.push(("↑↓", Does::Choose));
-            let at = self.list.selected().and_then(|r| r.id).unwrap_or(0);
-            h.push((
-                "⏎",
-                if self.focused_link.is_some() {
-                    Does::Open
-                } else {
-                    self.acts[at].does
-                },
-            ));
-            if self.overflow {
-                h.push(("⇞⇟", Does::Scroll));
-            }
+        let choose = self.acts.len() > 1;
+        match (choose, self.overflow) {
+            (true, _) => h.push(("↑↓", Does::Choose)),
+            (false, true) => h.push(("↑↓", Does::Scroll)),
+            (false, false) => {}
+        }
+        let at = self.list.selected().and_then(|r| r.id).unwrap_or(0);
+        if self.focused_link.is_some() {
+            h.push(("⏎", Does::Open));
+        } else if let Some(act) = self.acts.get(at).filter(|a| a.unavailable.is_none()) {
+            h.push(("⏎", act.does));
+        }
+        if choose && self.overflow {
+            h.push(("⇞⇟", Does::Scroll));
         }
         if self.body.iter().any(|b| matches!(b, Block::Link(_))) {
             h.push(("tab", Does::SelectLink));
-            if self.focused_link.is_some() && self.acts.is_empty() {
-                h.push(("⏎", Does::Open));
-            }
         }
         h.push(("esc", Does::Back));
         h
@@ -406,7 +398,7 @@ enum Line {
 fn label_width(body: &[Block], w: usize) -> usize {
     body.iter()
         .filter_map(|b| match b {
-            Block::Field(l, ..) => Some(width(l)),
+            Block::Field(l, ..) | Block::Fact(_, l, _) => Some(width(l)),
             _ => None,
         })
         .max()
@@ -426,18 +418,18 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
     for block in body {
         match block {
             Block::Field(label, value, tone) => {
-                let room = w.saturating_sub(label_width + 2).max(1);
-                for (i, line) in wrap(value, room).into_iter().enumerate() {
-                    let head = if i == 0 {
-                        cut(label, label_width, mark)
-                    } else {
-                        String::new()
-                    };
-                    let pad = " ".repeat(label_width - width(&head) + 2);
-                    out.push(Line::Spans(vec![
-                        (head + &pad, Tone::Muted, false),
-                        (line, *tone, false),
-                    ]));
+                out.extend(field(label, value, w, label_width, mark).into_iter().map(
+                    |(head, line)| {
+                        Line::Spans(vec![(head, Tone::Muted, false), (line, *tone, false)])
+                    },
+                ))
+            }
+            Block::Fact(lead, label, value) => {
+                let lines = field(label, value, w.saturating_sub(3), label_width, mark);
+                for (i, (head, line)) in lines.into_iter().enumerate() {
+                    let lead = if i == 0 { *lead } else { Lead::None };
+                    let label = vec![(head, Tone::Muted), (line, Tone::Normal)];
+                    out.push(Line::Row(lead, label, Vec::new()));
                 }
             }
             Block::Text(text, tone) => out.extend(
@@ -483,9 +475,33 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
     out
 }
 
+/// A field's lines of the given width: the label in its column on the first, the value wrapped
+/// beside it. A label wider than its column takes a line of its own, the value under it.
+fn field(
+    label: &str,
+    value: &str,
+    w: usize,
+    label_width: usize,
+    mark: &str,
+) -> Vec<(String, String)> {
+    let room = w.saturating_sub(label_width + 2).max(1);
+    let blank = " ".repeat(label_width + 2);
+    let mut lines: Vec<(String, String)> = wrap(value, room)
+        .into_iter()
+        .map(|line| (blank.clone(), line))
+        .collect();
+    match lines.first_mut() {
+        Some((head, _)) if width(label) <= label_width => {
+            *head = format!("{label}{}", &blank[width(label)..]);
+        }
+        _ => lines.insert(0, (cut(label, w, mark), String::new())),
+    }
+    lines
+}
+
 /// Tabs as spaces to the next stop of eight from `column`, which moves along, as a terminal sets
 /// them: a cell grid drops them as control characters.
-fn untab(text: &str, column: &mut usize) -> String {
+pub(super) fn untab(text: &str, column: &mut usize) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c == '\t' {
@@ -522,17 +538,20 @@ pub fn failure(f: &Failure) -> Vec<Block> {
     }
     b.push(Block::Blank);
     b.push(Block::Text(
-        crate::i18n::tf("Log: {path}", &[("path", &crate::paths::log().display())]),
+        crate::i18n::tf(
+            "Log: {path}",
+            &[("path", &crate::paths::shown(&crate::paths::log()))],
+        ),
         Tone::Muted,
     ));
     b
 }
 
-/// The action that reads the page's values anew, off while something loads.
-pub fn recheck(ctx: &Ctx) -> Act {
+/// The action that reads the page's value, which `op` reads, anew, off while something loads.
+pub fn recheck(ctx: &Ctx, op: Op) -> Act {
     let busy = ctx.busy().then(|| t("checking").to_string());
-    Act::new(t("Check again"), |ctx: &mut Ctx| {
-        ctx.recheck();
+    Act::new(t("Check again"), move |ctx: &mut Ctx| {
+        ctx.recheck(op);
         Flow::Stay
     })
     .icon(icon::UPDATE)
@@ -661,6 +680,18 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_names_enter_only_for_an_action_at_hand() {
+        let mut d = Detail::default();
+        let act = |reason: Option<&str>| {
+            Act::new("Go", |_| Flow::Stay).unless(reason.map(str::to_string))
+        };
+        d.set(Vec::new(), vec![act(None)]);
+        assert_eq!(d.hints(), [("⏎", Does::Run), ("esc", Does::Back)]);
+        d.set(Vec::new(), vec![act(Some("needs reflector"))]);
+        assert_eq!(d.hints(), [("esc", Does::Back)]);
+    }
+
+    #[test]
     fn facts_longer_than_their_room_scroll_by_wheel_and_page_while_the_actions_stay() {
         let (mut app, _) = crate::ui::app::tests::app();
         let mut d = Detail::default();
@@ -703,6 +734,25 @@ mod tests {
         d.set(vec![Block::Text("short".into(), Tone::Normal)], Vec::new());
         drawn(&mut d, area, &app.ctx);
         assert_eq!(d.hints(), [("esc", Does::Back)], "nothing to scroll");
+    }
+
+    /// With one action there is nothing to choose: the arrows scroll the facts.
+    #[test]
+    fn with_one_action_the_arrows_scroll() {
+        let (mut app, _) = crate::ui::app::tests::app();
+        let mut d = Detail::default();
+        let body = (0..50)
+            .map(|i| Block::Text(format!("line {i}"), Tone::Normal))
+            .collect();
+        d.set(body, vec![Act::new("Go", |_| Flow::Stay)]);
+        let area = Rect::new(2, 0, 30, 10);
+        drawn(&mut d, area, &app.ctx);
+        d.key(Key::Down, &mut app.ctx);
+        assert!(drawn(&mut d, area, &app.ctx)[0].contains("line 1"));
+        assert_eq!(
+            d.hints(),
+            [("↑↓", Does::Scroll), ("⏎", Does::Run), ("esc", Does::Back)]
+        );
     }
 
     #[test]
@@ -770,6 +820,62 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["A manual step", "before the", "update"]);
+    }
+
+    /// A label wider than its column stands whole on a line of its own, as a command does.
+    #[test]
+    fn a_label_wider_than_its_column_takes_a_line_of_its_own() {
+        let (app, _) = crate::ui::app::tests::app();
+        let body = [
+            Block::Field("Time".into(), "12:00".into(), Tone::Normal),
+            Block::Field(
+                "system-manager check".into(),
+                "Lists updates.".into(),
+                Tone::Normal,
+            ),
+        ];
+        let texts: Vec<String> = render(&body, 30, &app.ctx)
+            .iter()
+            .filter_map(|l| match l {
+                Line::Spans(spans) => Some(spans.iter().map(|(t, ..)| t.as_str()).collect()),
+                Line::Row(..) | Line::Link(..) => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Time        12:00",
+                "system-manager check",
+                "            Lists updates."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fact_wraps_under_its_value_with_the_lead_once() {
+        let (app, _) = crate::ui::app::tests::app();
+        let lead = Lead::Icon(icon::DONE, Tone::Muted);
+        let lines = render(
+            &[Block::Fact(lead, "Pages".into(), "one two three".into())],
+            18,
+            &app.ctx,
+        );
+        let rows: Vec<(Lead, String)> = lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Row(lead, label, _) => {
+                    Some((*lead, label.iter().map(|(t, _)| t.as_str()).collect()))
+                }
+                Line::Spans(_) | Line::Link(..) => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (lead, "Pages  one two".to_string()),
+                (Lead::None, "       three".to_string())
+            ]
+        );
     }
 
     #[test]

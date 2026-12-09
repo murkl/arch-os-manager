@@ -23,7 +23,7 @@ const QUIET: Duration = Duration::from_secs(1);
 pub struct Run {
     pub op: Op,
     session: Session,
-    screen: vt100::Parser,
+    screen: vt100::Parser<Replies>,
     lines: Lines,
     recent: VecDeque<String>,
     pub progress: Progress,
@@ -41,13 +41,13 @@ pub struct Run {
     tried: bool,
     /// Verbose output: every prompt is typed.
     verbose: bool,
-    /// The script handed the terminal to the person, as an AUR helper's review needs, until it
-    /// takes it back. Every prompt is typed meanwhile.
+    /// The script handed the terminal to the person, as for the AUR helper in verbose output,
+    /// until it takes it back. Every prompt is typed meanwhile.
     pub handed: bool,
-    /// The terminal can return to the runtime before the helper's last output reaches it.
-    was_handed: bool,
-    /// The person said no to the program holding the terminal, which then ends as if it failed.
-    declined: bool,
+    /// The person said no to a question that defaults to yes, and which program got it, counted
+    /// as they start. It then ends as if it failed, unless it goes on to ask again.
+    declined: Option<usize>,
+    program: usize,
     fail: Option<String>,
     exit: Option<(i32, Instant)>,
     /// The unfinished line last answered, so it is answered once.
@@ -56,6 +56,54 @@ pub struct Run {
     heard: Instant,
     /// The unfinished line that asks in words not known here, until a line ends.
     asked: Option<String>,
+}
+
+/// A side of the terminal, at least one cell.
+fn cells(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+/// Answers what a program asks the terminal, as Neovim asks for the background to pick its own
+/// and warns without the status after it. Without a colour, as on the console, none.
+#[derive(Default)]
+struct Replies {
+    colours: [Option<[u8; 3]>; 2],
+    out: Vec<u8>,
+}
+
+impl vt100::Callbacks for Replies {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        _: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        match (i1, params, c) {
+            (None, [[5]], 'n') => self.out.extend_from_slice(b"\x1b[0n"),
+            (None, [[6]], 'n') => {
+                let (row, col) = screen.cursor_position();
+                let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+                self.out.extend_from_slice(reply.as_bytes());
+            }
+            _ => {}
+        }
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        let slot = match params {
+            [b"10", b"?"] => 0,
+            [b"11", b"?"] => 1,
+            _ => return,
+        };
+        if let Some([r, g, b]) = self.colours[slot] {
+            let code = 10 + slot;
+            let reply =
+                format!("\x1b]{code};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\");
+            self.out.extend_from_slice(reply.as_bytes());
+        }
+    }
 }
 
 impl Run {
@@ -99,7 +147,12 @@ impl Run {
         Run {
             op,
             session,
-            screen: vt100::Parser::new(size.0.max(1), size.1.max(1), HISTORY),
+            screen: vt100::Parser::new_with_callbacks(
+                cells(size.0),
+                cells(size.1),
+                HISTORY,
+                Replies::default(),
+            ),
             lines: Lines::default(),
             recent: VecDeque::new(),
             progress: Progress::default(),
@@ -111,8 +164,8 @@ impl Run {
             tried: false,
             verbose: false,
             handed: false,
-            was_handed: false,
-            declined: false,
+            declined: None,
+            program: 0,
             fail: None,
             exit: None,
             answered: None,
@@ -126,6 +179,10 @@ impl Run {
             Event::Output(bytes) => {
                 self.heard = Instant::now();
                 self.screen.process(&bytes);
+                let replies = std::mem::take(&mut self.screen.callbacks_mut().out);
+                if !replies.is_empty() {
+                    self.session.write(&replies);
+                }
                 let done = self.lines.feed(&bytes);
                 // A finished line closes the question answered: the same may come again.
                 if !done.is_empty() {
@@ -135,13 +192,16 @@ impl Run {
                 for line in done {
                     if self.verbose && line.trim_start().starts_with(TRACED) {
                         self.tried = false;
+                        self.program += 1;
                     }
                     if line.contains(sudo::REJECTED) {
                         sudo::forget();
                         self.rejected = true;
                     }
-                    if self.handed && prompt::declined(&line) {
-                        self.declined = true;
+                    if prompt::declined(&line) {
+                        self.declined = Some(self.program);
+                    } else if self.declined == Some(self.program) && prompt::answered(&line) {
+                        self.declined = None;
                     }
                     crate::log::write("OUT", &format!("{}| {line}", self.op));
                     self.progress.feed(&line);
@@ -158,11 +218,12 @@ impl Run {
                     self.step = self.op.meta().steps.get(key).map(|s| t(s).to_string());
                 } else if let Some(command) = line.strip_prefix("cmd\t") {
                     crate::log::write("RUN", &format!("{}| {command}", self.op));
+                    self.trace(command);
                     self.command = Some(command.to_string());
                     self.tried = false;
+                    self.program += 1;
                 } else if let Some(state) = line.strip_prefix("terminal\t") {
                     self.handed = state == "on";
-                    self.was_handed |= self.handed;
                 } else if let Some(item) = line.strip_prefix("found\t") {
                     self.found.push(item.to_string());
                 } else if line.starts_with("fail\t") && self.fail.is_none() {
@@ -198,7 +259,9 @@ impl Run {
         if self.asked.as_ref().is_some_and(|q| !current.starts_with(q)) {
             self.asked = None;
         }
-        if self.answered.as_ref() == Some(&current) {
+        // Its last blank may come after the answer went out.
+        let asks = current.trim_end();
+        if self.answered.as_deref().map(str::trim_end) == Some(asks) {
             return;
         }
         // The last lines where they lie, not a copy at every chunk of output.
@@ -262,14 +325,19 @@ impl Run {
             self.rejected = false;
             self.tried = true;
         } else {
-            if matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. }))
-                && text.eq_ignore_ascii_case("n")
-            {
-                self.declined = true;
-            }
             crate::info!("{}: answered {text:?} to {line:?}", self.op);
+            if text.eq_ignore_ascii_case("n")
+                && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. }))
+            {
+                self.declined = Some(self.program);
+            }
         }
         self.send(text, line);
+    }
+
+    /// Whether the person said no to a question that defaults to yes.
+    pub fn declined(&self) -> bool {
+        self.declined.is_some()
     }
 
     /// A question in words not known here waits on the terminal.
@@ -306,6 +374,11 @@ impl Run {
         (at, reach)
     }
 
+    /// Whether it stands at a question only the person answers, as last looked at.
+    pub fn asks(&self) -> bool {
+        self.exit.is_none() && (self.prompt.is_some() || self.asked.is_some())
+    }
+
     pub fn interrupt(&self) {
         crate::info!("{}: interrupted", self.op);
         // The interrupt for what the script's ignored hang-up never reaches, as makepkg, the
@@ -327,8 +400,20 @@ impl Run {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
-        self.screen.screen_mut().set_size(rows.max(1), cols.max(1));
+        self.screen.screen_mut().set_size(cells(rows), cells(cols));
         self.session.resize(rows, cols);
+    }
+
+    /// Names `command` above its output after a blank line, as PS4 of lib.sh does in verbose
+    /// output, so the history holds every program and a scroll through it finds each at a glance.
+    fn trace(&mut self, command: &str) {
+        let gap = match self.screen.screen().cursor_position() {
+            (0, 0) => "",
+            (_, 0) => "\r\n",
+            _ => "\r\n\r\n",
+        };
+        let text = format!("{gap}\x1b[1;36m$\x1b[0m \x1b[1m{command}\x1b[0m\r\n");
+        self.screen.process(text.as_bytes());
     }
 
     /// Writes `line` under the output, a blank line between, bold in green or red.
@@ -340,6 +425,11 @@ impl Run {
         let colour = if ok { 32 } else { 31 };
         let text = format!("{gap}\x1b[1;{colour}m{line}\x1b[0m");
         self.screen.process(text.as_bytes());
+    }
+
+    /// The text and the background as the page draws them, which a program may ask for.
+    pub fn colours(&mut self, text: Option<[u8; 3]>, background: Option<[u8; 3]>) {
+        self.screen.callbacks_mut().colours = [text, background];
     }
 
     pub fn screen(&self) -> &vt100::Screen {
@@ -365,9 +455,8 @@ impl Run {
             tail.push(current);
         }
         let mut failure = Failure::classify(self.op, Some(code), self.fail.as_deref(), tail);
-        if let Some(text) = super::meta(self.op.script).declined.get(&code)
-            && (self.declined
-                || self.was_handed && failure.tail.iter().any(|s| prompt::declined(s)))
+        if self.declined.is_some()
+            && let Some(text) = super::meta(self.op.script).declined.get(&code)
         {
             failure.known = Some(text.as_str());
         }
@@ -413,7 +502,7 @@ mod tests {
         (run, text.join("\n"))
     }
 
-    /// A no to the handed-over helper reads as canceled. Any other end of the helper as failed.
+    /// A no to the helper reads as canceled, handed over or not. Any other end of it as failed.
     #[test]
     fn a_no_to_the_handed_over_helper_is_no_failure_of_it() {
         let known = |handed: bool, output: &str, code: i32| {
@@ -435,7 +524,7 @@ mod tests {
         };
         let no = ":: Proceed to review? [Y/n]: n\r\n";
         assert_eq!(known(true, no, 11), "AUR update canceled");
-        assert_eq!(known(false, no, 11), "AUR update failed");
+        assert_eq!(known(false, no, 11), "AUR update canceled");
         assert_eq!(
             known(true, ":: Proceed to review? [Y/n]: y\r\n", 11),
             "AUR update failed"
@@ -531,6 +620,29 @@ mod tests {
         assert!(!run.waiting(), "handed over, the terminal shows anyway");
     }
 
+    /// Each program stands above its output after a blank line, bold behind an accent `$`.
+    #[test]
+    fn the_output_names_each_program_before_it() {
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", "50%");
+        run.on_event(Event::Script("cmd\tsudo pacman -Syu".into()));
+        run.on_event(Event::Output(b"done\r\n".to_vec()));
+        run.on_event(Event::Script("cmd\tflatpak update".into()));
+        let shown = run.screen().contents();
+        assert_eq!(shown, "50%\n\n$ sudo pacman -Syu\ndone\n\n$ flatpak update");
+        let dollar = run.screen().cell(2, 0).unwrap();
+        assert_eq!(dollar.fgcolor(), vt100::Color::Idx(6));
+        assert!(dollar.bold() && run.screen().cell(2, 2).unwrap().bold());
+        assert!(!run.screen().cell(3, 0).unwrap().bold());
+    }
+
+    /// The first program stands on the first line.
+    #[test]
+    fn the_first_program_opens_the_output() {
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", "");
+        run.on_event(Event::Script("cmd\tsudo pacman -Syu".into()));
+        assert_eq!(run.screen().contents(), "$ sudo pacman -Syu");
+    }
+
     #[test]
     fn the_history_keeps_what_scrolled_off_and_a_key_returns_to_the_screen() {
         let lines: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
@@ -570,12 +682,102 @@ mod tests {
         assert_eq!(run.found, ["bar", "foo"]);
     }
 
+    /// A question may arrive in pieces, its last blank after the answer went out: it is still
+    /// answered once, or the second answer would go to the next question.
+    #[test]
+    fn a_question_that_arrives_in_pieces_is_answered_once() {
+        let asked = ":: Proceed with installation? [Y/n]";
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", asked);
+        assert_eq!(run.answered.as_deref(), Some(asked));
+        run.on_event(Event::Output(b" ".to_vec()));
+        assert_eq!(run.answered.as_deref(), Some(asked), "answered again");
+    }
+
+    /// A no ends a run as canceled only where the program that got it ended with it. One that
+    /// went on, as pacman does after a replacement refused, fails later for another reason.
+    #[test]
+    fn a_no_the_program_went_on_after_cancels_nothing() {
+        let declined = |output: &str| {
+            let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "repo", "");
+            run.on_event(Event::Script("cmd\tsudo pacman -Syu".into()));
+            run.on_event(Event::Output(output.as_bytes().to_vec()));
+            run.declined()
+        };
+        let replace = ":: Replace foo with extra/bar? [Y/n] n\r\n";
+        assert!(declined(replace));
+        let went_on = format!("{replace}:: Proceed with installation? [Y/n] y\r\nerror\r\n");
+        assert!(!declined(&went_on));
+        assert!(declined(":: Proceed with installation? [Y/n] n\r\n"));
+        // The next program asking is another one: the helper that got the no has ended.
+        let mut run = Run::fed(crate::script::op::UPGRADE_RUN, "aur", "");
+        run.on_event(Event::Script("cmd\tparu -S".into()));
+        run.on_event(Event::Output(
+            b":: Proceed to review? [Y/n]: n\r\n".to_vec(),
+        ));
+        run.on_event(Event::Script("cmd\tflatpak update".into()));
+        run.on_event(Event::Output(
+            b"Proceed with these changes? [Y/n]: y\r\n".to_vec(),
+        ));
+        assert!(run.declined());
+    }
+
     #[test]
     fn answers_the_confirmation_given_before_the_run() {
         let (run, out) =
             drive(r#"read -r -p ":: Proceed with installation? [Y/n] " a; echo "answer=$a""#);
         assert!(out.contains("answer=y"), "{out}");
         assert_eq!(run.result(), Some(Ok(())));
+    }
+
+    /// A program that asks for the status and the cursor gets them, as from any terminal.
+    #[test]
+    fn tells_a_program_its_status_and_cursor() {
+        let (tx, rx) = mpsc::channel();
+        let mut cmd = std::process::Command::new("bash");
+        cmd.arg("-c").arg(
+            r#"printf 'ab\e[5n'; IFS= read -r -s -t 2 -d n a; printf '\e[6n'; IFS= read -r -s -t 2 -d R b; printf '\ngot:%q\n' "${a#?}${b#?}""#,
+        );
+        let session = Session::spawn(cmd, (24, 80), move |e| drop(tx.send(e))).unwrap();
+        let mut run = Run::with(crate::script::op::PACNEW_MERGE, session, (24, 80));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while run.result().is_none() && Instant::now() < deadline {
+            if let Ok(e) = rx.recv_timeout(Duration::from_millis(20)) {
+                run.on_event(e);
+            }
+        }
+        let got = run.recent.iter().find(|l| l.starts_with("got:"));
+        assert_eq!(
+            got.map(String::as_str),
+            Some("got:\\[0\\[1\\;3"),
+            "{:?}",
+            run.recent
+        );
+    }
+
+    /// A program that asks for the background gets the page's, and none where the page has no
+    /// colour of its own.
+    #[test]
+    fn tells_a_program_the_colours_it_asks_for() {
+        let ask = |colours: Option<[u8; 3]>| {
+            let (tx, rx) = mpsc::channel();
+            let mut cmd = std::process::Command::new("bash");
+            cmd.arg("-c").arg(
+                r#"printf '\e]11;?\e\\'; IFS= read -r -s -t 2 -d '\' reply; printf 'got:%q\n' "${reply#?}""#,
+            );
+            let session = Session::spawn(cmd, (24, 80), move |e| drop(tx.send(e))).unwrap();
+            let mut run = Run::with(crate::script::op::PACNEW_MERGE, session, (24, 80));
+            run.colours(Some([0xec, 0xef, 0xf4]), colours);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while run.result().is_none() && Instant::now() < deadline {
+                if let Ok(e) = rx.recv_timeout(Duration::from_millis(20)) {
+                    run.on_event(e);
+                }
+            }
+            run.recent.iter().find(|l| l.starts_with("got:")).cloned()
+        };
+        let got = ask(Some([0x2e, 0x34, 0x40])).unwrap_or_default();
+        assert!(got.contains("]11;rgb:2e2e/3434/4040"), "{got}");
+        assert_eq!(ask(None).as_deref(), Some("got:''"));
     }
 
     /// With verbose output every prompt is typed, also what was confirmed before the run.
@@ -634,7 +836,7 @@ mod tests {
                 .env("SUDO_PROMPT", sudo::PROMPT)
                 .env("REFUSAL", refusal);
             let session = Session::spawn(cmd, (24, 80), move |e| drop(tx.send(e))).unwrap();
-            let mut run = Run::with(crate::script::op::SYSTEM_AUTH, session, (24, 80));
+            let mut run = Run::with(crate::script::op::SYSTEM_VALIDATE, session, (24, 80));
             let deadline = Instant::now() + Duration::from_secs(10);
             let (mut tried, mut asked) = (false, false);
             while run.result().is_none() && Instant::now() < deadline {
@@ -673,7 +875,7 @@ mod tests {
 ' >&3; sleep 0.2; stty -echo; printf '%s' "$SUDO_PROMPT"; read -r -t 4 pw || exit 3; stty echo; echo; done; echo "both asked""#)
             .env("SUDO_PROMPT", sudo::PROMPT);
         let session = Session::spawn(cmd, (24, 80), move |e| drop(tx.send(e))).unwrap();
-        let mut run = Run::with(crate::script::op::SYSTEM_AUTH, session, (24, 80));
+        let mut run = Run::with(crate::script::op::SYSTEM_VALIDATE, session, (24, 80));
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut answers = 0;
         while run.result().is_none() && Instant::now() < deadline {
@@ -731,7 +933,7 @@ mod tests {
             .arg(r#"stty -echo; printf '%s' "$SUDO_PROMPT"; read -r -t 2 pw || { echo; echo unanswered; }"#)
             .env("SUDO_PROMPT", sudo::PROMPT);
         let session = Session::spawn(cmd, (24, 80), move |e| drop(tx.send(e))).unwrap();
-        let mut run = Run::with(crate::script::op::SYSTEM_AUTH, session, (24, 80));
+        let mut run = Run::with(crate::script::op::SYSTEM_VALIDATE, session, (24, 80));
         let deadline = Instant::now() + Duration::from_secs(10);
         while run.result().is_none() && Instant::now() < deadline {
             if let Ok(e) = rx.recv_timeout(Duration::from_millis(20)) {

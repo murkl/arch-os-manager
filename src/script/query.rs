@@ -32,7 +32,7 @@ pub fn query_lines(
     limit: Duration,
     mut each: impl FnMut(&str),
 ) -> Result<String, Failure> {
-    assert!(!op.meta().root, "{op} elevates and runs only as a run");
+    assert!(!op.meta().sudo, "{op} elevates and runs only as a run");
     let started = Instant::now();
     let result = run(op, args, limit, &mut each);
     let millis = started.elapsed().as_millis();

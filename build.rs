@@ -32,27 +32,37 @@ fn files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
+/// `name`: every file below `dir` with its bytes. Returns their paths.
+fn embed(name: &str, dir: &str, code: &mut String) -> Vec<String> {
+    println!("cargo::rerun-if-changed={dir}");
+    let mut found = Vec::new();
+    files(Path::new(dir), "", &mut found);
+    *code += &format!("pub static {name}: &[(&str, &[u8])] = &[\n");
+    for f in &found {
+        *code += &format!(
+            "    ({f:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{dir}/{f}\"))),\n"
+        );
+    }
+    *code += "];\n";
+    found
+}
+
 fn main() {
     let mut code = String::new();
-    for (name, dir) in [("SCRIPTS", "scripts"), ("THEMES", "themes")] {
-        println!("cargo::rerun-if-changed={dir}");
-        let mut found = Vec::new();
-        files(Path::new(dir), "", &mut found);
-        code += &format!("pub static {name}: &[(&str, &[u8])] = &[\n");
-        for f in found {
-            code += &format!(
-                "    ({f:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{dir}/{f}\"))),\n"
-            );
-        }
-        code += "];\n";
-    }
+    let scripts = embed("SCRIPTS", "scripts", &mut code);
+    embed("THEMES", "themes", &mut code);
     let out = env::var("OUT_DIR").map(std::path::PathBuf::from).unwrap();
     fs::write(out.join("embedded.rs"), code).unwrap();
-    fs::write(out.join("ops.rs"), ops()).unwrap();
+    fs::write(out.join("ops.rs"), ops(&scripts)).unwrap();
 
     // What a release hands in, else a pre-release of the patch after the last release tag.
     println!("cargo::rerun-if-env-changed=SM_VERSION");
-    println!("cargo::rerun-if-changed=.git/refs/tags");
+    // What git describe reads: the tags, loose or packed, and HEAD, wherever git keeps them.
+    for name in ["refs/tags", "packed-refs", "HEAD"] {
+        if let Some(path) = git_path(name).filter(|p| Path::new(p).exists()) {
+            println!("cargo::rerun-if-changed={path}");
+        }
+    }
     let version = match env::var("SM_VERSION") {
         Ok(v) if !v.is_empty() => v,
         _ => next_dev(&last_release()),
@@ -60,18 +70,17 @@ fn main() {
     println!("cargo::rustc-env=SM_VERSION={version}");
 }
 
-/// `script::op`: a constant per operation of every `scripts/<name>/<name>.yaml`, `upgrade run`
+/// `script::op`: a constant per operation of every `scripts/<name>.yaml`, `upgrade run`
 /// as `UPGRADE_RUN`, and `ALL`.
-fn ops() -> String {
-    let mut found = Vec::new();
-    files(Path::new("scripts"), "", &mut found);
+fn ops(scripts: &[String]) -> String {
     let mut code = String::new();
     let mut all = Vec::new();
-    for f in found.iter().filter_map(|f| {
-        let (dir, file) = f.split_once('/')?;
-        (file == format!("{dir}.yaml")).then_some(dir)
-    }) {
-        let path = format!("scripts/{f}/{f}.yaml");
+    for f in scripts
+        .iter()
+        .filter(|f| !f.contains('/'))
+        .filter_map(|f| f.strip_suffix(".yaml"))
+    {
+        let path = format!("scripts/{f}.yaml");
         let src = fs::read_to_string(&path).unwrap();
         let meta: Meta = serde_saphyr::from_str(&src).unwrap_or_else(|e| panic!("{path}: {e}"));
         for name in meta.ops.keys() {
@@ -82,6 +91,16 @@ fn ops() -> String {
     }
     code += &format!("pub const ALL: &[Op] = &[{}];\n", all.join(", "));
     code
+}
+
+/// Where git keeps `name`, also in a worktree. None outside a repository.
+fn git_path(name: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--git-path", name])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8(out.stdout).ok()?.trim().to_owned())
 }
 
 /// The newest release tag before HEAD, by the pattern of murkl/workflows.
