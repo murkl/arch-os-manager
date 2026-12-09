@@ -1020,6 +1020,7 @@ impl Page for RunPage {
                     };
                     run.colours(rgb(ctx.style.text), rgb(ctx.style.background));
                     self.run = Some(run);
+                    self.follow();
                 }
                 Err(f) => self.outcome = Some((Err(f), Instant::now())),
             }

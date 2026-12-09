@@ -103,7 +103,9 @@ Patches and install files of a snapshot are not shown.
 
 ## Config Updates
 
-**Merge** opens the diff tool and takes what is saved on the left.
+**Merge** opens the diff tool selected in Settings. A nonempty `DIFFTOOL` overrides that choice for the session. For example, `DIFFTOOL=dplex system-manager pacnew` uses dplex. Set `DIFFTOOL` to an executable name or path; use a wrapper script for additional arguments.
+
+The tool receives private copies of the current and pending files, in that order. Save to the first copy and exit successfully to apply the merge. If the first copy is unchanged or the tool fails, the update stays pending. Merge output stays in the run's terminal and is excluded from the runtime log and failure reports.
 
 | File | Behaviour |
 |---|---|

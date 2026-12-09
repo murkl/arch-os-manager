@@ -100,6 +100,7 @@ impl Sandbox {
             .env("SM_FLATPAK", "off")
             // A session answers, unless a test takes it away.
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/sandbox")
+            .env_remove("DIFFTOOL")
             .env_remove("XDG_RUNTIME_DIR")
             .env("HOME", &self.dir)
             .env("XDG_CONFIG_HOME", self.dir.join("config"))
@@ -2204,8 +2205,7 @@ fn a_merge_over_a_link_keeps_the_mode_of_its_target() {
     assert_eq!(mode & 0o777, 0o644);
 }
 
-/// Each diff tool saves the merge on the left, vim on the terminal handed over to the person.
-/// Without one nothing changes.
+/// The tools selected in Settings keep their expected arguments. Without one nothing changes.
 #[test]
 fn each_diff_tool_saves_the_merge_on_the_left() {
     let s = Sandbox::new("pacnew-tools");
@@ -2227,23 +2227,82 @@ fn each_diff_tool_saves_the_merge_on_the_left() {
             std::fs::read_to_string(&current).unwrap(),
             format!("{tool}\n")
         );
-        let handed = o.events.contains("terminal\ton\n") && o.events.contains("terminal\toff\n");
-        assert_eq!(handed, tool == "vim", "{tool}: {}", o.events);
     }
     std::fs::write(&new, "a=2\n").unwrap();
     s.stub("vim", "exit 1");
     let o = s.run("pacnew", &["merge", file], &[("SM_DIFF", "vim")]);
     assert_eq!(o.code, 1);
-    assert!(
-        o.events.contains("terminal\toff\n"),
-        "taken back: {}",
-        o.events
-    );
+    assert_eq!(std::fs::read_to_string(&current).unwrap(), "vim\n");
+    assert!(new.exists());
     let before = o.calls.len();
     let o = s.run("pacnew", &["merge", file], &[]);
     assert_eq!(o.code, 15);
     let calls = &o.calls[before..];
     assert!(new.exists() && !calls.contains("snapper"), "{calls}");
+}
+
+#[test]
+fn configured_merge_tool_uses_private_copies_and_applies_only_a_successful_save() {
+    let s = Sandbox::new("pacnew-difftool");
+    let current = s.dir.join("test config");
+    let pending = current.with_extension("pacnew");
+    let pending = pending.to_str().unwrap();
+    std::fs::write(&current, "current\n").unwrap();
+    std::fs::write(pending, "pending\n").unwrap();
+    s.stub("pacdiff", &format!("printf '%s\\n' '{pending}'"));
+    s.stub("snapper", "exit 0");
+    s.stub("meld", "exit 99");
+    std::fs::create_dir(s.dir.join("bin/merge tools")).unwrap();
+    let editor = s.dir.join("bin/merge tools/vim");
+    let tool = editor.to_str().unwrap();
+    let run = |configured| {
+        s.run(
+            "pacnew",
+            &["merge", pending],
+            &[("DIFFTOOL", configured), ("SM_DIFF", "meld")],
+        )
+    };
+    let probe = |configured| {
+        s.run(
+            "features",
+            &["probe", "@difftool"],
+            &[("DIFFTOOL", configured)],
+        )
+    };
+
+    assert_eq!(probe("missing editor").out, "@difftool\tmissing\n");
+    assert_eq!(run("missing editor").code, 15);
+    assert_eq!(run("meld --version").code, 15);
+
+    s.stub("merge tools/vim", "exit 0");
+    assert_eq!(probe(tool).out, "@difftool\tok\n");
+    assert_eq!(run(tool).code, 12);
+    for code in [130, 3] {
+        s.stub(
+            "merge tools/vim",
+            &format!("printf partial >\"$1\"; exit {code}"),
+        );
+        let o = run(tool);
+        assert_ne!(o.code, 0);
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "current\n");
+        assert_eq!(std::fs::read_to_string(pending).unwrap(), "pending\n");
+    }
+
+    s.stub(
+        "merge tools/vim",
+        r#"[[ $# == 2 && $(<"$1") == current && $(<"$2") == pending && ! -v LC_ALL ]] || exit 9
+[[ ! -e /proc/self/fd/3 && ! -e /proc/self/fd/6 ]] || exit 9
+cat "$2" > "$1""#,
+    );
+    let o = run(tool);
+    assert_eq!(o.code, 0, "{} {}", o.err, o.events);
+    assert_eq!(std::fs::read_to_string(current).unwrap(), "pending\n");
+    assert!(!std::path::Path::new(pending).exists());
+    assert!(
+        !o.calls
+            .lines()
+            .any(|l| l.starts_with("meld ") || l.starts_with("sudo merge tools/vim"))
+    );
 }
 
 #[test]

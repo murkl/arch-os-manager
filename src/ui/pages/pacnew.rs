@@ -103,6 +103,7 @@ const MERGE_ONLY: [&str; 5] = [
 
 struct FilePage {
     file: String,
+    custom_tool: Option<std::ffi::OsString>,
     diff: Fetch<String>,
     detail: Detail,
 }
@@ -112,9 +113,32 @@ impl FilePage {
         let f = file.clone();
         FilePage {
             file,
+            custom_tool: std::env::var_os("DIFFTOOL"),
             diff: Fetch::new(move || query(op::PACNEW_DIFF, &[&f])),
             detail: Detail::default(),
         }
+    }
+}
+
+/// The label and availability of a custom override or the tool selected in Settings.
+fn merge_tool(
+    custom: Option<&std::ffi::OsStr>,
+    selected: Option<&str>,
+    custom_available: bool,
+) -> (String, Option<String>) {
+    if let Some(tool) = custom.filter(|s| !s.is_empty()) {
+        let name = std::path::Path::new(tool)
+            .file_name()
+            .unwrap_or(tool)
+            .to_string_lossy();
+        return (
+            tf("Merge in {tool}", &[("tool", &name)]),
+            (!custom_available).then(|| t("needs the configured diff tool").into()),
+        );
+    }
+    match selected {
+        Some(tool) => (tf("Merge in {tool}", &[("tool", &tool)]), None),
+        None => (t("Merge").into(), Some(t("needs a diff tool").into())),
     }
 }
 
@@ -220,11 +244,11 @@ impl Page for FilePage {
             ),
         ];
         let file = self.file.clone();
-        let tool = ctx.diff_tool();
-        let merge = match tool {
-            Some(tool) => tf("Merge in {tool}", &[("tool", &tool)]),
-            None => t("Merge").into(),
-        };
+        let (merge, missing) = merge_tool(
+            self.custom_tool.as_deref(),
+            ctx.diff_tool(),
+            ctx.features().is_some_and(|f| f.facts.contains("difftool")),
+        );
         acts.push(
             Act::new(merge, move |ctx: &mut Ctx| {
                 Flow::Push(start(
@@ -233,7 +257,7 @@ impl Page for FilePage {
                 ))
             })
             .icon(crate::ui::icon::PACNEW)
-            .unless(tool.is_none().then(|| t("needs a diff tool").to_string())),
+            .unless(missing),
         );
         self.detail.set(body, acts);
         self.detail.draw(area, buf, ctx);
@@ -264,6 +288,7 @@ mod tests {
         let (mut app, mut term) = app();
         let page = FilePage {
             file: "/etc/shadow.pacnew".into(),
+            custom_tool: None,
             diff: Fetch::new(|| Ok(String::new())),
             detail: Detail::default(),
         };
@@ -273,6 +298,23 @@ mod tests {
         press(&mut app, &[Key::Enter]);
         let shown = screen(&mut app, &mut term);
         assert!(!shown.contains("Replaces /etc/shadow."), "{shown}");
+    }
+
+    #[test]
+    fn a_nonempty_difftool_overrides_settings() {
+        use std::ffi::OsStr;
+        for custom in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                merge_tool(custom, Some("vim"), false),
+                ("Merge in vim".into(), None)
+            );
+        }
+        let custom = Some(OsStr::new("/path with spaces/vim"));
+        assert_eq!(
+            merge_tool(custom, None, true),
+            ("Merge in vim".into(), None)
+        );
+        assert!(merge_tool(custom, Some("meld"), false).1.is_some());
     }
 
     /// The merge names the diff tool in use, and without one says what it needs.
@@ -285,6 +327,7 @@ mod tests {
             ));
             let page = FilePage {
                 file: "/etc/foo.conf.pacnew".into(),
+                custom_tool: None,
                 diff: Fetch::new(|| Ok(String::new())),
                 detail: Detail::default(),
             };
@@ -322,6 +365,7 @@ mod tests {
         let (mut app, mut term) = app();
         let page = FilePage {
             file: "/etc/foo.conf.pacsave".into(),
+            custom_tool: None,
             diff: Fetch::new(|| Ok(String::new())),
             detail: Detail::default(),
         };

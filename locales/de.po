@@ -1089,6 +1089,9 @@ msgstr "Zusammenführen erforderlich"
 msgid "needs a diff tool"
 msgstr "braucht ein Diff-Werkzeug"
 
+msgid "needs the configured diff tool"
+msgstr "benötigt das eingestellte Diff-Werkzeug"
+
 msgid "needs paru or yay"
 msgstr "braucht paru oder yay"
 
