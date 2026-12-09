@@ -88,6 +88,7 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     })();
     mouse(false);
     ratatui::restore();
+    app.attend(&rx);
     result
 }
 

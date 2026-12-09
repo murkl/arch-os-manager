@@ -16,6 +16,13 @@ pub mod usage;
 pub mod vercmp;
 pub mod versions;
 
+/// The local time zone, read once at the start: jiff reads it anew from disk every few
+/// minutes, and the thread of the interface reads no file after the start.
+pub fn zone() -> &'static jiff::tz::TimeZone {
+    static ZONE: std::sync::OnceLock<jiff::tz::TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(jiff::tz::TimeZone::system)
+}
+
 use crate::i18n::{t, tf};
 
 /// `8.08 MiB` as bytes, as pacman prints sizes.
@@ -48,19 +55,24 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// How long ago, in whole days.
+/// How long ago, in days of the calendar.
 pub fn ago(then: jiff::Timestamp) -> String {
-    let days = (jiff::Timestamp::now().as_second() - then.as_second()).max(0) / 86_400;
-    match days {
+    match days(then, jiff::Timestamp::now(), zone()) {
         0 => t("today").to_string(),
         1 => t("yesterday").to_string(),
         n => tf("{n} days ago", &[("n", &n)]),
     }
 }
 
+/// The midnights of `zone` between two moments.
+fn days(then: jiff::Timestamp, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> i32 {
+    let date = |at: jiff::Timestamp| at.to_zoned_datetime(zone.clone()).date();
+    (date(now) - date(then)).get_days().max(0)
+}
+
 /// A local date as `2026-10-15`.
 pub fn date(then: jiff::Timestamp) -> String {
-    then.to_zoned(jiff::tz::TimeZone::system())
+    then.to_zoned_datetime(zone().clone())
         .strftime("%Y-%m-%d")
         .to_string()
 }
@@ -68,6 +80,22 @@ pub fn date(then: jiff::Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Yesterday evening is yesterday in the morning, beside the date of yesterday.
+    #[test]
+    fn days_ago_count_midnights_not_hours() {
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(1));
+        let at = |time: &str| -> jiff::Timestamp { format!("{time}+01:00").parse().unwrap() };
+        let now = at("2026-11-30T08:00:00");
+        assert_eq!(days(at("2026-11-30T00:01:00"), now, &zone), 0);
+        assert_eq!(days(at("2026-11-29T23:00:00"), now, &zone), 1);
+        assert_eq!(days(at("2026-11-28T09:00:00"), now, &zone), 2);
+        assert_eq!(
+            days(at("2026-12-01T09:00:00"), now, &zone),
+            0,
+            "a clock set back"
+        );
+    }
 
     #[test]
     fn sizes_round_trip_in_pacman_units() {

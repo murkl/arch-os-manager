@@ -23,8 +23,28 @@ pub struct Package {
     pub maintainer: Option<String>,
     #[serde(default)]
     pub last_modified: i64,
+    /// Only in an answer to info, as the next three.
     #[serde(default)]
-    pub depends: Vec<String>,
+    pub depends: Option<Vec<String>>,
+    #[serde(default)]
+    pub make_depends: Option<Vec<String>>,
+    #[serde(default)]
+    pub check_depends: Option<Vec<String>>,
+}
+
+impl Package {
+    /// What building it needs, with the versions asked for.
+    pub fn needs(&self) -> impl Iterator<Item = &String> {
+        [&self.depends, &self.make_depends, &self.check_depends]
+            .into_iter()
+            .flatten()
+            .flatten()
+    }
+}
+
+/// The name in a dependency such as `foo>=1.2`.
+pub fn bare(dependency: &str) -> &str {
+    dependency.split(['<', '>', '=']).next().unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -70,11 +90,23 @@ mod tests {
         let p = parse(&format!("{a}\n{b}\n")).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(
-            (p[0].num_votes, p[0].out_of_date, p[0].depends.len()),
-            (1000, None, 2)
+            (
+                p[0].num_votes,
+                p[0].out_of_date,
+                p[0].depends.as_ref().map(Vec::len)
+            ),
+            (1000, None, Some(2))
         );
         let e = r#"{"error":"Too many package results.","resultcount":0,"results":[],"type":"error","version":5}"#;
         assert_eq!(parse(e).unwrap_err(), "Too many package results.");
+    }
+
+    #[test]
+    fn a_build_needs_every_kind_of_dependency_by_its_bare_name() {
+        let p = parse(r#"{"resultcount":1,"results":[{"Name":"a","PackageBase":"a","Version":"1-1","Depends":["b>=2"],"MakeDepends":["c"],"CheckDepends":["d=1"]}],"type":"multiinfo","version":5}"#).unwrap();
+        let names: Vec<&str> = p[0].needs().map(|d| bare(d)).collect();
+        assert_eq!(names, ["b", "c", "d"]);
+        assert_eq!(bare("e<3"), "e");
     }
 
     #[test]

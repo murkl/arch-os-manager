@@ -1,0 +1,46 @@
+# Causes recognised in the output of any run, by a line holding one of `match`,
+# and the page that fixes them.
+hints:
+  - match: [unable to lock database]
+    text: Package database locked
+    page: repair
+  - match: ["(PGP signature)", is unknown trust]
+    text: |
+      Signature not verified
+      Renew the keyring with Repair.
+    page: repair
+  - match: [exists in filesystem]
+    text: |
+      File conflict
+      Remove or move the file.
+  - match: [failed retrieving file]
+    text: |
+      Download failed
+      Check the connection or rank the mirrors.
+    page: mirrors
+  - match: [not enough free disk space, No space left on device]
+    text: Disk full
+    page: cleanup
+  - match: [breaks dependency]
+    text: Dependency would break
+  - match: [invalid or corrupted database]
+    text: Package database not verified
+    page: mirrors
+  - match: [could not satisfy dependencies]
+    text: Missing dependency
+  - match: [Could not resolve host]
+    text: No internet connection
+  - match:
+      - is not in the sudoers file
+      - may not run sudo on
+      - is not allowed to run sudo on
+    text: |
+      User not in sudoers
+      Add the user to wheel and allow wheel with visudo.
+  - match: [3 incorrect password attempts]
+    text: Wrong password three times
+  - match: ["error while loading shared libraries: libalpm"]
+    text: |
+      AUR helper built for an older pacman
+      Rebuild it.
+    page: features

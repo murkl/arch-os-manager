@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-version=3.4.0
+version=3.5.1
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 curl --proto '=https' --proto-redir '=https' -fsSL -o "${work}/symbols.zip" \

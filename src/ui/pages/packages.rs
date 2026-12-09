@@ -1,13 +1,13 @@
 //! Packages: one search over what is installed, the repositories and the AUR.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use super::run::{Job, start};
-use crate::data::packages::{Found, escape_regex, field, parse_info, parse_search};
+use super::run::{Builds, Job, start};
+use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_search};
 use crate::data::vercmp::vercmp;
 use crate::data::versions::{Version, parse as parse_versions, unreachable};
 use crate::data::{aur, date};
@@ -18,16 +18,72 @@ use crate::ui::fetch::{Fetch, Task};
 use crate::ui::icon;
 use crate::ui::input::Input;
 use crate::ui::list::{Lead, List, Picked, Row};
-use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
+use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 /// Typing waits this long before it searches, so a word is searched once.
 const PAUSE: Duration = Duration::from_millis(300);
 const LIMIT: usize = 200;
+/// Shorter, the AUR answers with too many results.
+const AUR_LETTERS: usize = 3;
+/// Answers kept for the session, for each source.
+const KEPT: usize = 32;
 
-struct Results {
-    query: String,
-    repo: Result<Vec<Found>, Failure>,
-    aur: Option<Result<Vec<aur::Package>, Failure>>,
+/// Whether the AUR is asked for `q`.
+fn asks_aur(q: &str) -> bool {
+    script::aur().is_some() && q.chars().count() >= AUR_LETTERS
+}
+
+/// What one source answered for one text.
+enum Answer {
+    Repo(String, Result<Vec<Found>, Failure>),
+    Aur(String, Result<Vec<aur::Package>, Failure>),
+}
+
+/// The answers of one source, the newest last.
+struct Kept<T>(VecDeque<(String, Result<Vec<T>, Failure>)>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Kept(VecDeque::new())
+    }
+}
+
+impl<T> Kept<T> {
+    fn put(&mut self, q: String, answer: Result<Vec<T>, Failure>) {
+        self.0.retain(|(k, _)| *k != q);
+        self.0.push_back((q, answer));
+        if self.0.len() > KEPT {
+            self.0.pop_front();
+        }
+    }
+
+    /// The answer for `q`, else what a text within it found, narrowed by `matches`: both sources
+    /// match name and description without case, so it holds all `q` finds there.
+    fn get(&self, q: &str, matches: impl Fn(&T) -> bool) -> Option<Result<Vec<&T>, &Failure>> {
+        if let Some((_, answer)) = self.0.iter().rev().find(|(k, _)| k == q) {
+            return Some(answer.as_ref().map(|found| found.iter().collect()));
+        }
+        let q = q.to_lowercase();
+        self.0
+            .iter()
+            .filter_map(|(k, answer)| Some((k, answer.as_ref().ok()?)))
+            .filter(|(k, _)| q.contains(&k.to_lowercase()))
+            .max_by_key(|(k, _)| k.len())
+            .map(|(_, found)| Ok(found.iter().filter(|f| matches(f)).collect()))
+    }
+
+    fn all(&self) -> impl Iterator<Item = &T> {
+        self.0
+            .iter()
+            .rev()
+            .filter_map(|(_, a)| a.as_ref().ok())
+            .flatten()
+    }
+}
+
+/// Whether `name` or `description` holds `q`, lowercase.
+fn holds(q: &str, name: &str, description: Option<&str>) -> bool {
+    name.to_lowercase().contains(q) || description.is_some_and(|d| d.to_lowercase().contains(q))
 }
 
 /// A row of the search: a package installed, found in a repository, or found in the AUR.
@@ -41,9 +97,10 @@ enum Pick {
 pub struct PackagesPage {
     input: Input,
     list: List<Pick>,
-    /// The search under way, and what the last one found.
-    search: Option<Task<Results>>,
-    results: Option<Results>,
+    /// The searches under way, and what they found. A text shows what is kept while it is asked.
+    searches: Vec<Task<Answer>>,
+    repo: Kept<Found>,
+    aur: Kept<aur::Package>,
     due: Option<Instant>,
 }
 
@@ -55,8 +112,9 @@ impl PackagesPage {
         PackagesPage {
             input: Input::new(t("Search packages")),
             list,
-            search: None,
-            results: None,
+            searches: Vec::new(),
+            repo: Kept::default(),
+            aur: Kept::default(),
             due: None,
         }
     }
@@ -85,18 +143,28 @@ impl PackagesPage {
             rows.extend(installed.iter().filter(|p| p.explicit).map(local));
             return rows;
         }
-        let mut rows = vec![Row::heading(t("Installed"))];
-        rows.extend(
+        // A heading stands only above what it heads.
+        fn group(rows: &mut Vec<Row<Pick>>, heading: &str, found: Vec<Row<Pick>>) {
+            if !found.is_empty() {
+                rows.push(Row::heading(heading));
+                rows.extend(found);
+            }
+        }
+        let mut rows = Vec::new();
+        group(
+            &mut rows,
+            t("Installed"),
             installed
                 .iter()
                 .filter(|p| p.name.to_lowercase().contains(&q))
                 .take(LIMIT)
-                .map(local),
+                .map(local)
+                .collect(),
         );
-        let Some(r) = self
-            .results
-            .as_ref()
-            .filter(|r| r.query == self.input.text.trim())
+        let text = self.input.text.trim();
+        let Some(repo) = self
+            .repo
+            .get(text, |f| holds(&q, &f.name, Some(&f.description)))
         else {
             rows.push(Row::heading(t("Searching")));
             return rows;
@@ -104,34 +172,45 @@ impl PackagesPage {
         let names: std::collections::HashSet<&str> =
             installed.iter().map(|p| p.name.as_str()).collect();
         let is_installed = |n: &str| names.contains(n);
-        rows.push(Row::heading(t("Repositories")));
-        match &r.repo {
-            Ok(found) => rows.extend(
-                found
-                    .iter()
-                    .filter(|f| !is_installed(&f.name))
-                    .take(LIMIT)
-                    .map(|f| {
-                        Row::new(Pick::Repo(f.repo.clone(), f.name.clone()), f.name.clone())
-                            .icon(icon::PACKAGE, Tone::Muted)
-                            .detail(format!("{}  {}", f.version, f.repo), Tone::Muted)
-                    }),
-            ),
-            Err(f) => rows.push(Row::heading(f.headline())),
+        let repo = match repo {
+            Ok(found) => found
+                .iter()
+                .filter(|f| !is_installed(&f.name))
+                .take(LIMIT)
+                .map(|f| {
+                    Row::new(Pick::Repo(f.repo.clone(), f.name.clone()), f.name.clone())
+                        .icon(icon::PACKAGE, Tone::Muted)
+                        .detail(format!("{}  {}", f.version, f.repo), Tone::Muted)
+                })
+                .collect(),
+            Err(f) => vec![Row::heading(f.headline())],
+        };
+        group(&mut rows, t("Repositories"), repo);
+        let aur = self
+            .aur
+            .get(text, |p| holds(&q, &p.name, p.description.as_deref()));
+        if aur.is_none() && asks_aur(text) {
+            rows.push(Row::heading(t("Searching")));
+            return rows;
         }
-        if let Some(aur) = &r.aur {
-            rows.push(Row::heading("AUR"));
-            match aur {
-                Ok(found) => {
-                    let found = found.iter().filter(|p| !is_installed(&p.name));
-                    rows.extend(found.take(LIMIT).map(|p| {
+        if let Some(aur) = aur {
+            let found = match aur {
+                Ok(found) => found
+                    .iter()
+                    .filter(|p| !is_installed(&p.name))
+                    .take(LIMIT)
+                    .map(|p| {
                         Row::new(Pick::Aur(p.name.clone()), p.name.clone())
                             .icon(icon::ARCH, Tone::Muted)
                             .detail(p.version.clone(), Tone::Muted)
-                    }));
-                }
-                Err(f) => rows.push(Row::heading(f.headline())),
-            }
+                    })
+                    .collect(),
+                Err(f) => vec![Row::heading(f.headline())],
+            };
+            group(&mut rows, "AUR", found);
+        }
+        if rows.is_empty() {
+            rows.push(Row::heading(t("No matches")));
         }
         rows
     }
@@ -141,25 +220,60 @@ impl PackagesPage {
         if q.is_empty() {
             return;
         }
-        let with_aur = script::aur().is_some() && q.chars().count() >= 2;
-        self.search = Some(Task::start(ctx, move || Results {
-            repo: query(op::PACKAGES_SEARCH, &[&escape_regex(&q)]).map(|o| parse_search(&o)),
-            aur: with_aur.then(|| {
-                query(op::PACKAGES_AUR_SEARCH, &[&q]).and_then(|o| {
+        if asks_aur(&q) {
+            let q = q.clone();
+            self.searches.push(Task::start(ctx, move || {
+                let found = query(op::PACKAGES_AUR_SEARCH, &[&q]).and_then(|o| {
                     aur::parse(&o).map_err(|e| Failure::new(op::PACKAGES_AUR_SEARCH, e))
-                })
-            }),
-            query: q,
+                });
+                Answer::Aur(q, found)
+            }));
+        }
+        self.searches.push(Task::start(ctx, move || {
+            let found = query(op::PACKAGES_SEARCH, &[&escape_regex(&q)]).map(|o| parse_search(&o));
+            Answer::Repo(q, found)
         }));
     }
 
-    fn open(&self, pick: Pick) -> Flow {
-        if !self.list.marked.is_empty() {
-            return Flow::Push(Box::new(MarkedPage::new(self.list.marked.clone())));
-        }
+    /// The page of `pick`, filled at once with what the search found.
+    fn open(&self, pick: Pick, ctx: &Ctx) -> Flow {
         let page = match pick {
-            Pick::Repo(repo, name) => PackagePage::new(&name, Some(format!("{repo}/{name}"))),
-            Pick::Local(name) | Pick::Aur(name) => PackagePage::new(&name, None),
+            Pick::Repo(repo, name) => {
+                let found = self.repo.all().find(|f| f.name == name && f.repo == repo);
+                let seen = found.map(|f| Info {
+                    sync: Some(
+                        [
+                            ("Repository", &f.repo),
+                            ("Version", &f.version),
+                            ("Description", &f.description),
+                        ]
+                        .map(|(k, v)| (k.to_string(), v.clone()))
+                        .to_vec(),
+                    ),
+                    ..Info::default()
+                });
+                PackagePage::new(&name, Source::Repo(format!("{repo}/{name}")), seen)
+            }
+            Pick::Aur(name) => {
+                let found = self.aur.all().find(|p| p.name == name);
+                let seen = found.map(|p| Info {
+                    aur: Some(p.clone()),
+                    ..Info::default()
+                });
+                PackagePage::new(&name, Source::Aur, seen)
+            }
+            Pick::Local(name) => {
+                let foreign = ctx
+                    .shared
+                    .installed
+                    .ready()
+                    .is_some_and(|i| i.iter().any(|p| p.name == name && p.foreign));
+                let source = match foreign {
+                    true => Source::Aur,
+                    false => Source::Repo(name.clone()),
+                };
+                PackagePage::new(&name, source, None)
+            }
         };
         Flow::Push(Box::new(page))
     }
@@ -180,6 +294,17 @@ impl Page for PackagesPage {
         );
         if loaded(&ctx.shared.installed, rest, buf, ctx).is_none() {
             return;
+        }
+        // A mark goes once what it asked for is done.
+        if let Some(installed) = ctx.shared.installed.ready()
+            && !self.list.marked.is_empty()
+        {
+            let names: std::collections::HashSet<&str> =
+                installed.iter().map(|p| p.name.as_str()).collect();
+            self.list.marked.retain(|pick| match pick {
+                Pick::Local(name) => names.contains(name.as_str()),
+                Pick::Repo(_, name) | Pick::Aur(name) => !names.contains(name.as_str()),
+            });
         }
         let rows = self.rows(ctx);
         self.list.set(rows);
@@ -203,7 +328,7 @@ impl Page for PackagesPage {
         ]
     }
 
-    fn key(&mut self, key: Key, _: &mut Ctx) -> Flow {
+    fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         match key {
             Key::Tab => self.list.toggle_mark(),
             Key::Esc if !self.input.text.is_empty() => {
@@ -211,6 +336,10 @@ impl Page for PackagesPage {
                 self.list.marked.clear();
             }
             Key::Esc | Key::Ctrl('c') => return Flow::Ignored,
+            // What is marked opens whatever the list shows, also no row at all.
+            Key::Enter if !self.list.marked.is_empty() => {
+                return Flow::Push(Box::new(MarkedPage::new(self.list.marked.clone())));
+            }
             Key::Up
             | Key::Down
             | Key::WheelUp
@@ -219,7 +348,7 @@ impl Page for PackagesPage {
             | Key::PageDown
             | Key::Enter => {
                 if let Picked::Open(pick) = self.list.key(key) {
-                    return self.open(pick);
+                    return self.open(pick, ctx);
                 }
             }
             // Only another text is searched for, not a cursor moved in it.
@@ -234,12 +363,25 @@ impl Page for PackagesPage {
     }
 
     fn done(&mut self, _: &mut Ctx) -> Flow {
-        if let Some(mut r) = self.search.as_mut().and_then(Task::take) {
-            // Once, as it arrives: the page draws the most popular first.
-            if let Some(Ok(found)) = &mut r.aur {
-                found.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+        let mut answers = Vec::new();
+        self.searches.retain_mut(|task| match task.take() {
+            Some(answer) => {
+                answers.push(answer);
+                false
             }
-            self.results = Some(r);
+            None => true,
+        });
+        for answer in answers {
+            match answer {
+                Answer::Repo(q, found) => self.repo.put(q, found),
+                Answer::Aur(q, mut found) => {
+                    // Once, as it arrives: the page draws the most popular first.
+                    if let Ok(found) = &mut found {
+                        found.sort_by(|a, b| b.popularity.total_cmp(&a.popularity));
+                    }
+                    self.aur.put(q, found);
+                }
+            }
         }
         Flow::Stay
     }
@@ -261,6 +403,13 @@ impl Page for PackagesPage {
     }
 }
 
+/// Where a package is read besides what is installed: `repo/name` or a name pacman resolves, or
+/// the AUR.
+enum Source {
+    Repo(String),
+    Aur,
+}
+
 /// What is known about one package: installed, in a repository, in the AUR.
 #[derive(Clone, Default)]
 struct Info {
@@ -276,24 +425,32 @@ pub struct PackagePage {
 }
 
 impl PackagePage {
-    /// `repo` is `repo/name` where the search found it in a repository.
-    pub fn new(name: &str, repo: Option<String>) -> PackagePage {
+    /// `seen` is shown until the details arrive.
+    fn new(name: &str, source: Source, seen: Option<Info>) -> PackagePage {
         let n = name.to_string();
-        let fetch = Fetch::new(move || {
-            let local = query(op::PACKAGES_INFO, &["local", &n])
+        let info = |from: &str, id: &str| {
+            query(op::PACKAGES_INFO, &[from, id])
                 .ok()
-                .map(|o| parse_info(&o));
-            let sync = query(op::PACKAGES_INFO, &["sync", repo.as_deref().unwrap_or(&n)])
-                .ok()
-                .map(|o| parse_info(&o));
-            let aur = if sync.is_none() {
-                query(op::PACKAGES_AUR_INFO, &[&n])
-                    .ok()
-                    .and_then(|o| aur::parse(&o).ok())
-                    .and_then(|mut v| v.pop())
-            } else {
-                None
-            };
+                .map(|o| parse_info(&o))
+        };
+        let mut fetch = Fetch::new(move || {
+            let (local, (sync, aur)) = std::thread::scope(|s| {
+                let local = s.spawn(|| info("local", &n));
+                let other = match &source {
+                    Source::Repo(id) => (info("sync", id), None),
+                    Source::Aur => (
+                        None,
+                        query(op::PACKAGES_AUR_INFO, &[&n])
+                            .ok()
+                            .and_then(|o| aur::parse(&o).ok())
+                            .and_then(|mut v| v.pop()),
+                    ),
+                };
+                let local = local
+                    .join()
+                    .unwrap_or_else(|p| std::panic::resume_unwind(p));
+                (local, other)
+            });
             if local.is_none() && sync.is_none() && aur.is_none() {
                 return Err(Failure::classify(
                     op::PACKAGES_INFO,
@@ -304,6 +461,9 @@ impl PackagePage {
             }
             Ok(Info { local, sync, aur })
         });
+        if let Some(seen) = seen {
+            fetch.value = Loaded::Ready(seen);
+        }
         PackagePage {
             name: name.to_string(),
             fetch,
@@ -349,7 +509,7 @@ impl PackagePage {
         );
         let depends = get("Depends On")
             .map(|d| d.split_whitespace().count())
-            .or_else(|| aur.map(|a| a.depends.len()));
+            .or_else(|| aur.and_then(|a| a.depends.as_ref()).map(Vec::len));
         fact(
             &mut body,
             t("Dependencies"),
@@ -395,7 +555,8 @@ impl PackagePage {
                 );
             }
         } else {
-            fact(&mut body, t("Built"), get("Build Date"), Tone::Normal);
+            let built = get("Build Date").map(|d| day(&d));
+            fact(&mut body, t("Built"), built, Tone::Normal);
         }
         body.push(Block::Blank);
         match &info.local {
@@ -405,7 +566,7 @@ impl PackagePage {
                 fact(
                     &mut body,
                     t("Since"),
-                    installed("Install Date"),
+                    installed("Install Date").map(|d| day(&d)),
                     Tone::Normal,
                 );
                 let reason = installed("Install Reason").map(|r| {
@@ -469,7 +630,9 @@ impl PackagePage {
             acts.push(
                 Act::new(t("Install from the AUR"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_INSTALL, vec!["aur".into(), name.clone()]),
+                        Job::new(op::PACKAGES_INSTALL, vec!["aur".into(), name.clone()])
+                            .named(t("Install"))
+                            .builds(Builds::Named(vec![name.clone()])),
                         ctx,
                     ))
                 })
@@ -592,12 +755,16 @@ impl MarkedPage {
                 .collect();
             let helper = (!from_aur.is_empty() && script::aur().is_none())
                 .then(|| t("needs paru or yay").to_string());
+            let aur_names = from_aur.clone();
             acts.push(
                 Act::new(label, move |ctx: &mut Ctx| {
-                    Flow::Push(start(
-                        Job::new(op::PACKAGES_CHANGE, args.clone()).confirm(text.clone()),
-                        ctx,
-                    ))
+                    let mut job = Job::new(op::PACKAGES_CHANGE, args.clone())
+                        .confirm(text.clone())
+                        .named(t("Change"));
+                    if !aur_names.is_empty() {
+                        job = job.builds(Builds::Named(aur_names.clone()));
+                    }
+                    Flow::Push(start(job, ctx))
                 })
                 .icon(icon::INSTALL)
                 .unless(helper),
@@ -612,7 +779,8 @@ impl MarkedPage {
                             Job::new(
                                 op::PACKAGES_INSTALL,
                                 [vec!["repo".to_string()], repo.clone()].concat(),
-                            ),
+                            )
+                            .named(t("Install")),
                             ctx,
                         ))
                     },
@@ -632,7 +800,9 @@ impl MarkedPage {
                             Job::new(
                                 op::PACKAGES_INSTALL,
                                 [vec!["aur".to_string()], from_aur.clone()].concat(),
-                            ),
+                            )
+                            .named(t("Install"))
+                            .builds(Builds::Named(from_aur.clone())),
                             ctx,
                         ))
                     },
@@ -651,7 +821,9 @@ impl MarkedPage {
                             &[("names", &local.join(", "))],
                         );
                         Flow::Push(start(
-                            Job::new(op::PACKAGES_REMOVE, local.clone()).confirm(text),
+                            Job::new(op::PACKAGES_REMOVE, local.clone())
+                                .confirm(text)
+                                .named(t("Remove")),
                             ctx,
                         ))
                     },
@@ -782,7 +954,9 @@ impl Page for VersionsPage {
                     &[("name", &self.name), ("version", &version)],
                 );
                 Flow::Push(start(
-                    Job::new(op::PACKAGES_DOWNGRADE, vec![location]).confirm(text),
+                    Job::new(op::PACKAGES_DOWNGRADE, vec![location])
+                        .confirm(text)
+                        .named(t("Install")),
                     ctx,
                 ))
             }
@@ -847,9 +1021,6 @@ impl Page for PkgbuildPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        if key.nav(false) == Some(Nav::Open) {
-            return Flow::Stay;
-        }
         self.detail.key(key, ctx)
     }
 
@@ -933,14 +1104,15 @@ foreign	gone
             description: String::new(),
             installed,
         };
-        page.results = Some(Results {
-            query: "fire".into(),
-            repo: Ok(vec![found("firefox", true), found("firejail", false)]),
-            aur: Some(
-                aur::parse(r#"{"resultcount":1,"results":[{"Name":"fire-bin","PackageBase":"fire-bin","Version":"3-1","Popularity":0.5}],"type":"search","version":5}"#)
-                    .map_err(|e| Failure::new(op::PACKAGES_AUR_SEARCH, e)),
-            ),
-        });
+        page.repo.put(
+            "fire".into(),
+            Ok(vec![found("firefox", true), found("firejail", false)]),
+        );
+        page.aur.put(
+            "fire".into(),
+            aur::parse(r#"{"resultcount":1,"results":[{"Name":"fire-bin","PackageBase":"fire-bin","Version":"3-1","Popularity":0.5}],"type":"search","version":5}"#)
+                .map_err(|e| Failure::new(op::PACKAGES_AUR_SEARCH, e)),
+        );
         open(&mut app, Box::new(page));
         let shown = screen(&mut app, &mut term);
         let at = |text: &str| {
@@ -967,6 +1139,152 @@ foreign	gone
         );
     }
 
+    /// A text shows its own answer, else what the longest text within it found, narrowed to it.
+    #[test]
+    fn a_kept_answer_shows_at_once_narrowed_to_the_text() {
+        let failed = || Failure::new(op::PACKAGES_AUR_SEARCH, "Too many package results.");
+        let names = |r: Option<Result<Vec<&String>, &Failure>>| {
+            r.map(|r| r.map(|v| v.into_iter().cloned().collect::<Vec<_>>()).ok())
+        };
+        let mut kept = Kept::default();
+        kept.put(
+            "Fi".into(),
+            Ok(vec!["firefox".to_string(), "fish".into(), "wifi".into()]),
+        );
+        kept.put(
+            "fir".into(),
+            Ok(vec!["firefox".to_string(), "firejail".into()]),
+        );
+        kept.put("fire".into(), Err(failed()));
+        let get = |kept: &Kept<String>, q: &str| {
+            let q2 = q.to_lowercase();
+            names(kept.get(q, |n| n.contains(&q2)))
+        };
+        assert_eq!(get(&kept, "fire"), Some(None), "its own answer, failed");
+        assert_eq!(
+            get(&kept, "firej"),
+            Some(Some(vec!["firejail".into()])),
+            "the longest within"
+        );
+        assert_eq!(
+            get(&kept, "FIS"),
+            Some(Some(vec!["fish".into()])),
+            "without case"
+        );
+        assert_eq!(get(&kept, "bash"), None);
+        kept.put("fire".into(), Ok(vec!["firefox".to_string()]));
+        assert_eq!(
+            get(&kept, "fire"),
+            Some(Some(vec!["firefox".into()])),
+            "the newest"
+        );
+        for n in 0..KEPT {
+            kept.put(format!("x{n}"), Ok(Vec::new()));
+        }
+        assert_eq!(get(&kept, "fire"), None, "the oldest go");
+    }
+
+    #[test]
+    fn typing_on_shows_what_the_shorter_text_found() {
+        use crate::ui::app::tests::{app, open, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tbash\t5-1\n"));
+        let mut page = PackagesPage::new();
+        let found = |name: &str, description: &str| Found {
+            repo: "extra".into(),
+            name: name.into(),
+            version: "1-1".into(),
+            description: description.into(),
+            installed: false,
+        };
+        page.repo.put(
+            "fire".into(),
+            Ok(vec![
+                found("firefox", "Web browser"),
+                found("firejail", "Sandbox"),
+            ]),
+        );
+        page.aur.put("fire".into(), Ok(Vec::new()));
+        page.input.text = "firej".into();
+        open(&mut app, Box::new(page));
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("firejail")
+                && !shown.contains("firefox")
+                && !shown.contains("Searching"),
+            "{shown}"
+        );
+    }
+
+    /// A search that finds nothing installed says that it searches, and what it found.
+    #[test]
+    fn a_search_says_it_searches_and_that_it_found_nothing() {
+        use crate::ui::app::tests::{app, open, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tbash\t5-1\n"));
+        let searched = |found: Option<Vec<Found>>| {
+            let mut page = PackagesPage::new();
+            page.input.text = "neovim".into();
+            if let Some(found) = found {
+                page.repo.put("neovim".into(), Ok(found));
+                page.aur.put("neovim".into(), Ok(Vec::new()));
+            }
+            Box::new(page)
+        };
+        open(&mut app, searched(None));
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("Searching") && !shown.contains("Installed"),
+            "{shown}"
+        );
+        open(&mut app, searched(Some(Vec::new())));
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("No matches") && !shown.contains("Repositories"),
+            "{shown}"
+        );
+    }
+
+    /// Installed or removed as marked, a package is not offered for the same again.
+    #[test]
+    fn a_mark_goes_once_its_package_is_installed_or_removed() {
+        use crate::ui::app::tests::{app, open, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tfirefox\t1-1\n"));
+        let mut page = PackagesPage::new();
+        page.list.marked = BTreeSet::from([
+            Pick::Local("firefox".into()),
+            Pick::Repo("extra".into(), "firejail".into()),
+        ]);
+        open(&mut app, Box::new(page));
+        assert!(screen(&mut app, &mut term).contains("⏎ open 2"));
+        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tfirejail\t1-1\n"));
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            !shown.contains("open 2") && !shown.contains("open 1"),
+            "{shown}"
+        );
+    }
+
+    /// What is marked opens also where the list has no row to choose, as while another search
+    /// runs or finds nothing.
+    #[test]
+    fn enter_opens_what_is_marked_also_from_a_list_without_a_row() {
+        use crate::ui::app::tests::{app, open, press, screen};
+        let (mut app, mut term) = app();
+        app.ctx.shared.installed = Loaded::Ready(Vec::new());
+        let mut page = PackagesPage::new();
+        page.list.marked = BTreeSet::from([Pick::Repo("extra".into(), "firejail".into())]);
+        open(&mut app, Box::new(page));
+        assert!(screen(&mut app, &mut term).contains("⏎ open 1"));
+        press(&mut app, &[Key::Enter]);
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("firejail") && shown.contains("Install 1"),
+            "{shown}"
+        );
+    }
+
     #[test]
     fn what_is_marked_to_install_and_to_remove_goes_in_one_run_after_one_question() {
         use crate::ui::app::tests::{app, open, press, screen};
@@ -987,7 +1305,8 @@ foreign	gone
         press(&mut app, &[Key::Enter]);
         let asked = screen(&mut app, &mut term);
         assert!(
-            asked.contains("Install pipewire-pulse and remove pulseaudio?"),
+            asked.contains("Install pipewire-pulse and remove pulseaudio?")
+                && asked.contains("Marked › Change"),
             "{asked}"
         );
     }
@@ -1015,5 +1334,9 @@ foreign	gone
             page.list.selected().map(|r| r.label.as_str()),
             Some("1.5-1")
         );
+        let Flow::Push(run) = page.key(Key::Enter, &mut app.ctx) else {
+            panic!("enter starts no run");
+        };
+        assert_eq!(run.title(), "Install");
     }
 }

@@ -22,7 +22,7 @@ fn answers_its_version_and_help_and_refuses_what_it_does_not_know() {
     );
 
     let help = run(&["--help"]);
-    assert!(String::from_utf8_lossy(&help.stdout).contains("notify [--new]"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("system-manager notify "));
 
     for args in [&["neews"][..], &["check", "--new"]] {
         let refused = run(args);

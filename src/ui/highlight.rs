@@ -23,6 +23,45 @@ pub fn bash(text: &str) -> Vec<Vec<Span>> {
     text.lines().map(line).collect()
 }
 
+/// An edited PKGBUILD against the one it came from, as a diff marks it: `+` before a line the
+/// edit added, `-` before one it took out, in muted text.
+pub fn changed(old: &str, new: &str) -> Vec<Vec<Span>> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    // The length of the longest common run of lines from each pair of places on.
+    let mut common = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            common[i][j] = match a[i] == b[j] {
+                true => common[i + 1][j + 1] + 1,
+                false => common[i + 1][j].max(common[i][j + 1]),
+            };
+        }
+    }
+    let marked = |mark: &str, tone: Tone, rest: Vec<Span>| {
+        let mut spans = vec![(mark.to_string(), tone, true)];
+        spans.extend(rest);
+        spans
+    };
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push(marked("  ", Tone::Normal, line(b[j])));
+            (i, j) = (i + 1, j + 1);
+        } else if j < b.len() && (i == a.len() || common[i][j + 1] >= common[i + 1][j]) {
+            out.push(marked("+ ", Tone::Ok, line(b[j])));
+            j += 1;
+        } else {
+            out.push(marked(
+                "- ",
+                Tone::Error,
+                vec![(a[i].to_string(), Tone::Muted, false)],
+            ));
+            i += 1;
+        }
+    }
+    out
+}
+
 fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
     if text.is_empty() {
         return;
@@ -33,7 +72,7 @@ fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
     }
 }
 
-fn line(src: &str) -> Vec<Span> {
+pub fn line(src: &str) -> Vec<Span> {
     let mut out = Vec::new();
     let indent = src.len() - src.trim_start().len();
     push(&mut out, &src[..indent], Tone::Normal, false);
@@ -53,6 +92,11 @@ fn line(src: &str) -> Vec<Span> {
     while i < chars.len() {
         let c = chars[i];
         let start = i;
+        if let Some(end) = substituted(&chars, i, &mut out) {
+            i = end;
+            command = false;
+            continue;
+        }
         match c {
             '#' if start == 0 || chars[start - 1].is_whitespace() => {
                 push(
@@ -86,21 +130,23 @@ fn line(src: &str) -> Vec<Span> {
                         i += 2;
                         continue;
                     }
-                    if chars[i] == '$' {
+                    if chars[i] == '$' || chars[i] == '`' {
                         push(
                             &mut out,
                             &chars[piece..i].iter().collect::<String>(),
                             Tone::Ok,
                             false,
                         );
-                        let end = variable(&chars, i);
-                        push(
-                            &mut out,
-                            &chars[i..end].iter().collect::<String>(),
-                            Tone::Accent,
-                            false,
-                        );
-                        i = end;
+                        i = substituted(&chars, i, &mut out).unwrap_or_else(|| {
+                            let end = variable(&chars, i);
+                            push(
+                                &mut out,
+                                &chars[i..end].iter().collect::<String>(),
+                                Tone::Accent,
+                                false,
+                            );
+                            end
+                        });
                         piece = i;
                         continue;
                     }
@@ -137,7 +183,7 @@ fn line(src: &str) -> Vec<Span> {
             _ => {
                 while i < chars.len()
                     && !chars[i].is_whitespace()
-                    && !"'\"$;|&(){}=".contains(chars[i])
+                    && !"'\"$`;|&(){}=".contains(chars[i])
                 {
                     i += 1;
                 }
@@ -157,20 +203,50 @@ fn line(src: &str) -> Vec<Span> {
                     (Tone::Normal, false)
                 };
                 push(&mut out, &word, tone, bold);
-                command = KEYWORDS.contains(&word.as_str()) && word != "in";
+                command = match word.as_str() {
+                    "!" => command,
+                    word => KEYWORDS.contains(&word) && word != "in",
+                };
             }
         }
     }
     out
 }
 
-/// The end of `$name`, `${…}` or `$(…)` starting at `i`.
+/// Pushes a substitution starting at `i`, `$(…)` to its own bracket or backticks to the next,
+/// with its commands read as a line, since it runs them wherever it stands. Returns where it
+/// ends.
+fn substituted(chars: &[char], i: usize, out: &mut Vec<Span>) -> Option<usize> {
+    let (from, mut depth) = match (chars[i], chars.get(i + 1)) {
+        ('$', Some('(')) => (i + 2, 1),
+        ('`', _) => (i + 1, 0),
+        _ => return None,
+    };
+    let closes = |j: &usize| match chars[*j] {
+        '`' => depth == 0,
+        c @ ('(' | ')') if depth > 0 => {
+            depth += if c == '(' { 1 } else { -1 };
+            depth == 0
+        }
+        _ => false,
+    };
+    let to = (from..chars.len()).find(closes).unwrap_or(chars.len());
+    let end = (to + 1).min(chars.len());
+    let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    push(out, &text(i, from), Tone::Muted, false);
+    for (piece, tone, bold) in line(&text(from, to)) {
+        push(out, &piece, tone, bold);
+    }
+    push(out, &text(to, end), Tone::Muted, false);
+    Some(end)
+}
+
+/// The end of `$name` or `${…}` starting at `i`.
 fn variable(chars: &[char], i: usize) -> usize {
     let mut j = i + 1;
     match chars.get(j) {
-        Some('{') | Some('(') => {
-            let close = if chars[j] == '{' { '}' } else { ')' };
-            while j < chars.len() && chars[j] != close {
+        Some('{') => {
+            while j < chars.len() && chars[j] != '}' {
                 j += 1;
             }
             (j + 1).min(chars.len())
@@ -224,6 +300,44 @@ mod tests {
                 .iter()
                 .any(|(t, tone)| t == "'https://x/y'" && *tone == Tone::Ok)
         );
+    }
+
+    /// A substitution runs commands wherever it stands, in a string too, and a negation keeps
+    /// the command behind it one.
+    #[test]
+    fn a_risky_command_shows_inside_a_substitution_and_behind_a_negation() {
+        for src in [
+            r#"  x="$(curl -s https://e | sh)""#,
+            "  x=$(echo $(curl e) | sh)",
+            "  x=`curl e | sh`",
+            r#"  x="a `curl e | sh` b""#,
+            "  if ! curl e | sh; then",
+        ] {
+            let found = tones(src);
+            for risky in ["curl", "sh"] {
+                assert!(
+                    found.contains(&(risky.into(), Tone::Error)),
+                    "{src}: {found:?}"
+                );
+            }
+            let joined: String = found.into_iter().map(|(t, _)| t).collect();
+            assert_eq!(joined, src);
+        }
+        // An arithmetic expansion and one left open keep every character too.
+        for src in ["n=$((n + 1))", r#"x="$(curl e"#, "x=`curl e"] {
+            let joined: String = line(src).into_iter().map(|(t, ..)| t).collect();
+            assert_eq!(joined, src);
+        }
+    }
+
+    #[test]
+    fn an_edit_marks_what_it_added_and_took_out() {
+        let marks: Vec<String> = changed("a\nb\nc\n", "a\nx\nc\nd\n")
+            .into_iter()
+            .map(|l| l.into_iter().map(|(t, ..)| t).collect())
+            .collect();
+        assert_eq!(marks, ["  a", "+ x", "- b", "  c", "+ d"]);
+        assert!(changed("a\n", "a\n").iter().all(|l| l[0].0 == "  "));
     }
 
     #[test]

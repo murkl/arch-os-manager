@@ -109,21 +109,19 @@ impl Page for NewsPage {
 
     fn hints(&self, ctx: &Ctx) -> Vec<(&'static str, Does)> {
         let mut h = super::list_hints(self.list.typing());
-        if !self.list.typing()
-            && let Some(link) = self.list.selected().and_then(|r| r.id.as_deref())
-        {
+        if let Some(link) = self.list.selected().and_then(|r| r.id.as_deref()) {
             let label = if is_read(ctx, link) {
                 Does::Unread
             } else {
                 Does::Read
             };
-            h.insert(2, ("space", label));
+            h.insert(2, ("tab", label));
         }
         h
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        if key == Key::Char(' ') && !self.list.typing() {
+        if key == Key::Tab {
             if let Some(link) = self.list.selected().and_then(|r| r.id.clone()) {
                 let read = is_read(ctx, &link);
                 mark(ctx, &link, !read);
@@ -233,13 +231,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reading_changes_nothing_while_the_article_action_and_space_mark_an_item() {
+    fn reading_changes_nothing_while_the_article_action_and_tab_mark_an_item() {
         use crate::ui::app::tests::{app, example, open, press, screen};
         let (mut app, mut term) = app();
         example(&mut app);
         open(&mut app, Box::new(NewsPage::new()));
         let first = app.ctx.shared.news.ready().unwrap().0[0].link.clone();
-        assert!(screen(&mut app, &mut term).contains("space read"));
+        assert!(screen(&mut app, &mut term).contains("tab read"));
         press(&mut app, &[Key::Enter]);
         assert!(!is_read(&app.ctx, &first));
         assert!(screen(&mut app, &mut term).contains("Mark as read"));
@@ -248,12 +246,12 @@ mod tests {
         // The article's one action goes back.
         press(&mut app, &[Key::Enter, Key::Enter]);
         assert!(is_read(&app.ctx, &first));
-        assert!(screen(&mut app, &mut term).contains("space unread"));
+        assert!(screen(&mut app, &mut term).contains("tab unread"));
         press(&mut app, &[Key::Enter]);
         assert!(screen(&mut app, &mut term).contains("Mark as unread"));
         press(&mut app, &[Key::Enter]);
         assert!(!is_read(&app.ctx, &first));
-        press(&mut app, &[Key::Char(' ')]);
+        press(&mut app, &[Key::Tab]);
         assert!(is_read(&app.ctx, &first));
         // The file follows behind the interface.
         let written = || {
@@ -261,7 +259,7 @@ mod tests {
             State::load().news_read.unwrap_or_default().contains(&first)
         };
         assert!(written());
-        press(&mut app, &[Key::Char(' ')]);
+        press(&mut app, &[Key::Tab]);
         assert!(!is_read(&app.ctx, &first));
         assert!(!written());
     }

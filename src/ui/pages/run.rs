@@ -1,5 +1,7 @@
 //! A script run: asked first where it says so, the password once, then shown as it works.
 
+use std::cell::Cell as Flag;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -10,11 +12,11 @@ use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
 use crate::script::{self, Failure, Op, Phase, Prompt, Run, op};
 use crate::ui::detail::{Act, Block, Detail, done, failure, show};
-use crate::ui::draw::{BAR, card, center, cut, cut_front, put, scrollbar, waiting, width, wrap};
+use crate::ui::draw::{CARD, card, center, cut, cut_front, put, scrollbar, waiting, width, wrap};
 use crate::ui::icon;
 use crate::ui::input::Input;
 use crate::ui::list::Lead;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::list::{List, NoYes, Picked, Row};
 use crate::ui::target::Target;
 use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 
@@ -22,7 +24,7 @@ use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 const SETTLE: Duration = Duration::from_millis(618);
 /// Lines a notch of the wheel moves the terminal's history, as terminals scroll.
 const NOTCH: isize = 3;
-/// How long a stop may take before it is repeated as an interrupt, and then as terminate.
+/// How long a stop may take before it is repeated as an interrupt, and then as a hang-up.
 const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 
 #[derive(Clone)]
@@ -33,6 +35,15 @@ pub struct Job {
     pub confirm: Option<String>,
     /// The action as the person chose it, which the header names.
     name: Option<String>,
+    /// The AUR packages it builds, whose PKGBUILDs are shown first.
+    pub builds: Option<Builds>,
+}
+
+#[derive(Clone)]
+pub enum Builds {
+    Named(Vec<String>),
+    /// The AUR updates pending when it starts, given to the job as its arguments.
+    Pending,
 }
 
 impl Job {
@@ -42,7 +53,13 @@ impl Job {
             args,
             confirm: None,
             name: None,
+            builds: None,
         }
+    }
+
+    pub fn builds(mut self, builds: Builds) -> Job {
+        self.builds = Some(builds);
+        self
     }
 
     pub fn confirm(mut self, text: String) -> Job {
@@ -55,18 +72,28 @@ impl Job {
         self
     }
 
-    fn title(&self) -> String {
+    pub fn title(&self) -> String {
         self.name
             .clone()
             .unwrap_or_else(|| self.op.title().to_string())
     }
 }
 
-/// The first page of a job: the question, the password, or the run itself.
+/// The first page of a job: the PKGBUILDs, the question, the password, or the run itself.
 pub fn start(mut job: Job, ctx: &mut Ctx) -> Box<dyn Page> {
     if job.name.is_none() {
         job.name = ctx.action.clone();
     }
+    match job.builds.take() {
+        Some(builds) if ctx.settings.aur_review.unwrap_or(true) => {
+            Box::new(super::review::ReviewPage::new(job, builds))
+        }
+        _ => ask(job, ctx),
+    }
+}
+
+/// The question, the password, or the run itself.
+pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
     let text = job
         .confirm
         .clone()
@@ -78,7 +105,7 @@ pub fn start(mut job: Job, ctx: &mut Ctx) -> Box<dyn Page> {
 }
 
 fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
-    if job.op.meta().root && !ctx.authorized {
+    if job.op.meta().sudo && !ctx.authorized {
         Box::new(PasswordPage::new(job))
     } else {
         Box::new(RunPage::new(job))
@@ -89,7 +116,7 @@ fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
 pub struct ConfirmPage {
     job: Job,
     detail: Detail,
-    list: List<bool>,
+    answer: NoYes,
 }
 
 impl ConfirmPage {
@@ -104,8 +131,11 @@ impl ConfirmPage {
             ],
             Vec::new(),
         );
-        let list = List::new(vec![Row::new(false, t("No")), Row::new(true, t("Yes"))]);
-        ConfirmPage { job, detail, list }
+        ConfirmPage {
+            job,
+            detail,
+            answer: NoYes::default(),
+        }
     }
 }
 
@@ -122,23 +152,19 @@ impl Page for ConfirmPage {
             .min(area.height.saturating_sub(3));
         self.detail
             .draw(Rect::new(area.x, area.y, area.width, text), buf, ctx);
-        self.list.draw(
-            Rect::new(area.x, area.y + text + 1, area.width, 2),
-            buf,
-            ctx,
-        );
+        self.answer.draw(buf, area.x, area.y + text + 1, ctx);
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
         vec![
-            ("↑↓", Does::Choose),
+            ("←→", Does::Choose),
             ("⏎", Does::Answer),
             ("esc", Does::Back),
         ]
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.list.key(key) {
+        match self.answer.key(key) {
             Picked::Open(true) => Flow::Replace(authorize(self.job.clone(), ctx)),
             Picked::Open(false) => Flow::Pop,
             Picked::Used => Flow::Stay,
@@ -169,9 +195,7 @@ fn password_card(
     let s = ctx.style;
     let (heading, text) = (Prompt::Password.friendly(), t("Enter the sudo password."));
     let indent = if s.glyphs.icons { 3 } else { 0 };
-    let widest = width(&heading).max(width(text)) as u16;
-    // Within a run the waiting bar lies behind the card, which covers it.
-    let w = (widest + indent + 6).max(BAR).min(area.width);
+    let w = area.width.min(CARD);
     let room = w.saturating_sub(6 + indent) as usize;
     let lines: Vec<(String, Cell)> = wrap(&heading, room)
         .into_iter()
@@ -182,7 +206,7 @@ fn password_card(
                 .map(|l| (l, s.tone(Tone::Muted))),
         )
         .collect();
-    let inner = card(area, buf, w, lines.len() as u16 + 6, ctx);
+    let inner = card(area, buf, lines.len() as u16 + 6, ctx);
     let (x, end) = (inner.x + indent, inner.bottom());
     let room = inner.width.saturating_sub(indent);
     if indent > 0 {
@@ -282,7 +306,7 @@ impl Page for PasswordPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         if !self.needed && self.probe.is_none() && self.failed.is_none() {
-            match Run::start(op::SYSTEM_NOPASSWD, &[], (24, 80), ctx.run_sink()) {
+            match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
                 Ok(run) => self.probe = Some(run),
                 Err(f) => self.failed = Some(f),
             }
@@ -336,7 +360,7 @@ impl Page for PasswordPage {
                 self.rejected = false;
                 // Held for the run, which hands it to sudo through a pipe.
                 script::sudo::set(password);
-                match Run::start(op::SYSTEM_AUTH, &[], (24, 80), ctx.run_sink()) {
+                match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
                     Ok(run) => self.auth = Some(run),
                     Err(f) => {
                         script::sudo::forget();
@@ -349,6 +373,8 @@ impl Page for PasswordPage {
                 for run in self.probe.iter().chain(&self.auth) {
                     run.interrupt();
                 }
+                // Not proven, so no later run hands it to sudo.
+                script::sudo::forget();
                 if key == Key::Esc {
                     Flow::Pop
                 } else {
@@ -390,16 +416,32 @@ impl Page for PasswordPage {
         let Some(run) = self.auth.as_mut() else {
             return Flow::Stay;
         };
+        let refused = run.rejected;
         match run.result() {
             Some(Ok(())) => self.authorized(ctx),
             // sudo refused it, which lib.sh tells as `refused`: the person types it anew.
-            Some(Err(f)) if f.code == Some(10) => {
+            Some(Err(f)) if f.code == Some(10) && refused => {
                 script::sudo::forget();
                 self.auth = None;
-                self.rejected = true;
+                // sudo also refuses a user it turns away, after taking the password: its words
+                // name that cause, the code of the check does not.
+                let said = Failure::classify(f.op, None, None, f.tail.clone());
+                match said.known {
+                    Some(_) => {
+                        self.failed = Some(Failure {
+                            known: said.known,
+                            page: said.page,
+                            ..f
+                        })
+                    }
+                    None => self.rejected = true,
+                }
                 Flow::Stay
             }
+            // sudo took it and asks the next command again, as where it keeps no time stamp.
+            Some(Err(f)) if f.code == Some(10) => self.authorized(ctx),
             Some(Err(f)) => {
+                script::sudo::forget();
                 self.auth = None;
                 self.failed = Some(f);
                 Flow::Stay
@@ -422,10 +464,10 @@ impl Page for PasswordPage {
 const BOXED: u16 = 4;
 
 /// The details: the box with the running program, and under it the terminal, which keeps its
-/// size from program to program. The box takes half the area at most, and none with verbose
-/// output, where the terminal names every program itself.
-fn split(area: Rect, verbose: bool) -> (Option<Rect>, Rect) {
-    if verbose || area.height < 2 * BOXED || area.width < 5 {
+/// size from program to program. The box takes half the area at most, and none where it would
+/// name only the last of the programs the terminal names itself.
+fn split(area: Rect, unboxed: bool) -> (Option<Rect>, Rect) {
+    if unboxed || area.height < 2 * BOXED || area.width < 5 {
         return (None, area);
     }
     (
@@ -434,7 +476,27 @@ fn split(area: Rect, verbose: bool) -> (Option<Rect>, Rect) {
     )
 }
 
+/// Repeats a stop that did not take, each time `INSIST` allows.
+fn insist(run: &Run, stopping: &mut Option<(Instant, usize)>) {
+    if let Some((since, sent)) = stopping
+        && let Some(after) = INSIST.get(*sent)
+        && since.elapsed() >= *after
+    {
+        run.insist(*sent == 1);
+        *sent += 1;
+    }
+}
+
 /// The outcome in a word. The header already names the job, only a recognised cause adds to it.
+/// A run that ended by the person: stopped, or canceled by a no, where the script declares
+/// nothing of its own for that end.
+fn halted(stopped: bool, declined: bool, failure: &Failure) -> Option<&'static str> {
+    if stopped {
+        return Some(t("Stopped"));
+    }
+    (declined && failure.known.is_none()).then(|| t("Canceled"))
+}
+
 fn headline(outcome: &Result<(), Failure>) -> String {
     match outcome {
         Ok(()) => t("Done").into(),
@@ -455,18 +517,22 @@ pub struct RunPage {
     /// The view chosen before that need, taken back after it.
     before: bool,
     choices: List<String>,
+    /// The answer to a yes or no question, from the program's default.
+    yes_no: NoYes,
     input: Input,
     /// The question the box holds an answer to.
     typed_for: Option<Prompt>,
     /// ⏎ came at the password prompt with nothing typed.
     empty: bool,
     /// The question whether to stop the run, while it is asked.
-    cancel: Option<List<bool>>,
+    cancel: Option<NoYes>,
     /// Since when the run was asked to stop, and how often that was repeated.
     stopping: Option<(Instant, usize)>,
     size: (u16, u16),
     /// The outcome and what to do next.
     result: Detail,
+    /// The terminal after the end, opened from the outcome.
+    output: Rc<Flag<bool>>,
 }
 
 impl RunPage {
@@ -479,6 +545,7 @@ impl RunPage {
             needed: false,
             before: false,
             choices: List::default(),
+            yes_no: NoYes::default(),
             input: Input::new(""),
             typed_for: None,
             empty: false,
@@ -486,6 +553,7 @@ impl RunPage {
             stopping: None,
             size: (0, 0),
             result: Detail::default(),
+            output: Rc::default(),
         }
     }
 
@@ -501,6 +569,7 @@ impl RunPage {
     #[cfg(test)]
     pub fn finished(job: Job, outcome: Result<(), Failure>) -> RunPage {
         let mut page = RunPage::new(job);
+        page.run = Some(Run::ended(page.job.op, "", i32::from(outcome.is_err())));
         page.outcome = Some((outcome, Instant::now() - SETTLE));
         page
     }
@@ -513,9 +582,16 @@ impl RunPage {
     /// The outcome in a word: a run the person stopped did not fail.
     fn headline(&self, outcome: &Result<(), Failure>) -> String {
         match outcome {
-            Err(_) if self.stopping.is_some() => t("Stopped").into(),
-            outcome => headline(outcome),
+            Err(f) => self
+                .halted(f)
+                .map_or_else(|| headline(outcome), str::to_string),
+            Ok(()) => headline(outcome),
         }
+    }
+
+    fn halted(&self, failure: &Failure) -> Option<&'static str> {
+        let declined = self.run.as_ref().is_some_and(Run::declined);
+        halted(self.stopping.is_some(), declined, failure)
     }
 
     fn settled(&self) -> bool {
@@ -551,20 +627,12 @@ impl RunPage {
         if self.prompt() != self.typed_for.as_ref() {
             self.input.text.clear();
             self.typed_for = self.prompt().cloned();
+            if let Some(Prompt::YesNo { yes, .. }) = self.typed_for {
+                self.yes_no = NoYes::on(yes);
+            }
         }
         let rows = match self.prompt().cloned() {
-            Some(Prompt::YesNo { yes, .. }) => {
-                let rows = vec![
-                    Row::new("y".to_string(), t("Yes")),
-                    Row::new("n".to_string(), t("No")),
-                ];
-                let default = String::from(if yes { "y" } else { "n" });
-                if self.choices.rows() != rows.as_slice() {
-                    self.choices = List::new(rows);
-                    self.choices.focus(&default);
-                }
-                return;
-            }
+            Some(Prompt::YesNo { .. }) => return,
             Some(Prompt::Choice {
                 options, default, ..
             }) => {
@@ -655,13 +723,13 @@ impl RunPage {
             return;
         }
         let s = ctx.style;
-        let w = area.width.min(68);
+        let w = area.width.min(CARD);
         let question = wrap(&prompt.friendly(), w.saturating_sub(6) as usize);
         let answers = match &prompt {
-            Prompt::YesNo { .. } | Prompt::Choice { .. } => self.choices.rows().len() as u16,
+            Prompt::Choice { .. } => self.choices.rows().len() as u16,
             _ => 1,
         };
-        let inner = card(area, buf, w, question.len() as u16 + answers + 5, ctx);
+        let inner = card(area, buf, question.len() as u16 + answers + 5, ctx);
         // Short of room the question keeps a line for the answers, which scroll.
         let room = inner.height.saturating_sub(3);
         let asked = (question.len() as u16).min(room.saturating_sub(answers.min(room / 2).max(1)));
@@ -672,7 +740,8 @@ impl RunPage {
         }
         y += 1;
         match &prompt {
-            Prompt::YesNo { .. } | Prompt::Choice { .. } => {
+            Prompt::YesNo { .. } => self.yes_no.draw(buf, inner.x, y, ctx),
+            Prompt::Choice { .. } => {
                 self.choices.draw(
                     Rect::new(
                         inner.x + 2,
@@ -728,7 +797,9 @@ impl RunPage {
     }
 
     fn draw_details(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
-        let (boxed, area) = split(area, ctx.settings.terminal());
+        // Verbose output and the output after the end show every program in the terminal.
+        let unboxed = ctx.settings.terminal() || self.outcome.is_some();
+        let (boxed, area) = split(area, unboxed);
         if let Some(boxed) = boxed {
             self.draw_command(boxed, buf, ctx);
         }
@@ -741,6 +812,7 @@ impl RunPage {
         let s = &ctx.style;
         let screen = run.screen();
         let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         for r in 0..rows.min(area.height) {
             for c in 0..cols.min(area.width) {
                 let Some(cell) = screen.cell(r, c) else {
@@ -749,20 +821,19 @@ impl RunPage {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let fg = match cell.fgcolor() {
-                    vt100::Color::Idx(1 | 9) => s.error,
-                    vt100::Color::Idx(2 | 10) => s.success,
-                    vt100::Color::Idx(3 | 11) => s.warning,
-                    vt100::Color::Idx(4 | 5 | 6 | 12 | 13 | 14) => s.accent,
-                    vt100::Color::Idx(0 | 8) => s.muted,
-                    _ => s.text,
+                // A foreground without a slot is black, which only muted keeps readable.
+                let fg = slot(cell.fgcolor(), s).unwrap_or(match cell.fgcolor() {
+                    vt100::Color::Default => s.text,
+                    _ => s.muted,
+                });
+                let mut style = match (cell.inverse(), slot(cell.bgcolor(), s)) {
+                    (false, None) => s.base().fg(fg),
+                    // A slot is a colour of text, so text on it takes the background's.
+                    (false, Some(bg)) => s.base().fg(s.background).bg(bg),
+                    (true, bg) => s.base().fg(bg.unwrap_or(s.background)).bg(fg),
                 };
-                let mut style = s.base().fg(fg);
                 if cell.bold() {
                     style = style.add_modifier(Modifier::BOLD);
-                }
-                if cell.inverse() {
-                    style = style.fg(s.background).bg(fg);
                 }
                 let text = cell.contents();
                 buf[(area.x + c, area.y + r)]
@@ -824,31 +895,16 @@ impl RunPage {
                         Tone::Normal,
                     ));
                 }
-                if ctx.busy() {
-                    if ctx.busy_shown() {
-                        body.push(Block::Blank);
-                        body.push(Block::Text(
-                            format!("{}  {}", s.spinner(), t("Reading the system")),
-                            Tone::Muted,
-                        ));
-                    }
-                    (body, Vec::new())
-                } else {
-                    let mut acts = Vec::new();
-                    if !altered.is_empty() {
-                        acts.push(reinstall(altered));
-                    }
-                    acts.extend(next_steps(self.job.op, ctx));
-                    acts.push(
-                        Act::new(t("Back"), |_| Flow::Pop)
-                            .icon(icon::BACK)
-                            .does(Does::Back),
-                    );
-                    (body, acts)
+                let mut acts = Vec::new();
+                if !altered.is_empty() {
+                    acts.push(reinstall(altered));
                 }
+                acts.extend(next_steps(self.job.op, ctx));
+                acts.extend(self.closing());
+                (body, acts)
             }
             Err(f) => {
-                let stopped = self.stopping.is_some();
+                let stopped = self.halted(f).is_some();
                 let lead = match stopped {
                     true => Lead::Icon(icon::STOP, Tone::Muted),
                     false => Lead::Icon(icon::FAILED, Tone::Error),
@@ -859,10 +915,17 @@ impl RunPage {
                     Vec::new(),
                 )];
                 if !stopped {
-                    body.extend(failure(f).into_iter().skip(1));
+                    // The last lines stand in the output, whole and in colour.
+                    let output = self.run.is_some();
+                    body.extend(
+                        failure(f)
+                            .into_iter()
+                            .skip(1)
+                            .filter(|b| !(output && matches!(b, Block::Code(_)))),
+                    );
                 }
                 let mut acts = Vec::new();
-                if let Some(target) = f.offer.and_then(Target::from_id).filter(|_| !stopped) {
+                if let Some(target) = f.page.and_then(Target::from_id).filter(|_| !stopped) {
                     acts.push(
                         Act::new(target.label(), move |ctx: &mut Ctx| {
                             replace_with(target, ctx)
@@ -871,31 +934,62 @@ impl RunPage {
                         .does(Does::Open),
                     );
                 }
-                let job = self.job.clone();
+                // Named as before, not after the action that repeats it.
+                let job = self.job.clone().named(&self.job.title());
                 acts.push(
                     Act::new(t("Try again"), move |ctx: &mut Ctx| {
                         Flow::Replace(start(job.clone(), ctx))
                     })
                     .icon(icon::UPDATE),
                 );
-                acts.push(
-                    Act::new(t("Back"), |_| Flow::Pop)
-                        .icon(icon::BACK)
-                        .does(Does::Back),
-                );
+                acts.extend(self.closing());
                 (body, acts)
             }
         };
         self.result.set(body, acts);
-        // Over the terminal it lies on a card, the last output readable around it.
-        let area = if self.details || ctx.settings.terminal() {
-            let w = area.width.min(68);
-            let h = self.result.height(w.saturating_sub(6), ctx) + 2;
-            card(area, buf, w, h, ctx)
-        } else {
-            area
-        };
         self.result.draw(area, buf, ctx);
+    }
+
+    /// The last actions of every outcome: the output, where the run started, then back.
+    fn closing(&self) -> Vec<Act> {
+        let mut acts = Vec::new();
+        if self.run.is_some() {
+            let output = self.output.clone();
+            acts.push(
+                Act::new(t("Output"), move |_| {
+                    output.set(true);
+                    Flow::Stay
+                })
+                .icon(icon::COMMAND)
+                .does(Does::Open),
+            );
+        }
+        acts.push(
+            Act::new(t("Back"), |_| Flow::Pop)
+                .icon(icon::BACK)
+                .does(Does::Back),
+        );
+        acts
+    }
+
+    /// The output after the end scrolls, and back leads to the outcome.
+    fn key_output(&mut self, key: Key) -> Flow {
+        let page = self.size.0.max(1) as isize;
+        let Some(run) = self.run.as_mut() else {
+            return Flow::Ignored;
+        };
+        let wheel = |k| if key == k { NOTCH } else { 1 };
+        match key.nav(false) {
+            Some(Nav::Back) => self.output.set(false),
+            Some(Nav::Up) => run.scroll(wheel(Key::WheelUp)),
+            Some(Nav::Down) => run.scroll(-wheel(Key::WheelDown)),
+            Some(Nav::PageUp) => run.scroll(page),
+            Some(Nav::PageDown) => run.scroll(-page),
+            Some(Nav::Top) => run.scroll(isize::MAX),
+            Some(Nav::Bottom) => run.scroll(isize::MIN),
+            _ => return Flow::Ignored,
+        }
+        Flow::Stay
     }
 
     fn answer(&mut self, text: &str) {
@@ -919,62 +1013,45 @@ impl Page for RunPage {
             let terminal = split(area, ctx.settings.terminal()).1;
             self.size = (terminal.height, terminal.width);
             match Run::start(self.job.op, &self.job.args, self.size, ctx.run_sink()) {
-                Ok(run) => self.run = Some(run),
+                Ok(mut run) => {
+                    let rgb = |c| match c {
+                        ratatui::style::Color::Rgb(r, g, b) => Some([r, g, b]),
+                        _ => None,
+                    };
+                    run.colours(rgb(ctx.style.text), rgb(ctx.style.background));
+                    self.run = Some(run);
+                    self.follow();
+                }
                 Err(f) => self.outcome = Some((Err(f), Instant::now())),
             }
         }
         let terminal = ctx.settings.terminal();
-        if (self.details || terminal) && self.run.is_some() {
-            self.draw_details(area, buf, ctx);
-            if self.outcome.is_some() {
-                self.draw_outcome(area, buf, ctx);
-            }
-        } else if self.outcome.is_some() {
+        if self.outcome.is_some() {
             // Done stands once the system is read again, not while the spinner still turns.
-            if ctx.settling() {
+            if self.output.get() {
+                self.draw_details(area, buf, ctx);
+            } else if ctx.settling() {
                 waiting(buf, area, t("Reading the system"), None, None, ctx);
             } else {
                 self.draw_outcome(area, buf, ctx);
             }
+        } else if (self.details || terminal) && self.run.is_some() {
+            self.draw_details(area, buf, ctx);
         } else if self.prompt().is_some() {
             self.draw_progress(area, buf, ctx);
             self.draw_prompt(area, buf, ctx);
         } else {
             self.draw_progress(area, buf, ctx);
         }
-        if let Some(list) = self.cancel.as_mut() {
-            let s = ctx.style;
-            let inner = card(area, buf, area.width.min(60), 8, ctx);
-            let line = |text| cut(text, inner.width as usize, s.glyphs.ellipsis);
-            put(
-                buf,
-                inner.x,
-                inner.y + 1,
-                &line(if self.stopping.is_some() {
-                    t("Leave anyway?")
-                } else {
-                    t("Stop the operation?")
-                }),
-                inner.width,
-                s.bold(Tone::Normal),
-            );
-            put(
-                buf,
-                inner.x,
-                inner.y + 2,
-                &line(if self.stopping.is_some() {
-                    t("The operation ends in the background.")
-                } else {
-                    t("Sends Ctrl+C.")
-                }),
-                inner.width,
-                s.tone(Tone::Muted),
-            );
-            list.draw(
-                Rect::new(inner.x + 2, inner.y + 4, inner.width.saturating_sub(2), 2),
-                buf,
-                ctx,
-            );
+        if let Some(answer) = self.cancel {
+            let (question, follows) = match self.stopping {
+                Some(_) => (
+                    t("Leave anyway?"),
+                    t("The operation ends in the background."),
+                ),
+                None => (t("Stop the operation?"), t("Sends Ctrl+C.")),
+            };
+            answer.ask(area, buf, question, follows, ctx);
         }
     }
 
@@ -987,20 +1064,15 @@ impl Page for RunPage {
         // Verbose output has no compact view to switch to.
         let terminal = ctx.settings.terminal() || self.handed();
         if self.cancel.is_some() {
-            return vec![("↑↓", Does::Choose), ("⏎", Does::Answer)];
+            return NoYes::hints();
         }
         if self.outcome.is_some() {
-            // The keys of what is offered, none while the system is read again.
-            let reading = ctx.settling() && !self.details && !terminal;
-            if reading {
-                return vec![("tab", details)];
+            if self.output.get() {
+                return vec![("↑↓", Does::Scroll), ("esc", Does::Close)];
             }
-            return if self.settled() {
-                let mut h = self.result.hints();
-                if !terminal {
-                    h.insert(h.len() - 1, ("tab", details));
-                }
-                h
+            // The keys of what is offered, none while the system is read again.
+            return if self.settled() && !ctx.settling() {
+                self.result.hints()
             } else {
                 Vec::new()
             };
@@ -1015,6 +1087,12 @@ impl Page for RunPage {
             Some(Prompt::Password | Prompt::Text { .. }) => {
                 vec![("⏎", Does::Answer), ("tab", details), ("esc", Does::Stop)]
             }
+            Some(Prompt::YesNo { .. }) => vec![
+                ("←→", Does::Choose),
+                ("⏎", Does::Answer),
+                ("tab", details),
+                ("esc", Does::Stop),
+            ],
             Some(_) => vec![
                 ("↑↓", Does::Choose),
                 ("⏎", Does::Answer),
@@ -1026,8 +1104,8 @@ impl Page for RunPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        if let Some(list) = self.cancel.as_mut() {
-            match list.key(key) {
+        if let Some(answer) = self.cancel.as_mut() {
+            match answer.key(key) {
                 Picked::Open(yes) => {
                     self.cancel = None;
                     // Asked again while it stops, leaving is the answer: the run ends without
@@ -1046,17 +1124,9 @@ impl Page for RunPage {
             return Flow::Stay;
         }
         let terminal = ctx.settings.terminal() || self.handed();
-        if key == Key::Tab && !terminal {
-            self.details = !self.details;
-            return Flow::Stay;
-        }
         if self.outcome.is_some() {
-            // The terminal keeps its history after the end, under the card of the outcome.
-            if let (true, Key::WheelUp | Key::WheelDown, Some(run)) =
-                (self.details || terminal, key, self.run.as_mut())
-            {
-                run.scroll(if key == Key::WheelUp { NOTCH } else { -NOTCH });
-                return Flow::Stay;
+            if self.output.get() {
+                return self.key_output(key);
             }
             if !self.settled() {
                 return Flow::Stay;
@@ -1067,15 +1137,16 @@ impl Page for RunPage {
                 flow => flow,
             };
         }
+        if key == Key::Tab && !terminal {
+            self.details = !self.details;
+            return Flow::Stay;
+        }
         let details = self.details || terminal;
         let typing = matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. }));
         let asks_to_stop = key == Key::Ctrl('c')
             || (!details && (key == Key::Esc || (key == Key::Char('q') && !typing)));
         if asks_to_stop {
-            self.cancel = Some(List::new(vec![
-                Row::new(false, t("No")),
-                Row::new(true, t("Yes")),
-            ]));
+            self.cancel = Some(NoYes::default());
             return Flow::Stay;
         }
         if details {
@@ -1110,6 +1181,11 @@ impl Page for RunPage {
                 } else {
                     let text = self.input.text.clone();
                     self.answer(&text);
+                }
+            }
+            Some(Prompt::YesNo { .. }) => {
+                if let Picked::Open(yes) = self.yes_no.key(key) {
+                    self.answer(if yes { "y" } else { "n" });
                 }
             }
             Some(_) => {
@@ -1147,6 +1223,24 @@ impl Page for RunPage {
         }
     }
 
+    /// What the run answers by itself is still answered. A question for the person stops it, as
+    /// nobody is left to answer, and it would hold shutdown off for good.
+    fn unattended(&mut self) {
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        run.check_prompt();
+        if self.stopping.is_none() && run.asks() {
+            crate::warn!(
+                "{}: stopped at a question nobody is left to answer",
+                self.job.op
+            );
+            run.interrupt();
+            self.stopping = Some((Instant::now(), 0));
+        }
+        insist(run, &mut self.stopping);
+    }
+
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
         if self.outcome.is_some() {
             return Flow::Stay;
@@ -1155,31 +1249,28 @@ impl Page for RunPage {
             return Flow::Stay;
         };
         run.check_prompt();
-        if let Some((since, sent)) = self.stopping.as_mut()
-            && let Some(after) = INSIST.get(*sent)
-            && since.elapsed() >= *after
-        {
-            run.insist(*sent == 1);
-            *sent += 1;
-        }
+        insist(run, &mut self.stopping);
         if let Some(result) = run.result() {
-            let stopped = self.stopping.is_some();
+            let halted = match &result {
+                Err(f) => halted(self.stopping.is_some(), run.declined(), f),
+                Ok(()) => None,
+            };
+            let stopped = halted.is_some();
             match &result {
                 Ok(()) => crate::info!("{}: done", self.job.op),
-                Err(_) if stopped => crate::info!("{}: stopped", self.job.op),
+                Err(_) if stopped => {
+                    crate::info!("{}: {}", self.job.op, halted.unwrap_or_default())
+                }
                 Err(f) => crate::error!("{}: {}\n{}", self.job.op, f.headline(), f.detail),
             }
-            // Under tab the terminal tells as well that the run ended.
+            // The output tells as well that the run ended.
             let lead = match (ctx.style.glyphs.icons, &result) {
                 (false, _) => String::new(),
                 (true, Ok(())) => format!("{}  ", icon::DONE),
                 (true, Err(_)) if stopped => format!("{}  ", icon::STOP),
                 (true, Err(_)) => format!("{}  ", icon::FAILED),
             };
-            let headline = match &result {
-                Err(_) if stopped => t("Stopped").into(),
-                result => headline(result),
-            };
+            let headline = halted.map_or_else(|| headline(&result), str::to_string);
             run.conclude(&format!("{lead}{headline}"), result.is_ok());
             self.outcome = Some((result, Instant::now()));
             self.cancel = None;
@@ -1290,7 +1381,8 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             Tone::Muted,
         );
     }
-    if done != op::UPGRADE_RUN
+    // The list is read anew behind the result: after a run that updated it is the one before.
+    if ![op::UPGRADE_RUN, op::REPAIR_RUN].contains(&done)
         && let Some(list) = s
             .updates
             .ready()
@@ -1308,6 +1400,48 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
 
 /// Below this the cache is not worth a step of its own.
 const CLEANUP_WORTH: u64 = 1024 * 1024 * 1024;
+
+/// The slot a colour of a program stands for: the sixteen by name, the others by hue, a grey by
+/// how light it is. None for the default and for black, the page's own background.
+fn slot(color: vt100::Color, s: &crate::ui::Style) -> Option<Color> {
+    let (r, g, b) = match color {
+        vt100::Color::Default | vt100::Color::Idx(0) => return None,
+        vt100::Color::Idx(1 | 9) => return Some(s.error),
+        vt100::Color::Idx(2 | 10) => return Some(s.success),
+        vt100::Color::Idx(3 | 11) => return Some(s.warning),
+        vt100::Color::Idx(4 | 5 | 6 | 12 | 13 | 14) => return Some(s.accent),
+        vt100::Color::Idx(8) => return Some(s.muted),
+        vt100::Color::Idx(7 | 15) => return Some(s.text),
+        // xterm's cube of six levels a side, then its greys.
+        vt100::Color::Idx(i @ 16..=231) => {
+            let (i, level) = (i - 16, |n: u8| if n == 0 { 0 } else { 55 + 40 * n });
+            (level(i / 36), level(i / 6 % 6), level(i % 6))
+        }
+        vt100::Color::Idx(i) => [8 + 10 * (i - 232); 3].into(),
+        vt100::Color::Rgb(r, g, b) => (r, g, b),
+    };
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let chroma = i32::from(max - min);
+    if chroma < 32 {
+        return match max {
+            0..64 => None,
+            64..192 => Some(s.muted),
+            _ => Some(s.text),
+        };
+    }
+    let [r, g, b] = [r, g, b].map(i32::from);
+    let hue = match i32::from(max) {
+        m if m == r => 60 * (g - b) / chroma,
+        m if m == g => 120 + 60 * (b - r) / chroma,
+        _ => 240 + 60 * (r - g) / chroma,
+    };
+    Some(match hue.rem_euclid(360) {
+        30..90 => s.warning,
+        90..150 => s.success,
+        150..330 => s.accent,
+        _ => s.error,
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -1358,8 +1492,70 @@ mod tests {
         assert_eq!(card(Box::new(before)), card(Box::new(within)));
     }
 
-    /// A password sudo refused, told by the check ending with 10, is forgotten, and the box asks
-    /// anew, saying why.
+    /// Where sudo keeps no time stamp, the check after a password sudo took still ends with 10:
+    /// the password is proven and held, and the run goes on.
+    #[test]
+    fn a_password_sudo_took_is_proven_also_where_the_next_command_asks_again() {
+        let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app();
+        let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+        page.needed = true;
+        sudo::set("right".into());
+        page.auth = Some(Run::ended(op::SYSTEM_VALIDATE, "", 10));
+        assert!(matches!(page.tick(&mut app.ctx), Flow::Replace(_)));
+        assert!(app.ctx.authorized);
+        assert_eq!(sudo::get().as_deref(), Some("right"));
+        sudo::forget();
+    }
+
+    /// A password is held only once sudo took it: leaving while sudo checks, or a check that
+    /// failed, forgets it, so no later run hands sudo one that may be wrong.
+    #[test]
+    fn a_password_not_proven_is_not_kept() {
+        let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app();
+        for key in [Key::Esc, Key::Ctrl('c')] {
+            let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+            page.needed = true;
+            sudo::set("typed".into());
+            page.auth = Some(Run::fed(op::SYSTEM_VALIDATE, "", ""));
+            page.key(key, &mut app.ctx);
+            assert_eq!(sudo::get(), None, "{key:?}");
+        }
+        let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+        page.needed = true;
+        sudo::set("typed".into());
+        page.auth = Some(Run::ended(op::SYSTEM_VALIDATE, "", 1));
+        page.tick(&mut app.ctx);
+        assert!(page.failed.is_some());
+        assert_eq!(sudo::get(), None);
+    }
+
+    /// sudo takes the password of a user it then turns away: that is told, not a wrong password.
+    #[test]
+    fn a_user_sudo_turns_away_is_told_so() {
+        let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut app, _) = app();
+        for said in [
+            "ada is not in the sudoers file.",
+            "Sorry, user ada may not run sudo on host.",
+            "ada is not allowed to run sudo on host.",
+        ] {
+            let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
+            page.needed = true;
+            sudo::set("right".into());
+            let mut run = Run::ended(op::SYSTEM_VALIDATE, &format!("{said}\r\n"), 10);
+            run.on_event(script::Event::Script("refused".into()));
+            page.auth = Some(run);
+            page.tick(&mut app.ctx);
+            let told = page.failed.as_ref().map(Failure::headline);
+            assert_eq!(told.as_deref(), Some("User not in sudoers"), "{said}");
+            assert!(!page.rejected && sudo::get().is_none(), "{said}");
+        }
+    }
+
+    /// A password sudo refused, as lib.sh tells it, is forgotten, and the box asks anew, saying
+    /// why.
     #[test]
     fn a_refused_password_is_asked_anew() {
         let _held = sudo::LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1367,7 +1563,9 @@ mod tests {
         let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
         page.needed = true;
         sudo::set("wrong".into());
-        page.auth = Some(Run::ended(op::SYSTEM_AUTH, "", 10));
+        let mut run = Run::ended(op::SYSTEM_VALIDATE, "", 10);
+        run.on_event(script::Event::Script("refused".into()));
+        page.auth = Some(run);
         assert!(matches!(page.tick(&mut app.ctx), Flow::Stay));
         assert!(page.rejected && page.auth.is_none() && page.failed.is_none());
         assert_eq!(sudo::get(), None);
@@ -1384,7 +1582,7 @@ mod tests {
         let (mut probing, mut term) = app();
         probing.ctx.grace = Duration::from_millis(300);
         let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
-        page.probe = Some(Run::fed(op::SYSTEM_NOPASSWD, "", ""));
+        page.probe = Some(Run::fed(op::SYSTEM_VALIDATE, "", ""));
         open(&mut probing, Box::new(page));
         assert!(!screen(&mut probing, &mut term).contains("Authentication required"));
         probing.ctx.shown.1 = long_ago;
@@ -1394,7 +1592,7 @@ mod tests {
         app.ctx.grace = Duration::from_millis(300);
         let mut page = PasswordPage::new(Job::new(op::UPGRADE_RUN, Vec::new()));
         page.needed = true;
-        page.auth = Some(Run::fed(op::SYSTEM_AUTH, "", ""));
+        page.auth = Some(Run::fed(op::SYSTEM_VALIDATE, "", ""));
         page.checking = Some((Instant::now(), 4));
         open(&mut app, Box::new(page));
         let mask = app.ctx.style.glyphs.mask.repeat(4);
@@ -1439,6 +1637,20 @@ mod tests {
         );
     }
 
+    /// Tried again, a run keeps its name, never takes that of the action that repeats it.
+    #[test]
+    fn a_run_tried_again_keeps_its_name() {
+        let (mut app, mut term) = app();
+        let job = Job::new(op::CLEANUP_RUN, Vec::new()).confirm("Clean up now?".into());
+        let failed = Err(Failure::new(op::CLEANUP_RUN, "gone"));
+        open(&mut app, Box::new(RunPage::finished(job, failed)));
+        assert!(screen(&mut app, &mut term).contains("Try again"));
+        press(&mut app, &[Key::Enter]);
+        let shown = screen(&mut app, &mut term);
+        assert!(shown.contains("Clean up now?"), "{shown}");
+        assert!(!shown.contains("Try again"), "{shown}");
+    }
+
     #[test]
     fn ctrl_c_and_q_quit_once_nothing_runs() {
         let (mut after, _) = app();
@@ -1475,7 +1687,7 @@ mod tests {
         let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         let ask = |page: &mut RunPage, app: &mut crate::ui::app::App| {
             let _ = page.key(Key::Ctrl('c'), &mut app.ctx);
-            let _ = page.key(Key::Down, &mut app.ctx);
+            let _ = page.key(Key::Right, &mut app.ctx);
             page.key(Key::Enter, &mut app.ctx)
         };
         assert!(matches!(ask(&mut page, &mut app), Flow::Stay));
@@ -1485,27 +1697,84 @@ mod tests {
         assert!(screen(&mut app, &mut term).contains("Leave anyway?"));
     }
 
-    /// A run the person stopped says so: no failure, nothing of its output as a cause, and the
-    /// terminal still scrolls under the outcome.
+    /// Picks the output, the action above back.
+    fn open_output(app: &mut crate::ui::app::App) {
+        press(app, &[Key::End, Key::Up, Key::Enter]);
+    }
+
+    fn footer(shown: &str) -> &str {
+        shown.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("")
+    }
+
+    /// A no to pacman ends as canceled, without a cause. A declared error keeps its words.
     #[test]
-    fn a_stopped_run_is_no_failure_and_its_terminal_still_scrolls() {
+    fn a_run_ended_by_a_no_is_canceled_not_failed() {
+        let ends = |output: &str, code: i32| {
+            let (mut app, mut term) = app();
+            let run = Run::ended(op::PACKAGES_INSTALL, output, code);
+            let mut page = RunPage::running(Job::new(op::PACKAGES_INSTALL, Vec::new()), run);
+            let _ = page.tick(&mut app.ctx);
+            app.ctx.reload = false;
+            page.outcome.as_mut().unwrap().1 -= SETTLE;
+            open(&mut app, Box::new(page));
+            screen(&mut app, &mut term)
+        };
+        let shown = ends(":: Proceed with installation? [Y/n] n\r\n", 1);
+        assert!(
+            shown.contains("Canceled") && !shown.contains("Failed") && !shown.contains("exit 1"),
+            "{shown}"
+        );
+        assert!(ends("error: boom\r\n", 1).contains("Failed"));
+        let shown = ends(":: Proceed with installation? [Y/n] n\r\n", 13);
+        assert!(shown.contains("System not up to date"), "{shown}");
+    }
+
+    /// A run the person stopped says so: no failure, nothing of its output as a cause, and its
+    /// output still scrolls.
+    #[test]
+    fn a_stopped_run_is_no_failure_and_its_output_still_scrolls() {
         let (mut app, mut term) = app();
-        let output = "line\r\n".repeat(60);
+        let output: String = (0..60).map(|i| format!("line {i}\r\n")).collect();
         let run = Run::ended(op::UPGRADE_RUN, &output, 130);
         let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         page.stopping = Some((Instant::now(), 0));
         let _ = page.tick(&mut app.ctx);
         app.ctx.reload = false;
-        let _ = page.key(Key::Tab, &mut app.ctx);
-        let _ = page.key(Key::WheelUp, &mut app.ctx);
-        assert!(page.run.as_mut().unwrap().history().0 > 0, "scrolled back");
-        let _ = page.key(Key::Tab, &mut app.ctx);
+        page.outcome.as_mut().unwrap().1 -= SETTLE;
         open(&mut app, Box::new(page));
         let shown = screen(&mut app, &mut term);
         assert!(
             shown.contains("Stopped") && !shown.contains("Failed") && !shown.contains("exit 130"),
             "{shown}"
         );
+        open_output(&mut app);
+        let bottom = screen(&mut app, &mut term);
+        assert!(bottom.contains("line 5"), "{bottom}");
+        press(&mut app, &[Key::WheelUp; 4]);
+        assert_ne!(screen(&mut app, &mut term), bottom, "scrolled back");
+        press(&mut app, &[Key::Esc]);
+        assert!(screen(&mut app, &mut term).contains("Stopped"));
+    }
+
+    /// A failure reads as its cause, the last lines stand in the output only.
+    #[test]
+    fn a_failure_leaves_its_last_lines_to_the_output() {
+        let (mut app, mut term) = app();
+        let run = Run::ended(op::UPGRADE_RUN, "error: target not found: foo\r\n", 1);
+        let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+        let _ = page.tick(&mut app.ctx);
+        app.ctx.reload = false;
+        page.outcome.as_mut().unwrap().1 -= SETTLE;
+        open(&mut app, Box::new(page));
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("Try again")
+                && shown.contains("Output")
+                && !shown.contains("target not found"),
+            "{shown}"
+        );
+        open_output(&mut app);
+        assert!(screen(&mut app, &mut term).contains("target not found"));
     }
 
     /// The person on the handed-over terminal types tab into it: it neither hides the terminal
@@ -1513,8 +1782,8 @@ mod tests {
     #[test]
     fn tab_belongs_to_the_terminal_that_was_handed_over() {
         let (mut app, mut term) = app();
-        let run = Run::fed(op::MIRRORS_EDIT, "edit", "GNU nano\r\n");
-        let mut page = RunPage::running(Job::new(op::MIRRORS_EDIT, Vec::new()), run);
+        let run = Run::fed(op::UPGRADE_RUN, "aur", "GNU nano\r\n");
+        let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         page.run(script::Event::Script("terminal\ton".into()), &mut app.ctx);
         page.tick(&mut app.ctx);
         let _ = page.key(Key::Tab, &mut app.ctx);
@@ -1584,20 +1853,37 @@ mod tests {
         assert!(!shown.contains(asked.trim_end()), "{shown}");
     }
 
-    /// Ended while its terminal shows, the run lays its outcome over the output, the keys the
-    /// footer names act on what is seen.
+    /// Ended, the run reads the same from either view and opens its output from there, which
+    /// back leaves for the outcome.
     #[test]
-    fn the_outcome_lies_over_the_terminal_where_it_shows() {
-        let (mut app, mut term) = app();
-        let mut page = RunPage::finished(Job::new(op::UPGRADE_RUN, Vec::new()), Ok(()));
-        page.run = Some(Run::ended(op::UPGRADE_RUN, "upgrading firefox\r\n", 0));
-        page.details = true;
-        open(&mut app, Box::new(page));
-        let shown = screen(&mut app, &mut term);
+    fn the_outcome_reads_the_same_from_either_view_and_opens_the_output() {
+        let shown = |details: bool| {
+            let (mut app, mut term) = app();
+            let mut page = RunPage::finished(Job::new(op::UPGRADE_RUN, Vec::new()), Ok(()));
+            page.run = Some(Run::ended(op::UPGRADE_RUN, "upgrading firefox\r\n", 0));
+            page.details = details;
+            open(&mut app, Box::new(page));
+            press(&mut app, &[Key::Tab]);
+            let done = screen(&mut app, &mut term);
+            open_output(&mut app);
+            let out = screen(&mut app, &mut term);
+            press(&mut app, &[Key::Esc]);
+            (done, out, screen(&mut app, &mut term))
+        };
+        let (done, out, back) = shown(false);
+        assert_eq!(shown(true), (done.clone(), out.clone(), back.clone()));
         assert!(
-            shown.contains("upgrading firefox") && shown.contains("Done") && shown.contains("Back"),
-            "{shown}"
+            done.contains("Done")
+                && done.contains("Output")
+                && !done.contains("upgrading firefox")
+                && !footer(&done).contains("tab"),
+            "{done}"
         );
+        assert!(
+            out.contains("upgrading firefox") && footer(&out).contains("esc close"),
+            "{out}"
+        );
+        assert_eq!(back, done);
     }
 
     #[test]
@@ -1755,13 +2041,69 @@ mod tests {
     fn verbose_output_shows_no_command_box() {
         let (mut app, mut term) = app();
         app.ctx.settings.output = Some("verbose".into());
-        let mut run = Run::fed(op::UPGRADE_RUN, "repo", "");
-        run.on_event(script::Event::Script("cmd\tsudo pacman -Syu".into()));
+        let run = Run::fed(
+            op::UPGRADE_RUN,
+            "repo",
+            "\n\x1b[1;36m$\x1b[0m sudo pacman -Syu\r\n",
+        );
         let page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         open(&mut app, Box::new(page));
         let shown = screen(&mut app, &mut term);
         assert!(
-            !shown.contains('╭') && !shown.contains("sudo pacman"),
+            !shown.contains('╭') && shown.matches("sudo pacman").count() == 1,
+            "{shown}"
+        );
+    }
+
+    /// A background a program sets stands in the slot of its colour, as vimdiff marks a change
+    /// by it alone. Black is the page's own.
+    #[test]
+    fn a_background_of_a_program_shows_in_the_slot_of_its_colour() {
+        let (mut app, mut term) = app();
+        app.ctx.settings.output = Some("verbose".into());
+        let colours = "\x1b[44mα\x1b[48;5;225mβ\x1b[48;5;242mγ\x1b[48;2;255;215;215mδ\x1b[40mε";
+        let run = Run::fed(op::UPGRADE_RUN, "repo", &format!("{colours}\x1b[0m\r\n"));
+        let page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+        open(&mut app, Box::new(page));
+        screen(&mut app, &mut term);
+        let s = &app.ctx.style;
+        let cells = term.backend().buffer().content();
+        let colour = |symbol: &str| {
+            let cell = cells.iter().find(|c| c.symbol() == symbol).unwrap();
+            (cell.fg, cell.bg)
+        };
+        assert_eq!(colour("α"), (s.background, s.accent));
+        assert_eq!(colour("β"), (s.background, s.accent));
+        assert_eq!(colour("γ"), (s.background, s.muted));
+        assert_eq!(colour("δ"), (s.background, s.error));
+        assert_eq!(colour("ε"), (s.text, s.background));
+    }
+
+    /// The output after the end names every program above its lines, a blank line before each
+    /// but the first, without the box that names only the last.
+    #[test]
+    fn the_output_after_the_end_names_every_program() {
+        let (mut app, mut term) = app();
+        let mut run = Run::fed(op::UPGRADE_RUN, "repo", "");
+        for (command, output) in [("sudo pacman -Syu", "upgraded"), ("flatpak update", "none")] {
+            run.on_event(script::Event::Script(format!("cmd\t{command}")));
+            run.on_event(script::Event::Output(format!("{output}\r\n").into_bytes()));
+        }
+        let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+        page.outcome = Some((Ok(()), Instant::now() - SETTLE));
+        open(&mut app, Box::new(page));
+        screen(&mut app, &mut term);
+        open_output(&mut app);
+        let shown = screen(&mut app, &mut term);
+        let rows: Vec<&str> = shown.lines().map(str::trim).collect();
+        let at = rows.iter().position(|r| *r == "$ sudo pacman -Syu");
+        assert!(
+            at.is_some_and(|at| rows[at + 1..].starts_with(&[
+                "upgraded",
+                "",
+                "$ flatpak update",
+                "none"
+            ])) && !shown.contains('╭'),
             "{shown}"
         );
     }
@@ -1800,6 +2142,37 @@ mod tests {
         );
     }
 
+    /// With the interface gone a run goes on: what it answers by itself is still answered, and a
+    /// question for the person stops it, as nobody is left to answer.
+    #[test]
+    fn a_run_left_alone_answers_what_it_may_and_stops_at_a_question_for_the_person() {
+        let left = |asked: &str| {
+            let run = Run::fed(op::UPGRADE_RUN, "repo", asked);
+            let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+            page.unattended();
+            (page.stopping.is_some(), page.run.unwrap().asks())
+        };
+        assert_eq!(left(":: Proceed with installation? [Y/n] "), (false, false));
+        assert_eq!(left("upgrading firefox"), (false, false));
+        assert_eq!(left(":: Replace foo with extra/bar? [Y/n] "), (true, true));
+    }
+
+    /// The list of updates comes in behind the result, so after a run that updated the system
+    /// it still holds what that run installed.
+    #[test]
+    fn a_run_that_updated_offers_no_update_from_the_list_before_it() {
+        let (mut app, _) = app();
+        crate::ui::app::tests::example(&mut app);
+        let offers = |done, ctx: &Ctx| {
+            next_steps(done, ctx)
+                .iter()
+                .any(|a| a.label == Target::Upgrade.label())
+        };
+        assert!(offers(op::CLEANUP_RUN, &app.ctx));
+        assert!(!offers(op::UPGRADE_RUN, &app.ctx));
+        assert!(!offers(op::REPAIR_RUN, &app.ctx));
+    }
+
     #[test]
     fn while_the_system_is_read_again_the_keys_offer_nothing_to_choose() {
         let (mut app, mut term) = app();
@@ -1812,10 +2185,9 @@ mod tests {
             )),
         );
         let shown = screen(&mut app, &mut term);
-        let footer = shown.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("");
         assert!(
-            footer.contains("tab details") && !footer.contains("choose"),
-            "{footer}"
+            !shown.contains("tab") && !shown.contains("choose"),
+            "{shown}"
         );
         assert!(
             shown.contains("Reading the system") && !shown.contains("Done"),
@@ -1824,19 +2196,12 @@ mod tests {
     }
 
     /// With verbose output the run shows as it is from the start, its prompt typed rather than
-    /// chosen, tab changes nothing, and the outcome lies on a card over the last output.
+    /// chosen, tab changes nothing, and the outcome reads as in the compact view.
     #[test]
-    fn in_the_terminal_the_run_shows_as_it_is_and_the_outcome_lies_over_it() {
+    fn in_the_terminal_the_run_shows_as_it_is_and_ends_as_in_the_compact_view() {
         let (mut app, mut term) = app();
         app.ctx.settings.output = Some("verbose".into());
         let asked = ":: Proceed with installation? [Y/n] ";
-        let footer = |shown: &str| {
-            shown
-                .lines()
-                .rfind(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .to_string()
-        };
         let run = Run::fed(op::UPGRADE_RUN, "repo", asked);
         let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         page.prepare();
@@ -1857,19 +2222,23 @@ mod tests {
         let run = Run::fed(
             op::UPGRADE_RUN,
             "repo",
-            " \x1b[90m$\x1b[0m sudo pacman -Syu\r\nupgrading firefox\r\n",
+            "\n\x1b[1;36m$\x1b[0m sudo pacman -Syu\r\nupgrading firefox\r\n",
         );
         let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         page.outcome = Some((Ok(()), Instant::now() - SETTLE));
         open(&mut app, Box::new(page));
         let shown = screen(&mut app, &mut term);
         assert!(
-            shown.contains(" $ sudo pacman -Syu")
-                && shown.contains("upgrading firefox")
-                && shown.contains("Done"),
+            shown.contains("Done") && !shown.contains("upgrading firefox"),
             "{shown}"
         );
         assert!(!footer(&shown).contains("tab"), "{shown}");
+        open_output(&mut app);
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains(" $ sudo pacman -Syu") && shown.contains("upgrading firefox"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -1931,8 +2300,7 @@ mod tests {
         );
     }
 
-    /// The terminal ends with the outcome, so it shows that nothing more comes. The window is tall
-    /// enough for the card of a failure to leave the first rows of the terminal free.
+    /// The output ends with the outcome, so it shows that nothing more comes.
     #[test]
     fn the_terminal_ends_with_the_outcome() {
         for (code, outcome) in [(0, "Done"), (1, "Failed")] {
@@ -1940,10 +2308,13 @@ mod tests {
             let mut term =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
             let run = Run::ended(op::UPGRADE_RUN, "Upgraded\r\n", code);
-            let page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+            let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+            let _ = page.tick(&mut app.ctx);
+            app.ctx.reload = false;
+            page.outcome.as_mut().unwrap().1 -= SETTLE;
             open(&mut app, Box::new(page));
-            app.handle(Msg::Tick);
-            press(&mut app, &[Key::Tab]);
+            screen(&mut app, &mut term);
+            open_output(&mut app);
             let shown = screen(&mut app, &mut term);
             let lines: Vec<&str> = shown.lines().collect();
             let at = |text| lines.iter().position(|l| l.contains(text));
@@ -1971,6 +2342,24 @@ mod tests {
         press(&mut app, &[Key::Enter]);
         let shown = screen(&mut app, &mut term);
         assert!(shown.contains("Password required."), "{shown}");
+    }
+
+    /// The question to stop names esc, which closes it and lets the run go on.
+    #[test]
+    fn the_question_to_stop_names_esc_and_closes_with_it() {
+        let (mut app, mut term) = app();
+        let run = Run::fed(op::UPGRADE_RUN, "repo", "downloading");
+        let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
+        page.prepare();
+        open(&mut app, Box::new(page));
+        press(&mut app, &[Key::Esc]);
+        let shown = screen(&mut app, &mut term);
+        assert!(
+            shown.contains("Stop the operation?") && shown.contains("esc close"),
+            "{shown}"
+        );
+        press(&mut app, &[Key::Esc]);
+        assert!(!screen(&mut app, &mut term).contains("Stop the operation?"));
     }
 
     /// Without a text box the compact view takes no pasted letter and no held one: neither
@@ -2007,14 +2396,14 @@ mod tests {
         );
         let mut page = RunPage::running(Job::new(op::UPGRADE_RUN, Vec::new()), run);
         page.prepare();
-        page.key(Key::Up, &mut app.ctx);
+        page.key(Key::Right, &mut app.ctx);
         page.key(Key::Enter, &mut app.ctx);
         page.run(
             script::Event::Output(b"y\r\n:: a and c are in conflict. Remove c? [y/N] ".to_vec()),
             &mut app.ctx,
         );
-        let focused = page.choices.selected().and_then(|r| r.id.clone());
-        assert_eq!(focused.as_deref(), Some("n"));
+        page.prepare();
+        assert_eq!(page.yes_no, NoYes::on(false));
     }
 
     /// What was typed under the password prompt never stands in the box of the next question,

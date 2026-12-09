@@ -2,23 +2,27 @@
 
 use std::collections::BTreeSet;
 
-use crate::script::{Failure, Probe, meta, op, query};
-use crate::settings::AUR_HELPERS;
+use crate::script::{Failure, Optional, meta, op, query};
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
-/// Every optional package as group, name and probe, by group and then by name.
-pub fn packages() -> impl Iterator<Item = (&'static str, &'static str, &'static Probe)> {
-    meta("features").probe.iter().flat_map(|(kind, packages)| {
-        packages
-            .iter()
-            .map(move |(name, probe)| (kind.as_str(), name.as_str(), probe))
-    })
+/// Every optional package as group, name and what the yaml says of it, by group and then by
+/// name.
+pub fn packages() -> impl Iterator<Item = (&'static str, &'static str, &'static Optional)> {
+    meta("features")
+        .optional
+        .iter()
+        .flat_map(|(group, packages)| {
+            packages
+                .iter()
+                .map(move |(name, package)| (group.as_str(), name.as_str(), package))
+        })
 }
 
-/// The group and the probe of an optional package.
-pub fn package(name: &str) -> Option<(&'static str, &'static Probe)> {
+/// The group of an optional package and what the yaml says of it.
+pub fn package(name: &str) -> Option<(&'static str, &'static Optional)> {
     packages()
         .find(|(_, n, _)| *n == name)
-        .map(|(kind, _, probe)| (kind, probe))
+        .map(|(group, _, package)| (group, package))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +44,7 @@ pub struct Features {
 impl Features {
     pub fn load() -> Result<Features, Failure> {
         let args: Vec<String> = packages()
-            .map(|(_, p, probe)| format!("{p}={}", probe.command.join(" ")))
+            .map(|(_, p, _)| p.to_string())
             .chain(meta("features").facts.keys().map(|f| format!("@{f}")))
             .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -80,8 +84,8 @@ impl Features {
 
     /// Why a package is not offered, untranslated, none when it is.
     pub fn unmet(&self, package: &str) -> Option<&'static str> {
-        let need = self::package(package)?.1.needs.as_deref()?;
-        self.lacks(need)
+        let fact = self::package(package)?.1.fact.as_deref()?;
+        self.lacks(fact)
     }
 
     pub fn ok(&self, package: &str) -> bool {
@@ -112,6 +116,14 @@ impl Features {
         }
     }
 
+    /// The diff tool scripts get: the chosen one where it works, else the first that works.
+    pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&'static str> {
+        DIFF_TOOLS
+            .into_iter()
+            .filter(|t| self.ok(t))
+            .find(|t| chosen.is_none_or(|c| c == *t))
+    }
+
     /// Whether scripts update Flatpak: as chosen where it is there.
     pub fn flatpak(&self, updates: bool) -> bool {
         updates && self.ok("flatpak")
@@ -125,8 +137,8 @@ mod tests {
     /// Shown as a sentence above the package's state.
     #[test]
     fn every_package_says_in_a_sentence_what_it_adds() {
-        for (_, name, probe) in packages() {
-            let adds = &probe.adds;
+        for (_, name, package) in packages() {
+            let adds = &package.adds;
             let first = adds.chars().next().unwrap_or(' ');
             assert!(
                 first.is_uppercase() && adds.ends_with('.'),
@@ -153,7 +165,7 @@ mod tests {
             .collect();
         offered.sort();
         let mut probed: Vec<&str> = packages()
-            .filter(|(_, _, probe)| !probe.extension)
+            .filter(|(_, _, package)| !package.extension)
             .map(|(_, name, _)| name)
             .collect();
         probed.sort();
@@ -162,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn names_each_package_once_in_one_of_two_groups() {
+    fn names_each_package_once_in_one_of_three_groups() {
         let mut names: Vec<&str> = packages().map(|(_, name, _)| name).collect();
         names.sort();
         let all = names.len();
@@ -171,7 +183,15 @@ mod tests {
         for helper in AUR_HELPERS {
             assert!(packages().any(|(group, name, _)| group == "packages" && name == helper));
         }
-        assert!(packages().all(|(group, ..)| group == "packages" || group == "desktop"));
+        let mut diff: Vec<&str> = packages()
+            .filter(|(group, ..)| *group == "diff")
+            .map(|(_, name, _)| name)
+            .collect();
+        let mut tools = DIFF_TOOLS.to_vec();
+        diff.sort();
+        tools.sort();
+        assert_eq!(diff, tools);
+        assert!(packages().all(|(group, ..)| ["packages", "desktop", "diff"].contains(&group)));
         assert_eq!(packages().filter(|(_, _, p)| p.extension).count(), 1);
     }
 
@@ -200,6 +220,18 @@ mod tests {
         let flatpak = Features::parse("flatpak\tok\t1:1.18.4-1\n");
         assert!(flatpak.flatpak(true) && !flatpak.flatpak(false));
         assert!(!f.flatpak(true), "without flatpak nothing is updated");
+    }
+
+    /// Meld first, a chosen one only where it works.
+    #[test]
+    fn takes_the_chosen_diff_tool_else_the_first_that_works() {
+        let f = Features::parse("meld\tok\t3.22-1\nkdiff3\tmissing\nvim\tok\t9.1-1\n");
+        assert_eq!(f.diff_tool(None), Some("meld"));
+        assert_eq!(f.diff_tool(Some("vim")), Some("vim"));
+        assert_eq!(f.diff_tool(Some("kdiff3")), None);
+        let only_vim = Features::parse("meld\tbroken\nvim\tok\t9.1-1\n");
+        assert_eq!(only_vim.diff_tool(None), Some("vim"));
+        assert_eq!(Features::parse("").diff_tool(None), None);
     }
 
     /// A helper that no longer starts, as after a pacman update until it is rebuilt, is still

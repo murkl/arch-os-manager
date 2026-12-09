@@ -70,7 +70,7 @@ impl Log {
 
 /// A message as lines of the log, each with the time and the level.
 fn lines(entry: &Entry, zone: &jiff::tz::TimeZone) -> String {
-    let at = entry.at.to_zoned(zone.clone());
+    let at = entry.at.to_zoned_datetime(zone.clone());
     let now = at.strftime("%Y-%m-%d %H:%M:%S");
     entry
         .msg
@@ -133,7 +133,7 @@ impl Writer {
 }
 
 pub fn init(path: &Path) -> std::io::Result<()> {
-    let writer = Writer::spawn(Log::open(path)?, jiff::tz::TimeZone::system());
+    let writer = Writer::spawn(Log::open(path)?, crate::data::zone().clone());
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
     Ok(())
 }

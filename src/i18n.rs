@@ -303,10 +303,10 @@ pub fn used() -> std::collections::BTreeSet<String> {
         }
         m.errors.values().for_each(|s| add(s));
         m.declined.values().for_each(|s| add(s));
-        m.hints.values().for_each(|h| add(&h.text));
-        m.probe
+        m.hints.iter().for_each(|h| add(&h.text));
+        m.optional
             .values()
-            .flat_map(|kind| kind.values())
+            .flat_map(|group| group.values())
             .for_each(|p| add(&p.adds));
         m.facts.values().for_each(|s| add(s));
     }
