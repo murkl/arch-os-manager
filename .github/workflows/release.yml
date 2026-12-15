@@ -1,11 +1,11 @@
-# A version tag on main publishes the release, pushes the AUR package and hangs
-# its binary on the release.
+# A version tag publishes the release, pushes the AUR package and hangs its
+# binary on the release.
 
 name: Release
 
 on:
   push:
-    tags: ['*']
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
 
@@ -20,20 +20,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The tag on main and its notes, or a failure before anything is published.
-  release:
-    name: Release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.notes.outputs.version }}
-      notes: ${{ steps.notes.outputs.notes }}
-    steps:
-      - id: notes
-        uses: murkl/workflows/notes@961fe2d3d2e4409ee836e5893f503e6038ce7c41 # 1.1.0
-
   # The AUR files for the tag's source tarball, built once as a user builds
   # them, then the release with its notes, the push, and the binary out of that
   # package put on the release. The key is a secret of the environment aur,
@@ -41,7 +27,6 @@ jobs:
   # later failure the release stands, and a rerun of this job does it all again.
   publish:
     name: Publish
-    needs: release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container: archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
@@ -49,7 +34,7 @@ jobs:
     permissions:
       contents: write  # the release and its asset
     env:
-      VERSION: ${{ needs.release.outputs.version }}
+      VERSION: ${{ github.ref_name }}
     steps:
       # The keyring first, as ci.yml says.
       - run: |
@@ -65,10 +50,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NOTES: ${{ needs.release.outputs.notes }}
         run: |
           gh release view "$VERSION" >/dev/null 2>&1 ||
-            gh release create "$VERSION" --verify-tag --latest --title "$VERSION" --notes "$NOTES"
+            gh release create "$VERSION" --verify-tag --latest --title "$VERSION" --generate-notes
 
       - env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
