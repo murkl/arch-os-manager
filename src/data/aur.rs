@@ -85,6 +85,13 @@ pub struct File {
     pub text: Option<String>,
 }
 
+/// The commit of the files `packages pkgbuild` prints.
+pub fn commit(out: &str) -> &str {
+    out.lines()
+        .find_map(|l| l.strip_prefix("commit\t"))
+        .unwrap_or_default()
+}
+
 /// The files `packages pkgbuild` prints, the PKGBUILD first.
 pub fn files(out: &str) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
@@ -108,9 +115,9 @@ pub fn files(out: &str) -> Vec<File> {
 mod tests {
     #[test]
     fn reads_the_files_of_a_package() {
-        let files = super::files(
-            "file\tPKGBUILD\n\tpkgname=foo\n\t\n\tfile\tx\nfile\tlogo.png\nbinary\nfile\tempty\n",
-        );
+        let out = "commit\t6a21\nfile\tPKGBUILD\n\tpkgname=foo\n\t\n\tfile\tx\nfile\tlogo.png\nbinary\nfile\tempty\n";
+        assert_eq!(super::commit(out), "6a21");
+        let files = super::files(out);
         let texts: Vec<_> = files.iter().map(|f| f.text.as_deref()).collect();
         assert_eq!(texts, [Some("pkgname=foo\n\nfile\tx\n"), None, Some("")]);
         assert_eq!(files[1].name, "logo.png");

@@ -128,6 +128,8 @@ op_run() {
     fi
     if [ "$aur" -eq 15 ]; then
         exit 15
+    elif unreviewed; then
+        exit 16
     elif [ "$aur" -ne 0 ]; then
         # A helper that no longer starts, as after a pacman update until it is rebuilt, ends
         # with its own status, so its error names the cause.

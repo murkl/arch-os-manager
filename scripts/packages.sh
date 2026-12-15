@@ -108,13 +108,17 @@ op_unmet() {
     done || allow 127
 }
 
-# Every file an AUR build runs or installs, the PKGBUILD first: `file` with its
-# name, then its lines behind a tab, or `binary`.
+# Every file an AUR build runs or installs: `commit` with the one they are from,
+# which git writes at the top of the snapshot, then the PKGBUILD first `file` with
+# its name, and its lines behind a tab, or `binary`.
 op_pkgbuild() {
-    local file
+    local file commit
     scratch
     fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/$1.tar.gz" >"${work}/aur.tar.gz" || exit 10
-    tar -xzf "${work}/aur.tar.gz" -C "$work"
+    gunzip "${work}/aur.tar.gz"
+    commit="$(grep -aom 1 ' comment=[0-9a-f]\{40\}$' "${work}/aur.tar")"
+    printf 'commit\t%s\n' "${commit#*=}"
+    tar -xf "${work}/aur.tar" -C "$work"
     cd "${work}/$1"
     while IFS= read -r -d '' file; do
         printf 'file\t%s\n' "$file"
@@ -139,9 +143,16 @@ op_install() {
     repo) sudo pacman -S --needed -- "$@" ;;
     aur)
         if building; then exit 14; fi
-        aur_sync -S -- "${@/#/aur/}"
+        aur_install "$@"
         ;;
     esac
+}
+
+aur_install() {
+    local status=0
+    aur_sync -S -- "${@/#/aur/}" || status=$?
+    if unreviewed; then exit 15; fi
+    return "$status"
 }
 
 # With the dependencies nothing else needs and without saving the configuration.
@@ -165,7 +176,7 @@ op_change() {
     if [ $((${#repo[@]} + ${#from_aur[@]})) -gt 0 ] && behind; then exit 13; fi
     if [ "${#from_aur[@]}" -gt 0 ] && building; then exit 14; fi
     if [ "${#repo[@]}" -gt 0 ]; then sudo pacman -S --needed -- "${repo[@]}"; fi
-    if [ "${#from_aur[@]}" -gt 0 ]; then aur_sync -S -- "${from_aur[@]/#/aur/}"; fi
+    if [ "${#from_aur[@]}" -gt 0 ]; then aur_install "${from_aur[@]}"; fi
     # What the installs replaced is gone. pacman -Q would still find its name in
     # what provides it, pacman -R would not.
     installed="$(pacman -Qq)"

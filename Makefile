@@ -2,7 +2,7 @@ SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 # Bash: the scripts the runtime runs and the tools.
-BASH_SCRIPTS  := $(wildcard scripts/*.sh tools/*.sh)
+BASH_SCRIPTS  := $(wildcard scripts/*.sh scripts/data/*.sh tools/*.sh)
 
 .PHONY: all build run test lint fmt clean
 

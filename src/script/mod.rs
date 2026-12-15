@@ -461,9 +461,9 @@ mod tests {
         for (f, _) in crate::embedded::SCRIPTS {
             let fits = match f.split_once('/') {
                 None => f.ends_with(".sh") || f.ends_with(".yaml"),
-                Some(("data", file)) => {
-                    scripts().iter().any(|s| file.starts_with(&format!("{s}-")))
-                }
+                Some(("data", file)) => named(".sh")
+                    .iter()
+                    .any(|s| file.starts_with(&format!("{s}-"))),
                 Some(_) => false,
             };
             assert!(fits, "scripts/{f} belongs to no script");
