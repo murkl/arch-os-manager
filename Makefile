@@ -5,7 +5,7 @@ SHELL       := bash
 # Bash: the scripts the runtime runs and the tools.
 BASH_SCRIPTS  := $(wildcard scripts/*.sh tools/*.sh)
 
-.PHONY: all build check secrets-check fmt fmt-check lint test aur-check run screenshots banner github clean
+.PHONY: all build check secrets-check fmt fmt-check lint test aur-check run screenshots clean
 
 all: build
 
@@ -72,24 +72,6 @@ screenshots:
 	rm -f docs/screenshots/*.png
 	SM_VERSION=" " cargo test --locked --lib ui::app::tests::screenshots -- --ignored --exact
 	ls docs/screenshots
-
-# docs/banner.png out of two screenshots, so after `make screenshots`, by
-# banner.py of murkl/workflows checked out next to this project. Of the product,
-# it reads the built-in theme's accent and the wordmark.
-# Needs chromium, imagemagick and FiraCode Nerd Font.
-banner:
-	mkdir -p target
-	accent="$$(sed -n 's/^ *accent: *"\(#[0-9A-Fa-f]*\)".*/\1/p' themes/nord.yaml)"; \
-	{ printf 'accent: "%s"\nlogo: |\n' "$$accent"; sed 's/^/  /' docs/wordmark.txt; } >target/product.yaml
-	python3 ../workflows/banner/banner.py --product target/product.yaml --logo docs/logo.svg \
-		--card docs/screenshots/home.png --card docs/screenshots/update.png \
-		--tagline "Update, maintain and repair<br>Arch Linux from one place." --cell 7
-
-# The repository's settings on GitHub, out of .github/settings/, by murkl/workflows
-# checked out next to this project. Run by hand as an admin: a workflow may not
-# change the rules it is held to.
-github:
-	../workflows/settings/settings.sh
 
 clean:
 	cargo clean
