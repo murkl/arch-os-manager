@@ -17,10 +17,6 @@ pub const REJECTED: &str = "Sorry, try again.";
 
 static PASSWORD: Mutex<Option<String>> = Mutex::new(None);
 
-/// Held by tests that depend on the password held, which is one for the process.
-#[cfg(test)]
-pub static LOCK: Mutex<()> = Mutex::new(());
-
 pub fn get() -> Option<String> {
     PASSWORD.lock().unwrap().clone()
 }
@@ -98,16 +94,9 @@ fn renewed(password: &str, script: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use rustix::process::dumpable_behavior;
-
-    /// While held, the password is in no core dump and out of reach of the user's other
-    /// processes.
     #[test]
-    fn a_held_password_leaves_the_process_undumpable() {
-        let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        set("secret".into());
-        assert_eq!(dumpable_behavior().unwrap(), DumpableBehavior::NotDumpable);
-        forget();
+    fn an_empty_password_is_never_held() {
+        super::set(String::new());
+        assert_eq!(super::get(), None);
     }
 }

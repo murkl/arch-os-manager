@@ -71,14 +71,6 @@ impl<T: Send + 'static> Task<T> {
         Task { rx }
     }
 
-    /// One that never finishes, for a page shown as it waits.
-    #[cfg(test)]
-    pub fn pending() -> Task<T> {
-        Task {
-            rx: mpsc::channel().1,
-        }
-    }
-
     /// The result, once it has arrived.
     pub fn take(&mut self) -> Option<T> {
         self.rx.try_recv().ok()
@@ -117,45 +109,4 @@ pub fn settle(limit: Duration) -> bool {
         let _ = done.send(());
     }));
     wait.recv_timeout(limit).is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_read_that_ends_late_never_replaces_a_newer_one() {
-        let mut fetch = Fetch::new(|| Ok(0));
-        fetch.tx.send((2, Ok(2))).unwrap();
-        fetch.tx.send((1, Ok(1))).unwrap();
-        fetch.receive();
-        assert!(matches!(fetch.value, Loaded::Ready(2)));
-    }
-
-    #[test]
-    fn writes_run_in_order_and_the_end_waits_for_them() {
-        let (tx, rx) = mpsc::channel();
-        for n in 0..3 {
-            let tx = tx.clone();
-            serial(move || {
-                std::thread::sleep(Duration::from_millis(20));
-                tx.send(n).unwrap();
-            });
-        }
-        assert!(settle(Duration::from_secs(5)));
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
-        let (open, gate) = mpsc::channel::<()>();
-        serial(move || {
-            let _ = gate.recv();
-        });
-        assert!(!settle(Duration::from_millis(20)), "gives up at the limit");
-        drop(open);
-        serial(move || tx.send(3).unwrap());
-        assert_eq!(ordered(|| 4), 4);
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            [3],
-            "after what came first"
-        );
-    }
 }

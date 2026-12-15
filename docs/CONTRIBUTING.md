@@ -5,18 +5,20 @@
 ## Doing the Work
 
 ```sh
-sudo pacman -S --needed rust shellcheck shfmt yamllint actionlint zizmor gettext gitleaks pacman-contrib  # what make check needs
+sudo pacman -S --needed rust pacman-contrib shellcheck shfmt
 ```
 
 ```sh
-make check        # the whole gate, as CI runs it in an Arch container
-make fmt          # cargo fmt and shfmt
-make run          # interface against a throwaway target/home
-make build        # release binary
-make screenshots  # docs/screenshots/ from example data
+make run    # interface against a throwaway target/home
+make test   # scripts against their declaration, texts against the translation
+make lint   # clippy and shellcheck
+make fmt    # cargo fmt and shfmt
+make build  # release binary
 ```
 
 `tools/aur.sh` releases the AUR package, `tools/icons.sh` cuts the icon font, `tools/logo.sh` rasters the splash logo.
+
+**Note:** _Nothing is tested automatically. Run an update in a virtual machine before a merge._
 
 ## Where a Change Belongs
 
@@ -35,7 +37,7 @@ make screenshots  # docs/screenshots/ from example data
 2. Its entry under `ops` in `<area>.yaml`, at least `title`
 3. Its texts in `locales/de.po`
 
-`make check` fails until all three agree. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. A script exits 0, 1 through the trap of `lib.sh`, or a code from 10 under `errors`.
+`make test` fails until all three agree. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. A script exits 0, 1 through the trap of `lib.sh`, or a code from 10 under `errors`.
 
 | Key | Meaning |
 |---|---|
@@ -52,8 +54,7 @@ make screenshots  # docs/screenshots/ from example data
 ## Workflow
 
 1. **Branch off `main`**, named after the change: `feat/mirror-countries`
-2. **Open a draft pull request against `main`.** Every push runs `Check`
-3. **Squash merge** once it passes
+2. **Open a pull request against `main`** and squash merge
 
 ## The Title
 
@@ -79,4 +80,3 @@ git tag 2.3.0 && git push origin 2.3.0
 
 - Builds in between carry a pre-release such as `2.2.1-dev`
 - A failed `Publish` runs again with **Re-run failed jobs**. Tags never move, a fix is a new version
-- `Check` runs on every pull request, on `main` and on Monday morning, which alone writes the build cache

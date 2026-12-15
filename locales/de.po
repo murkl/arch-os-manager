@@ -76,6 +76,9 @@ msgstr "AUR wird abgefragt"
 msgid "Resolving the dependencies"
 msgstr "Abhängigkeiten werden aufgelöst"
 
+msgid "Not a text file."
+msgstr "Keine Textdatei."
+
 msgid "Not in the AUR: {names}."
 msgstr "Nicht im AUR: {names}."
 
@@ -447,9 +450,6 @@ msgstr "Protokoll: {path}"
 msgid "Reading the system"
 msgstr "System wird gelesen"
 
-msgid "Looking for the Arch OS Manager"
-msgstr "Arch OS Manager wird gesucht"
-
 msgid "Looking for updates"
 msgstr "Updates werden gesucht"
 
@@ -646,9 +646,6 @@ msgstr "Nicht benötigte Pakete werden entfernt"
 msgid "Removing unused Flatpak runtimes"
 msgstr "Ungenutzte Flatpak-Runtimes werden entfernt"
 
-msgid "Removing what the Arch OS Manager left"
-msgstr "Reste des Arch OS Managers werden entfernt"
-
 msgid "Repair"
 msgstr "Reparieren"
 
@@ -799,13 +796,6 @@ msgstr ""
 
 msgid "AUR unreachable"
 msgstr "AUR nicht erreichbar"
-
-msgid ""
-"GNOME dock still shows the Arch OS Manager\n"
-"Replace it in the dock manually.\n"
-msgstr ""
-"GNOME-Dock zeigt noch den Arch OS Manager\n"
-"Im Dock manuell ersetzen.\n"
 
 msgid "Arch Linux Archive unreachable"
 msgstr "Arch Linux Archive nicht erreichbar"

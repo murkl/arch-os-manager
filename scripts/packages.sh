@@ -53,14 +53,16 @@ op_info() {
     esac
 }
 
-# Every version of a package at hand: the files in the package cache, then the
-# Arch Linux Archive, which keeps every build of the official repositories. Out
-# of reach, the archive is named as failed and the cache still counts.
+# Every version of a package at hand, newest first: the version, `cache` or
+# `archive`, and where it lies. The Arch Linux Archive keeps every build of the
+# official repositories. Out of reach, it is named as failed and the cache still
+# counts.
 op_versions() {
-    local name="$1" dir file url page code status=0
+    local name="$1" dir file url page code href status=0
+    local -A versions=()
     while read -r dir; do
         for file in "${dir%/}/$name"-*.pkg.tar.*; do
-            if [[ $file != *.sig ]]; then printf 'cache\t%s\n' "$file"; fi
+            if [[ $file != *.sig ]]; then version cache "$file"; fi
         done
     done < <(pacman-conf CacheDir)
 
@@ -69,19 +71,32 @@ op_versions() {
     url="https://archive.archlinux.org/packages/${name:0:1}/${name}/"
     page="$(fetch --write-out '\n%{http_code}' "$url")" || status=$?
     code="${page##*$'\n'}"
-    page="${page%$'\n'*}"
     case "$status:$code" in
-    0:*) ;;
-    22:404) return 0 ;;
-    *)
-        printf 'failed\tarchive\n'
-        return 0
+    0:*)
+        while read -r href; do
+            href="${href#href=\"}"
+            version archive "${url}${href%\"}"
+        done < <(grep -o 'href="[^"]*\.pkg\.tar\.[a-z]*"' <<<"$page" || allow 1)
         ;;
+    22:404) ;;
+    *) printf 'failed\tarchive\n' ;;
     esac
-    grep -o 'href="[^"]*\.pkg\.tar\.[a-z]*"' <<<"$page" | while read -r href; do
-        href="${href#href=\"}"
-        printf 'archive\t%s%s\n' "$url" "${href%\"}"
-    done || allow 1
+    if [ "${#versions[@]}" -gt 0 ]; then
+        printf '%s\n' "${versions[@]}" | pacsort --reverse --separator $'\t' --key 1
+    fi
+}
+
+# Notes a package file in `versions` under its version, the first place of each.
+# Another package whose name starts the same has a dash too many.
+version() {
+    local file="${2##*/}" version
+    # The archive escapes `:` and `+` in its addresses.
+    printf -v file '%b' "${file//'%'/\\x}"
+    version="${file%.pkg.tar.*}"
+    version="${version%-*}"
+    version="${version#"$name"-}"
+    if [[ $version == *-*-* || $version != *-* || -n ${versions[$version]:-} ]]; then return 0; fi
+    versions[$version]="$version"$'\t'"$1"$'\t'"$2"
 }
 
 # Of the dependencies given, those neither installed nor in a repository, both
@@ -93,8 +108,25 @@ op_unmet() {
     done || allow 127
 }
 
+# Every file an AUR build runs or installs, the PKGBUILD first: `file` with its
+# name, then its lines behind a tab, or `binary`.
 op_pkgbuild() {
-    fetch -G --data-urlencode "h=$1" https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD || exit 10
+    local file
+    scratch
+    fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/$1.tar.gz" >"${work}/aur.tar.gz" || exit 10
+    tar -xzf "${work}/aur.tar.gz" -C "$work"
+    cd "${work}/$1"
+    while IFS= read -r -d '' file; do
+        printf 'file\t%s\n' "$file"
+        if [ ! -s "$file" ] || grep -Iq '' -- "$file"; then
+            awk '{ print "\t" $0 }' <"$file"
+        else
+            echo binary
+        fi
+    done < <(
+        printf 'PKGBUILD\0'
+        find . -type f ! -path ./PKGBUILD ! -path ./.SRCINFO -printf '%P\0' | sort -z
+    )
 }
 
 # repo or aur, then the packages. An AUR package is named with its source, as a
