@@ -55,7 +55,7 @@ build() {
         useradd --create-home builder
         work="$(mktemp -d)"
         trap 'rm -rf "$work"' EXIT
-        cp -r "$out" "${work}/package"
+        cp -R "$out" "${work}/package"
         chown -R builder "$work"
         (cd "${work}/package" && runuser -u builder -- env HOME=/home/builder makepkg --noconfirm)
         pkill -KILL -u builder || [ "$?" -eq 1 ]
