@@ -25,6 +25,7 @@ pub struct Plan {
 struct Base {
     name: String,
     version: String,
+    commit: String,
     pkgbuild: String,
     /// The rest of the package, such as install scripts and patches.
     others: Vec<aur::File>,
@@ -66,8 +67,10 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
     let (found, unknown) = resolve(&names, info, |needs| query(op::PACKAGES_UNMET, needs))?;
     let mut bases = Vec::new();
     for (name, version) in bases_of(&found) {
-        let mut others = aur::files(&query(op::PACKAGES_PKGBUILD, &[&name])?);
+        let out = query(op::PACKAGES_PKGBUILD, &[&name])?;
+        let mut others = aur::files(&out);
         bases.push(Base {
+            commit: aur::commit(&out).to_string(),
             pkgbuild: others.remove(0).text.unwrap_or_default(),
             name,
             version,
@@ -171,8 +174,7 @@ impl ReviewPage {
     }
 
     /// The job as reviewed: an update builds the AUR packages shown, not what came since, also
-    /// where none was shown, and an edited PKGBUILD goes in as the person left it, a dependency
-    /// before what needs it.
+    /// where none was shown, and each at the commit shown, its PKGBUILD as the person left it.
     fn reviewed(&self) -> Job {
         let mut job = self.job.clone();
         let Loaded::Ready(plan) = &self.fetch.value else {
@@ -182,10 +184,14 @@ impl ReviewPage {
             job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
-        for (at, base) in plan.bases.iter().enumerate().rev() {
-            if let Some(text) = self.edit(at) {
-                args.extend(["--pkgbuild".to_string(), base.name.clone(), text.clone()]);
-            }
+        for (at, base) in plan.bases.iter().enumerate() {
+            let text = self.edit(at).cloned().unwrap_or_default();
+            args.extend([
+                "--pin".to_string(),
+                base.name.clone(),
+                base.commit.clone(),
+                text,
+            ]);
         }
         job.args = [args, job.args].concat();
         job

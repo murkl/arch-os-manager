@@ -31,18 +31,19 @@ operation() {
         exit 2
     fi
     shift
-    # PKGBUILDs the person edited come first, each as --pkgbuild <base> <text>.
-    declare -ga sm_bases=() sm_built=()
-    declare -gA sm_pkgbuilds=()
-    while [ "${1:-}" = --pkgbuild ]; do
-        if [ $# -lt 3 ]; then
-            echo "--pkgbuild needs a base and a text" >&2
+    # What was reviewed comes first, each as --pin <base> <commit> <PKGBUILD>, the
+    # last empty where the person left it as it is.
+    declare -gA sm_pins=() sm_pkgbuilds=()
+    while [ "${1:-}" = --pin ]; do
+        if [ $# -lt 4 ]; then
+            echo "--pin needs a base, a commit and a text" >&2
             exit 2
         fi
-        sm_bases+=("$2")
-        sm_pkgbuilds["$2"]="$3"
-        shift 3
+        sm_pins["$2"]="$3"
+        sm_pkgbuilds["$2"]="$4"
+        shift 4
     done
+    if [ "${#sm_pins[@]}" -gt 0 ]; then pin; fi
     sm_hold
     sm_sudo
     sm_commands
@@ -201,85 +202,47 @@ aur() {
     "$SM_AUR" "$@"
 }
 
-# The helper on AUR packages, without its own review: the interface shows the
-# PKGBUILDs before. One the person edited is built first, and the helper leaves
-# its packages out, so with nothing left after `--` it does not run.
-aur_sync() {
-    local base arg
-    local -a args=()
-    if [ "${#sm_bases[@]}" -gt 0 ]; then scratch; fi
-    for base in "${sm_bases[@]}"; do aur_edited "$base" "$@" || return; done
-    for arg; do
-        if [[ " ${sm_built[*]} " != *" ${arg#aur/} "* ]]; then args+=("$arg"); fi
+# Lays out what was reviewed for data/lib-makepkg.sh, as $SM_PINS.
+pin() {
+    local base
+    scratch
+    install -m 755 -- "${BASH_SOURCE[0]%/*}/data/lib-makepkg.sh" "${work}/makepkg"
+    export SM_PINS="${work}/pins"
+    for base in "${!sm_pins[@]}"; do
+        mkdir -p "${SM_PINS}/${base}"
+        printf '%s' "${sm_pins[$base]}" >"${SM_PINS}/${base}/commit"
+        if [ -n "${sm_pkgbuilds[$base]}" ]; then
+            printf '%s' "${sm_pkgbuilds[$base]}" >"${SM_PINS}/${base}/PKGBUILD"
+        fi
     done
-    if [ "${#sm_bases[@]}" -gt 0 ] && [ "${args[-1]}" = -- ]; then return 0; fi
-    aur_helper "${args[@]}"
 }
 
-# The helper without its review. In verbose output the person answers its menus
-# on the terminal, which the runtime shows from the line `terminal on` on fd 3
-# until `terminal off`.
-aur_helper() {
+# Whether the helper came to a package nobody reviewed.
+unreviewed() {
+    [ -n "${SM_PINS:-}" ] && [ -e "${SM_PINS}/.unreviewed" ]
+}
+
+# The helper on AUR packages, without its own review: the interface shows them
+# before. After that it builds through data/lib-makepkg.sh, and anew, as a
+# package it has built before may come from another commit. In verbose output the
+# person answers its menus on the terminal, which the runtime shows from the line
+# `terminal on` on fd 3 until `terminal off`.
+aur_sync() {
     local status=0
-    local -a skip
+    local -a options
     case "$SM_AUR" in
-    paru) skip=(--skipreview) ;;
-    yay) skip=(--answerclean None --answerdiff None --answeredit None) ;;
+    paru) options=(--skipreview) ;;
+    yay) options=(--answerclean None --answerdiff None --answeredit None) ;;
     esac
+    if [ -n "${SM_PINS:-}" ]; then options+=(--makepkg "${work}/makepkg" --rebuild); fi
     if ! asks; then
-        aur "${skip[@]}" "$@"
+        aur "${options[@]}" "$@"
         return
     fi
     printf 'terminal\ton\n' >&3
-    aur "${skip[@]}" "$@" || status=$?
+    aur "${options[@]}" "$@" || status=$?
     printf 'terminal\toff\n' >&3
     return "$status"
-}
-
-# An edited PKGBUILD, built from the AUR snapshot of its base with the text the
-# person saw. What it needs and is missing comes first through the helper, as
-# dependencies. Of the packages it builds, those asked for after the base or
-# installed go in, as the helper takes them. Built only for what was asked for,
-# all go in as dependencies. Its packages go to sm_built. pacman -T ends with
-# 127 when one is missing.
-aur_edited() {
-    local base="$1" srcinfo missing name list file installed yes
-    local -a needs names files=() others=() reason=()
-    shift
-    fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/${base}.tar.gz" >"${work}/${base}.tar.gz" || return
-    tar -xzf "${work}/${base}.tar.gz" -C "$work" || return
-    printf '%s' "${sm_pkgbuilds[$base]}" >"${work}/${base}/PKGBUILD" || return
-    srcinfo="$(cd "${work}/${base}" && makepkg --printsrcinfo)" || return
-    mapfile -t needs < <(sed -nE "s/^\t(make|check)?depends(_$(uname -m))? = //p" <<<"$srcinfo")
-    if [ "${#needs[@]}" -gt 0 ]; then
-        missing="$(pacman -T -- "${needs[@]}")" || allow 127 || return
-        if [ -n "$missing" ]; then
-            mapfile -t needs <<<"$missing"
-            aur_helper -S --asdeps --needed -- "${needs[@]%%[<>=]*}" || return
-        fi
-    fi
-    if asks; then yes=(); else yes=(--noconfirm); fi
-    (cd "${work}/${base}" && makepkg --syncdeps "${yes[@]}") || return
-    # Every file it built, a debug package included, named <name>-<version>-<release>-<arch>.
-    list="$(cd "${work}/${base}" && makepkg --packagelist)" || return
-    installed="$(pacman -Qq)" || return
-    mapfile -t names < <(sed -n 's/^pkgname = //p' <<<"$srcinfo")
-    sm_built+=("${names[@]}")
-    while read -r file; do
-        name="${file##*/}"
-        name="${name%-*-*-*}"
-        if [[ " ${names[*]} " != *" ${name} "* ]]; then continue; fi
-        if [[ " $* " == *" aur/${name} "* ]] || grep -qFx -- "$name" <<<"$installed"; then
-            files+=("$file")
-        else
-            others+=("$file")
-        fi
-    done <<<"$list"
-    if [ "${#files[@]}" -eq 0 ]; then
-        files=("${others[@]}")
-        reason=(--asdeps)
-    fi
-    sudo pacman -U "${reason[@]}" "${yes[@]}" -- "${files[@]}" || return
 }
 
 # Runs what reads or writes GSettings on the session bus, or where none answers,

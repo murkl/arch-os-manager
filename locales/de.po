@@ -889,6 +889,13 @@ msgstr ""
 "Spiegelserver nicht erreichbar.\n"
 
 msgid ""
+"AUR package not reviewed\n"
+"Try again.\n"
+msgstr ""
+"AUR-Paket nicht geprüft\n"
+"Erneut versuchen.\n"
+
+msgid ""
 "Another package build running\n"
 "Everything else is up to date.\n"
 msgstr ""

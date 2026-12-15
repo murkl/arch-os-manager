@@ -38,6 +38,9 @@ errors:
   14: |
     Another package build running
     Wait until it finishes.
+  15: |
+    AUR package not reviewed
+    Try again.
 hints:
   - match: ["The requested URL returned error: 404"]
     text: Package no longer on the server

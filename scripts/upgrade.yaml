@@ -33,6 +33,9 @@ errors:
   15: |
     Another package build running
     Everything else is up to date.
+  16: |
+    AUR package not reviewed
+    Try again.
 declined:
   11: |
     AUR update canceled
