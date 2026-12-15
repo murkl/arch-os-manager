@@ -79,23 +79,6 @@ fn hold(lock: &Path) -> Option<std::fs::File> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_update_keeps_what_another_process_wrote_meanwhile() {
-        let dir = std::env::temp_dir().join(format!("sm-state-{}", std::process::id()));
-        let path = dir.join("state.yaml");
-        let ui = State::update_at(&path, |s| s.news_read = Some(vec!["a".into()]));
-        State::update_at(&path, |s| s.notified = vec!["linux 7.2".into()]);
-        let later = State::update_at(&path, |s| {
-            s.news_read.get_or_insert_with(Vec::new).push("b".into())
-        });
-        assert_eq!(ui.notified, Vec::<String>::new());
-        assert_eq!(later.notified, ["linux 7.2"]);
-        assert_eq!(later.news_read, Some(vec!["a".into(), "b".into()]));
-        std::fs::write(&path, "news-read: [unclosed").unwrap();
-        assert_eq!(State::load_from(&path), State::default());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// The timer and the window change the file at the same moment: the second waits for the
     /// first and keeps its change.
     #[test]

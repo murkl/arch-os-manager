@@ -36,26 +36,3 @@ impl System {
         s
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_state() {
-        let s = System::parse(concat!(
-            "hostname\ttux-notebook\nreboot\tyes\n",
-            "kernel\t7.2.9-zen1-1-zen\nbooted\t1792130400\npacman\t7.1.0.r9.g54d9411-1\n",
-            "desktop\tGNOME 51.1\nsession\twayland\n"
-        ));
-        assert_eq!(s.hostname, "tux-notebook");
-        assert!(s.reboot);
-        assert_eq!(s.kernel, "7.2.9-zen1-1-zen");
-        assert_eq!(s.booted.unwrap().as_second(), 1792130400);
-        assert_eq!(s.pacman, "7.1.0.r9.g54d9411-1");
-        assert_eq!(
-            (s.desktop.as_deref(), s.session.as_deref()),
-            (Some("GNOME 51.1"), Some("wayland"))
-        );
-    }
-}

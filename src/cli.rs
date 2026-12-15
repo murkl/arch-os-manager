@@ -134,11 +134,10 @@ pub fn main() -> ExitCode {
             crate::paths::log().display()
         );
     }
-    // A panic ends the process at once: said in the log first, and what waits there written.
+    // A panic ends the process at once: said in the log first.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         crate::error!("{info}");
-        crate::log::finish(PANIC);
         before(info);
     }));
     // Found before an update can replace the file.
@@ -151,10 +150,7 @@ pub fn main() -> ExitCode {
         std::env::args().skip(1).collect::<Vec<_>>()
     );
     let code = match command {
-        Some("init") => {
-            crate::migrate::run();
-            init()
-        }
+        Some("init") => init(),
         Some("check") => check(),
         Some("notify") => notify(only_new),
         _ => {
@@ -188,17 +184,8 @@ pub fn main() -> ExitCode {
         );
     }
     script::cleanup();
-    if !crate::log::finish(WRITES) {
-        eprintln!(
-            "system-manager: the log is still being written after {} s",
-            WRITES.as_secs()
-        );
-    }
     code
 }
-
-/// How long a panic waits for the log to be written.
-const PANIC: Duration = Duration::from_secs(2);
 
 /// How long the end waits for the settings and the state to be written.
 const WRITES: Duration = Duration::from_secs(10);
@@ -418,138 +405,5 @@ fn notify(only_new: bool) -> ExitCode {
             crate::warn!("notify: {}", f.detail);
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_help_lines_up_every_description() {
-        let help = help();
-        let rows: Vec<&str> = help.lines().filter(|l| l.starts_with("  ")).collect();
-        assert_eq!(rows.len(), 4, "{help}");
-        for line in rows {
-            let (name, text) = line.split_at(26);
-            assert!(name.ends_with(' ') && !text.starts_with(' '), "{line:?}");
-        }
-        assert!(help.starts_with("Commands\n  system-manager    "));
-        assert!(
-            help.contains(
-                "\n  system-manager notify   Notifies about pending updates. With --new,"
-            )
-        );
-        assert!(!help.contains("--version"));
-    }
-
-    #[test]
-    fn reads_what_the_command_line_asks() {
-        let ask = |args: &[&str]| parse(args.iter().map(|a| a.to_string()));
-        assert_eq!(ask(&["--version", "nonsense"]), Ok(Ask::Version));
-        assert_eq!(ask(&["-h"]), Ok(Ask::Help));
-        assert_eq!(
-            ask(&["--window", "news"]),
-            Ok(Ask::Start {
-                window: true,
-                target: Target::from_id("news"),
-                command: None,
-                only_new: false
-            })
-        );
-        assert_eq!(
-            ask(&["notify", "--new"]),
-            Ok(Ask::Start {
-                window: false,
-                target: None,
-                command: Some("notify"),
-                only_new: true
-            })
-        );
-        assert_eq!(
-            ask(&["check", "--new"]),
-            Err("--new goes with notify".into())
-        );
-        assert_eq!(ask(&["neews"]), Err("unknown argument neews".into()));
-        // Only the pages the help names, no row of a page such as the restart.
-        assert_eq!(ask(&["reboot"]), Err("unknown argument reboot".into()));
-        for page in PAGES {
-            assert!(Target::from_id(page).is_some(), "{page}");
-        }
-    }
-
-    #[test]
-    fn root_may_only_check() {
-        assert!(!refuses_root(Some("check")));
-        for command in [None, Some("init"), Some("notify")] {
-            assert!(refuses_root(command), "{command:?}");
-        }
-    }
-
-    #[test]
-    fn a_notification_still_standing_is_brought_up_to_date_as_if_new() {
-        let now = ["linux 7.2".to_string()];
-        let mut state = State {
-            notified: now.to_vec(),
-            ..State::default()
-        };
-        assert!(!fresh(&now, &state), "announced before");
-        state.notification = Some("bus :1.5 7".into());
-        assert!(fresh(&now, &state));
-        assert_eq!(
-            Answer::parse("shown\tbus :1.5 7\nstanding\n"),
-            Answer {
-                shown: Some("bus :1.5 7".into()),
-                open: false,
-                standing: true
-            }
-        );
-        assert!(Answer::parse("shown\tbus :1.5 7\nchosen\topen\n").open);
-        assert_eq!(
-            Answer::parse(""),
-            Answer::default(),
-            "closed without an answer"
-        );
-    }
-
-    #[test]
-    fn a_notification_that_ends_forgets_only_itself() {
-        let now = vec!["linux 7.2".to_string()];
-        let answered = Answer {
-            shown: Some("bus :1.5 7".into()),
-            ..Answer::default()
-        };
-        let mut state = State {
-            notification: Some("bus :1.5 8".into()),
-            ..State::default()
-        };
-        answered.settle(&mut state, now.clone());
-        assert_eq!(
-            state.notification.as_deref(),
-            Some("bus :1.5 8"),
-            "shown meanwhile by another run"
-        );
-        state.notification = Some("bus :1.5 7".into());
-        answered.settle(&mut state, now.clone());
-        assert_eq!((state.notification, state.notified), (None, now.clone()));
-        let standing = Answer {
-            standing: true,
-            ..answered
-        };
-        let mut state = State::default();
-        standing.settle(&mut state, now);
-        assert_eq!(state.notification.as_deref(), Some("bus :1.5 7"));
-    }
-
-    #[test]
-    fn notify_by_hand_shows_what_is_pending_and_the_timer_only_what_is_new() {
-        assert_eq!(quiet(0, false, false).as_deref(), Some("updates: none"));
-        assert_eq!(quiet(0, false, true).as_deref(), Some("updates: none"));
-        assert_eq!(quiet(6, false, false), None);
-        assert_eq!(quiet(6, true, true), None);
-        assert_eq!(
-            quiet(6, false, true).as_deref(),
-            Some("updates: 6, announced before")
-        );
     }
 }

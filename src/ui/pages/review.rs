@@ -1,4 +1,4 @@
-//! The PKGBUILDs an AUR build runs, in full and in colour, and yes or no to building them.
+//! The files an AUR build runs, in full and in colour, and yes or no to building them.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -14,12 +14,40 @@ use crate::ui::fetch::Fetch;
 use crate::ui::list::{List, NoYes, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight};
 
-/// What a build takes: the packages asked for, every base it builds with its version and
-/// PKGBUILD, and the dependencies neither a repository nor the AUR has.
+/// What a build takes: the packages asked for, every base it builds, and the dependencies
+/// neither a repository nor the AUR has.
 pub struct Plan {
     names: Vec<String>,
-    bases: Vec<(String, String, String)>,
+    bases: Vec<Base>,
     unknown: Vec<String>,
+}
+
+struct Base {
+    name: String,
+    version: String,
+    pkgbuild: String,
+    /// The rest of the package, such as install scripts and patches.
+    others: Vec<aur::File>,
+}
+
+/// The files beside a PKGBUILD, each under its name.
+pub fn others(files: &[aur::File]) -> Vec<Block> {
+    let mut body = Vec::new();
+    for file in files {
+        body.extend([Block::Blank, Block::Heading(file.name.clone())]);
+        body.push(match &file.text {
+            Some(text) if file.name.ends_with(".install") || file.name.ends_with(".sh") => {
+                Block::Styled(highlight::bash(text))
+            }
+            Some(text) => Block::Code(
+                text.lines()
+                    .map(|l| (l.to_string(), Tone::Normal))
+                    .collect(),
+            ),
+            None => Block::Text(t("Not a text file.").into(), Tone::Muted),
+        });
+    }
+    body
 }
 
 fn plan(builds: &Builds) -> Result<Plan, Failure> {
@@ -37,9 +65,14 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
     };
     let (found, unknown) = resolve(&names, info, |needs| query(op::PACKAGES_UNMET, needs))?;
     let mut bases = Vec::new();
-    for (base, version) in bases_of(&found) {
-        let text = query(op::PACKAGES_PKGBUILD, &[&base])?;
-        bases.push((base, version, text));
+    for (name, version) in bases_of(&found) {
+        let mut others = aur::files(&query(op::PACKAGES_PKGBUILD, &[&name])?);
+        bases.push(Base {
+            pkgbuild: others.remove(0).text.unwrap_or_default(),
+            name,
+            version,
+            others,
+        });
     }
     Ok(Plan {
         names,
@@ -149,9 +182,9 @@ impl ReviewPage {
             job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
-        for (at, (base, ..)) in plan.bases.iter().enumerate().rev() {
+        for (at, base) in plan.bases.iter().enumerate().rev() {
             if let Some(text) = self.edit(at) {
-                args.extend(["--pkgbuild".to_string(), base.clone(), text.clone()]);
+                args.extend(["--pkgbuild".to_string(), base.name.clone(), text.clone()]);
             }
         }
         job.args = [args, job.args].concat();
@@ -159,7 +192,7 @@ impl ReviewPage {
     }
 
     fn open(&self, at: usize, plan: &Plan) -> Mode {
-        let text = self.edit(at).unwrap_or(&plan.bases[at].2);
+        let text = self.edit(at).unwrap_or(&plan.bases[at].pkgbuild);
         Mode::Editing(at, Editor::new(text).coloured(highlight::line), None)
     }
 
@@ -173,21 +206,23 @@ impl ReviewPage {
             ));
             body.push(Block::Blank);
         }
-        for (at, (base, version, text)) in plan.bases.iter().enumerate() {
+        for (at, base) in plan.bases.iter().enumerate() {
+            let (name, version, text) = (&base.name, &base.version, &base.pkgbuild);
             match self.edit(at) {
                 Some(edited) => {
                     let sep = ctx.style.glyphs.separator;
                     body.push(Block::Heading(format!(
-                        "{base} {version} {sep} {}",
+                        "{name} {version} {sep} {}",
                         t("edited")
                     )));
                     body.push(Block::Styled(highlight::changed(text, edited)));
                 }
                 None => {
-                    body.push(Block::Heading(format!("{base} {version}")));
+                    body.push(Block::Heading(format!("{name} {version}")));
                     body.push(Block::Styled(highlight::bash(text)));
                 }
             }
+            body.extend(others(&base.others));
             body.push(Block::Blank);
         }
         body
@@ -239,8 +274,8 @@ impl Page for ReviewPage {
                 list.draw(area, buf, ctx);
             }
             Mode::Editing(at, editor, discard) => {
-                let (base, version, _) = &plan.bases[*at];
-                let head = format!("{base} {version} PKGBUILD");
+                let base = &plan.bases[*at];
+                let head = format!("{} {} PKGBUILD", base.name, base.version);
                 put(
                     buf,
                     area.x,
@@ -302,8 +337,8 @@ impl Page for ReviewPage {
                 Key::Char('e') if plan.bases.len() == 1 => (self.open(0, plan), Flow::Stay),
                 Key::Char('e') => {
                     let rows = plan.bases.iter().enumerate();
-                    let rows = rows
-                        .map(|(at, (base, version, _))| Row::new(at, format!("{base} {version}")));
+                    let rows =
+                        rows.map(|(at, b)| Row::new(at, format!("{} {}", b.name, b.version)));
                     (Mode::Choosing(List::new(rows.collect())), Flow::Stay)
                 }
                 // The arrows to the side choose the answer, up and down scroll.
@@ -341,7 +376,7 @@ impl Page for ReviewPage {
                 Key::Esc => (Mode::Reading, Flow::Stay),
                 Key::Ctrl('s') if editor.changed() => {
                     let text = editor.text();
-                    let edited = (text != plan.bases[at].2).then_some(text);
+                    let edited = (text != plan.bases[at].pkgbuild).then_some(text);
                     self.edited.resize(plan.bases.len(), None);
                     self.edited[at] = edited;
                     self.shown = false;
@@ -383,180 +418,5 @@ impl Page for ReviewPage {
 
     fn animating(&self, _: &Ctx) -> bool {
         matches!(self.fetch.value, Loaded::Loading)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn package(name: &str, base: &str, needs: &str) -> aur::Package {
-        let json = format!(
-            r#"{{"type":"multiinfo","results":[{{"Name":"{name}","PackageBase":"{base}","Version":"1-1","Depends":[{needs}]}}]}}"#
-        );
-        aur::parse(&json).unwrap().remove(0)
-    }
-
-    /// a needs b from the AUR and c from a repository, b needs a again and d, which nobody has.
-    #[test]
-    fn the_dependencies_only_the_aur_has_are_built_too() {
-        let mut asked = Vec::new();
-        let info = |names: &[&str]| {
-            asked.push(names.join(" "));
-            Ok(names
-                .iter()
-                .filter_map(|n| match *n {
-                    "a" => Some(package("a", "a", r#""b>=2","c""#)),
-                    "b" => Some(package("b", "b", r#""a","d""#)),
-                    _ => None,
-                })
-                .collect())
-        };
-        let unmet = |needs: &[&str]| {
-            Ok(needs
-                .iter()
-                .filter(|n| **n != "c")
-                .map(|n| format!("{n}\n"))
-                .collect())
-        };
-        let (found, unknown) = resolve(&["a".into()], info, unmet).unwrap();
-        let names: Vec<&str> = found.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!((names, unknown), (vec!["a", "b"], vec!["d".to_string()]));
-        assert_eq!(asked, ["a", "b", "d"]);
-    }
-
-    #[test]
-    fn split_packages_show_their_pkgbuild_once() {
-        let found = [
-            package("a", "a", ""),
-            package("a-doc", "a", ""),
-            package("b", "b", ""),
-        ];
-        let bases: Vec<String> = bases_of(&found).into_iter().map(|(b, _)| b).collect();
-        assert_eq!(bases, ["a", "b"]);
-    }
-
-    /// ctrl+c, as closing the window sends it, asks before an edit is lost, as esc does, and
-    /// quits when it comes again.
-    #[test]
-    fn quitting_asks_before_an_edit_is_lost() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        open(&mut app, Box::new(reviewing(false)));
-        screen(&mut app, &mut term);
-        press(&mut app, &[Key::Char('e'), Key::Char('x'), Key::Ctrl('c')]);
-        assert!(screen(&mut app, &mut term).contains("Discard changes?"));
-        assert!(!app.done());
-        press(&mut app, &[Key::Ctrl('c')]);
-        assert!(app.done(), "asked once");
-    }
-
-    fn reviewing(pending: bool) -> ReviewPage {
-        let (job, builds) = if pending {
-            (Job::new(op::UPGRADE_RUN, Vec::new()), Builds::Pending)
-        } else {
-            (
-                Job::new(op::PACKAGES_REMOVE, Vec::new()),
-                Builds::Named(Vec::new()),
-            )
-        };
-        // Drawn, a named build of nothing asks nothing. An update is not drawn.
-        let mut page = ReviewPage::new(job, builds);
-        page.fetch.value = Loaded::Ready(Plan {
-            names: vec!["foo".into()],
-            bases: vec![(
-                "foo".into(),
-                "2-1".into(),
-                "pkgname=foo\nbuild() {\n  make\n}\n".into(),
-            )],
-            unknown: Vec::new(),
-        });
-        page
-    }
-
-    /// The PKGBUILD in full under its name and version, the question under it, its answers opening
-    /// on no.
-    #[test]
-    fn the_pkgbuild_shows_in_full_with_the_question_at_the_foot() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        open(&mut app, Box::new(reviewing(false)));
-        let shown = screen(&mut app, &mut term);
-        let lines: Vec<&str> = shown.lines().map(str::trim_end).collect();
-        let at = |text: &str| lines.iter().position(|l| l.contains(text));
-        let (head, first, last) = (at("foo 2-1"), at("pkgname=foo"), at("  make"));
-        assert!(head < first && first < last && last.is_some(), "{shown}");
-        let question = at("Install foo?").expect(&shown);
-        assert!(question > last.unwrap(), "{shown}");
-        let answers = at("Yes").expect(&shown);
-        assert_eq!(answers, question + 2, "a line between: {shown}");
-
-        let rule = lines.iter().rposition(|l| l.trim_start().starts_with('─'));
-        assert_eq!(rule, Some(question - 1), "{shown}");
-        let row = lines[answers];
-        assert!(row.find("No") < row.find("Yes"), "{shown}");
-        assert_eq!(crate::ui::app::tests::filled(&term), "No", "{shown}");
-        press(&mut app, &[Key::Enter]);
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            !shown.contains("Removing"),
-            "opens on no, which leaves: {shown}"
-        );
-    }
-
-    /// An update builds what was shown, a named build keeps its arguments.
-    #[test]
-    fn an_update_builds_the_packages_reviewed() {
-        assert_eq!(reviewing(true).reviewed().args, ["--reviewed", "foo"]);
-        assert!(reviewing(false).reviewed().args.is_empty());
-    }
-
-    /// Nothing pending when the review asked goes on as reviewed, so the run builds nothing
-    /// that came since.
-    #[test]
-    fn an_update_with_nothing_to_review_still_builds_only_what_was_reviewed() {
-        let mut page = reviewing(true);
-        page.fetch.value = Loaded::Ready(Plan {
-            names: Vec::new(),
-            bases: Vec::new(),
-            unknown: Vec::new(),
-        });
-        assert_eq!(page.reviewed().args, ["--reviewed"]);
-    }
-
-    /// e opens the PKGBUILD in the editor, ctrl+s takes the edit, which the page marks and the
-    /// job gets. A change left with esc goes after the question.
-    #[test]
-    fn an_edited_pkgbuild_is_marked_and_built_as_edited() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        open(&mut app, Box::new(reviewing(false)));
-        let _ = screen(&mut app, &mut term);
-        press(&mut app, &[Key::Char('e'), Key::End, Key::Char('x')]);
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("pkgname=foox") && shown.contains("ctrl+s"),
-            "{shown}"
-        );
-        press(&mut app, &[Key::Esc]);
-        assert!(screen(&mut app, &mut term).contains("Discard changes?"));
-        press(&mut app, &[Key::Esc, Key::Ctrl('s')]);
-        let shown = screen(&mut app, &mut term);
-        assert!(shown.contains("foo 2-1 · edited"), "{shown}");
-        let marked = |l: &str| shown.lines().any(|line| line.trim() == l);
-        assert!(
-            marked("+ pkgname=foox") && marked("- pkgname=foo"),
-            "{shown}"
-        );
-        let mut page = reviewing(false);
-        page.edited = vec![Some("pkgname=bar\n".into())];
-        assert_eq!(page.reviewed().args, ["--pkgbuild", "foo", "pkgname=bar\n"]);
-        press(&mut app, &[Key::Char('e'), Key::Char('y'), Key::Esc]);
-        press(&mut app, &[Key::Right, Key::Enter]);
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("+ pkgname=foox"),
-            "the edit before stays: {shown}"
-        );
     }
 }

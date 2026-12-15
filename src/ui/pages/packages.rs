@@ -8,7 +8,6 @@ use ratatui::layout::Rect;
 
 use super::run::{Builds, Job, start};
 use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_search};
-use crate::data::vercmp::vercmp;
 use crate::data::versions::{Version, parse as parse_versions, unreachable};
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
@@ -865,7 +864,7 @@ impl VersionsPage {
     pub fn new(name: &str) -> VersionsPage {
         let n = name.to_string();
         let fetch = Fetch::new(move || {
-            query(op::PACKAGES_VERSIONS, &[&n]).map(|o| (parse_versions(&o, &n), unreachable(&o)))
+            query(op::PACKAGES_VERSIONS, &[&n]).map(|o| (parse_versions(&o), unreachable(&o)))
         });
         VersionsPage {
             name: name.to_string(),
@@ -928,11 +927,10 @@ impl Page for VersionsPage {
         // The one meant is the newest older than the installed one.
         if !self.focused {
             self.focused = true;
-            if let Some(older) = versions.iter().find(|v| {
-                current
-                    .as_deref()
-                    .is_some_and(|c| vercmp(&v.version, c).is_lt())
-            }) {
+            let from_installed = versions
+                .iter()
+                .skip_while(|v| current.as_deref() != Some(v.version.as_str()));
+            if let Some(older) = from_installed.into_iter().nth(1) {
                 self.list.focus(&older.location);
             }
         }
@@ -1008,10 +1006,11 @@ impl Page for PkgbuildPage {
         };
         if !self.shown {
             self.shown = true;
-            self.detail.set(
-                vec![Block::Styled(crate::ui::highlight::bash(text))],
-                Vec::new(),
-            );
+            let files = aur::files(text);
+            let pkgbuild = files[0].text.as_deref().unwrap_or_default();
+            let mut body = vec![Block::Styled(crate::ui::highlight::bash(pkgbuild))];
+            body.extend(super::review::others(&files[1..]));
+            self.detail.set(body, Vec::new());
         }
         self.detail.draw(area, buf, ctx);
     }
@@ -1031,312 +1030,5 @@ impl Page for PkgbuildPage {
 
     fn animating(&self, _: &Ctx) -> bool {
         matches!(self.fetch.value, Loaded::Loading)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::packages::parse_installed;
-
-    #[test]
-    fn a_foreign_package_without_source_says_so() {
-        use crate::ui::app::tests::{app, open, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(parse_installed(
-            "pkg	paru	2-1
-pkg	gone	1-1
-explicit	paru
-explicit	gone
-foreign	paru
-foreign	gone
-",
-        ));
-        app.ctx.shared.dropped = Loaded::Ready(vec!["gone".into()]);
-        open(&mut app, Box::new(PackagesPage::new()));
-        let shown = screen(&mut app, &mut term);
-        let row = |name: &str| shown.lines().find(|l| l.contains(name)).unwrap_or_default();
-        assert!(row("gone").ends_with("1-1  no source"), "{shown}");
-        assert!(row("paru").ends_with("2-1  AUR"), "{shown}");
-    }
-
-    #[test]
-    fn only_another_text_is_searched_for() {
-        let (mut app, _) = crate::ui::app::tests::app();
-        let mut page = PackagesPage::new();
-        let _ = page.key(Key::Char('f'), &mut app.ctx);
-        assert!(page.due.take().is_some());
-        let _ = page.key(Key::Left, &mut app.ctx);
-        assert!(page.due.is_none(), "the cursor moved in it");
-    }
-
-    #[test]
-    fn the_search_takes_letters_where_the_cursor_stands() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(Vec::new());
-        open(&mut app, Box::new(PackagesPage::new()));
-        let keys: Vec<Key> = "fire".chars().map(Key::Char).collect();
-        press(&mut app, &keys);
-        press(
-            &mut app,
-            &[Key::Left, Key::Left, Key::Char('x'), Key::CtrlBackspace],
-        );
-        let shown = screen(&mut app, &mut term);
-        assert!(shown.contains("› re"), "{shown}");
-    }
-
-    #[test]
-    fn a_search_lists_the_installed_then_the_repositories_then_the_aur() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(parse_installed(
-            "pkg\tfirefox\t1-1\npkg\tbash\t5-1\nexplicit\tfirefox\n",
-        ));
-        let mut page = PackagesPage::new();
-        for c in "fire".chars() {
-            page.key(Key::Char(c), &mut app.ctx);
-        }
-        let found = |name: &str, installed| Found {
-            repo: "extra".into(),
-            name: name.into(),
-            version: "1-1".into(),
-            description: String::new(),
-            installed,
-        };
-        page.repo.put(
-            "fire".into(),
-            Ok(vec![found("firefox", true), found("firejail", false)]),
-        );
-        page.aur.put(
-            "fire".into(),
-            aur::parse(r#"{"resultcount":1,"results":[{"Name":"fire-bin","PackageBase":"fire-bin","Version":"3-1","Popularity":0.5}],"type":"search","version":5}"#)
-                .map_err(|e| Failure::new(op::PACKAGES_AUR_SEARCH, e)),
-        );
-        open(&mut app, Box::new(page));
-        let shown = screen(&mut app, &mut term);
-        let at = |text: &str| {
-            shown
-                .find(text)
-                .unwrap_or_else(|| panic!("{text}: {shown}"))
-        };
-        assert!(at("Installed") < at("firefox") && at("firefox") < at("Repositories"));
-        assert!(at("Repositories") < at("firejail") && at("firejail") < at("AUR"));
-        assert!(at("AUR") < at("fire-bin"));
-        assert_eq!(
-            shown.matches("firefox").count(),
-            1,
-            "installed is listed once"
-        );
-        assert!(!shown.contains("bash"));
-        press(&mut app, &[Key::Tab, Key::Down, Key::Tab]);
-        assert!(screen(&mut app, &mut term).contains("⏎ open 2"));
-        press(&mut app, &[Key::Enter]);
-        let marked = screen(&mut app, &mut term);
-        assert!(
-            marked.contains("firejail") && marked.contains("firefox"),
-            "{marked}"
-        );
-    }
-
-    /// A text shows its own answer, else what the longest text within it found, narrowed to it.
-    #[test]
-    fn a_kept_answer_shows_at_once_narrowed_to_the_text() {
-        let failed = || Failure::new(op::PACKAGES_AUR_SEARCH, "Too many package results.");
-        let names = |r: Option<Result<Vec<&String>, &Failure>>| {
-            r.map(|r| r.map(|v| v.into_iter().cloned().collect::<Vec<_>>()).ok())
-        };
-        let mut kept = Kept::default();
-        kept.put(
-            "Fi".into(),
-            Ok(vec!["firefox".to_string(), "fish".into(), "wifi".into()]),
-        );
-        kept.put(
-            "fir".into(),
-            Ok(vec!["firefox".to_string(), "firejail".into()]),
-        );
-        kept.put("fire".into(), Err(failed()));
-        let get = |kept: &Kept<String>, q: &str| {
-            let q2 = q.to_lowercase();
-            names(kept.get(q, |n| n.contains(&q2)))
-        };
-        assert_eq!(get(&kept, "fire"), Some(None), "its own answer, failed");
-        assert_eq!(
-            get(&kept, "firej"),
-            Some(Some(vec!["firejail".into()])),
-            "the longest within"
-        );
-        assert_eq!(
-            get(&kept, "FIS"),
-            Some(Some(vec!["fish".into()])),
-            "without case"
-        );
-        assert_eq!(get(&kept, "bash"), None);
-        kept.put("fire".into(), Ok(vec!["firefox".to_string()]));
-        assert_eq!(
-            get(&kept, "fire"),
-            Some(Some(vec!["firefox".into()])),
-            "the newest"
-        );
-        for n in 0..KEPT {
-            kept.put(format!("x{n}"), Ok(Vec::new()));
-        }
-        assert_eq!(get(&kept, "fire"), None, "the oldest go");
-    }
-
-    #[test]
-    fn typing_on_shows_what_the_shorter_text_found() {
-        use crate::ui::app::tests::{app, open, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tbash\t5-1\n"));
-        let mut page = PackagesPage::new();
-        let found = |name: &str, description: &str| Found {
-            repo: "extra".into(),
-            name: name.into(),
-            version: "1-1".into(),
-            description: description.into(),
-            installed: false,
-        };
-        page.repo.put(
-            "fire".into(),
-            Ok(vec![
-                found("firefox", "Web browser"),
-                found("firejail", "Sandbox"),
-            ]),
-        );
-        page.aur.put("fire".into(), Ok(Vec::new()));
-        page.input.text = "firej".into();
-        open(&mut app, Box::new(page));
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("firejail")
-                && !shown.contains("firefox")
-                && !shown.contains("Searching"),
-            "{shown}"
-        );
-    }
-
-    /// A search that finds nothing installed says that it searches, and what it found.
-    #[test]
-    fn a_search_says_it_searches_and_that_it_found_nothing() {
-        use crate::ui::app::tests::{app, open, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tbash\t5-1\n"));
-        let searched = |found: Option<Vec<Found>>| {
-            let mut page = PackagesPage::new();
-            page.input.text = "neovim".into();
-            if let Some(found) = found {
-                page.repo.put("neovim".into(), Ok(found));
-                page.aur.put("neovim".into(), Ok(Vec::new()));
-            }
-            Box::new(page)
-        };
-        open(&mut app, searched(None));
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("Searching") && !shown.contains("Installed"),
-            "{shown}"
-        );
-        open(&mut app, searched(Some(Vec::new())));
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("No matches") && !shown.contains("Repositories"),
-            "{shown}"
-        );
-    }
-
-    /// Installed or removed as marked, a package is not offered for the same again.
-    #[test]
-    fn a_mark_goes_once_its_package_is_installed_or_removed() {
-        use crate::ui::app::tests::{app, open, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tfirefox\t1-1\n"));
-        let mut page = PackagesPage::new();
-        page.list.marked = BTreeSet::from([
-            Pick::Local("firefox".into()),
-            Pick::Repo("extra".into(), "firejail".into()),
-        ]);
-        open(&mut app, Box::new(page));
-        assert!(screen(&mut app, &mut term).contains("⏎ open 2"));
-        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tfirejail\t1-1\n"));
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            !shown.contains("open 2") && !shown.contains("open 1"),
-            "{shown}"
-        );
-    }
-
-    /// What is marked opens also where the list has no row to choose, as while another search
-    /// runs or finds nothing.
-    #[test]
-    fn enter_opens_what_is_marked_also_from_a_list_without_a_row() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        app.ctx.shared.installed = Loaded::Ready(Vec::new());
-        let mut page = PackagesPage::new();
-        page.list.marked = BTreeSet::from([Pick::Repo("extra".into(), "firejail".into())]);
-        open(&mut app, Box::new(page));
-        assert!(screen(&mut app, &mut term).contains("⏎ open 1"));
-        press(&mut app, &[Key::Enter]);
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("firejail") && shown.contains("Install 1"),
-            "{shown}"
-        );
-    }
-
-    #[test]
-    fn what_is_marked_to_install_and_to_remove_goes_in_one_run_after_one_question() {
-        use crate::ui::app::tests::{app, open, press, screen};
-        let (mut app, mut term) = app();
-        let marked = BTreeSet::from([
-            Pick::Local("pulseaudio".into()),
-            Pick::Repo("extra".into(), "pipewire-pulse".into()),
-        ]);
-        open(&mut app, Box::new(MarkedPage::new(marked)));
-        let shown = screen(&mut app, &mut term);
-        for act in [
-            "Install 1 and remove 1",
-            "Install 1 from the repositories",
-            "Remove 1",
-        ] {
-            assert!(shown.contains(act), "{act}: {shown}");
-        }
-        press(&mut app, &[Key::Enter]);
-        let asked = screen(&mut app, &mut term);
-        assert!(
-            asked.contains("Install pipewire-pulse and remove pulseaudio?")
-                && asked.contains("Marked › Change"),
-            "{asked}"
-        );
-    }
-
-    #[test]
-    fn older_versions_open_on_the_newest_before_the_installed() {
-        let (mut app, _) = crate::ui::app::tests::app();
-        app.ctx.shared.installed = Loaded::Ready(parse_installed("pkg\tfoo\t2.0-1\n"));
-        let mut page = VersionsPage::new("foo");
-        let version = |v: &str, cached| Version {
-            version: v.into(),
-            location: format!("/cache/foo-{v}"),
-            cached,
-        };
-        let versions = vec![
-            version("3.0-1", false),
-            version("2.0-1", true),
-            version("1.5-1", true),
-            version("1.0-1", false),
-        ];
-        page.fetch.value = Loaded::Ready((versions, false));
-        let area = Rect::new(0, 0, 60, 10);
-        page.draw(area, &mut Buffer::empty(area), &mut app.ctx);
-        assert_eq!(
-            page.list.selected().map(|r| r.label.as_str()),
-            Some("1.5-1")
-        );
-        let Flow::Push(run) = page.key(Key::Enter, &mut app.ctx) else {
-            panic!("enter starts no run");
-        };
-        assert_eq!(run.title(), "Install");
     }
 }

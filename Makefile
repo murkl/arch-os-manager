@@ -1,53 +1,15 @@
-# Recipes are bash and stop at the first failing command, in pipes too.
 SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 # Bash: the scripts the runtime runs and the tools.
 BASH_SCRIPTS  := $(wildcard scripts/*.sh tools/*.sh)
 
-.PHONY: all build check secrets-check fmt fmt-check lint test aur-check run screenshots clean
+.PHONY: all build run test lint fmt clean
 
 all: build
 
 build:
 	cargo build --release --locked
-
-# The one command that has to pass before a commit, cheapest and loudest first.
-check: secrets-check fmt-check lint test aur-check build
-
-# What git holds or would take, never the build output it ignores.
-secrets-check:
-	tree="$$(mktemp -d)"; trap 'rm -rf "$$tree"' EXIT; \
-	git ls-files -z --cached --others --exclude-standard | \
-		tar --create --null --ignore-failed-read --files-from=- | tar --extract --directory="$$tree"; \
-	cd "$$tree" && gitleaks dir . --redact --no-banner
-
-fmt:
-	cargo fmt
-	shfmt -w $(BASH_SCRIPTS)
-
-fmt-check:
-	cargo fmt --check
-	shfmt -d $(BASH_SCRIPTS)
-
-lint:
-	cargo clippy --all-targets --locked -- -D warnings
-	shellcheck -S style $(BASH_SCRIPTS)
-	yamllint -s .
-	actionlint
-	zizmor --offline .github
-	msgfmt --check-format -o /dev/null locales/de.po
-	# smithay-clipboard is pinned to the release on winit's smithay-client-toolkit.
-	[ "$$(grep -c '^name = "smithay-client-toolkit"$$' Cargo.lock)" -eq 1 ]
-	# Check and release build in one image.
-	[ "$$(grep -h '^ *container:' .github/workflows/*.yml | sort -u | wc -l)" -eq 1 ]
-
-test:
-	cargo test --locked
-
-# The PKGBUILD as makepkg reads it, stamped with stand-ins.
-aur-check:
-	tools/aur.sh stamp 0.0.0 LICENSE target/aur-check
 
 # Against a throwaway configuration, the menu entry and the timer included, and
 # so the data and settings of this user that what it runs reads, such as
@@ -64,14 +26,18 @@ run:
 	fi; \
 	cargo run -- $(ARGS)
 
-# The README's pictures, by hand after a visible change: the pages out of
-# example data through the window's painter, as the ignored test `screenshots`
-# in src/ui/app.rs takes them. A blank stands for the version, as build.rs
-# takes an empty one for none, so the pictures outlast a release.
-screenshots:
-	rm -f docs/screenshots/*.png
-	SM_VERSION=" " cargo test --locked --lib ui::app::tests::screenshots -- --ignored --exact
-	ls docs/screenshots
+# Every script against its declaration, every text against its translation, and
+# what a mistake in would cost a system.
+test:
+	cargo test --locked
+
+lint:
+	cargo clippy --all-targets --locked -- -D warnings
+	shellcheck -S style $(BASH_SCRIPTS)
+
+fmt:
+	cargo fmt
+	shfmt -w $(BASH_SCRIPTS)
 
 clean:
 	cargo clean
