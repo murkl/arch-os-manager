@@ -4,9 +4,13 @@
 
 ## Doing the Work
 
+Install the dependencies:
+
 ```sh
 sudo pacman -S --needed rust pacman-contrib shellcheck shfmt
 ```
+
+Run, test and build with make:
 
 ```sh
 make run    # interface against a throwaway target/home
@@ -24,7 +28,7 @@ make build  # release binary
 
 | Path | Holds |
 |---|---|
-| `scripts/<area>.sh`, `<area>.yaml` | Reading or changing the system, and its declaration |
+| `scripts/<area>.sh`, `<area>.yaml` | Script that reads or changes the system, and its declaration |
 | `scripts/lib.sh`, `lib.yaml` | Functions and hints more than one script needs |
 | `scripts/data/` | Files a script puts in place, `<area>-<name>` |
 | `src/ui/`, `src/data/` | Interface, parsers. Nothing in `src/` runs a command |
@@ -43,7 +47,7 @@ make build  # release binary
 |---|---|
 | `title` | What it does, as a gerund |
 | `confirm` | Asked before the run: question, then the irreversible effect |
-| `sudo` | Calls `sudo`, so the password is asked first |
+| `sudo` | Calls `sudo`. The password is asked first |
 | `needs` | Optional packages it needs |
 | `steps` | Text shown for `step <key>` |
 | `errors`, `declined` | Per exit code: headline, then the next step if any |
@@ -68,15 +72,17 @@ The title is the one line `main` keeps, per **[Conventional Commits](https://www
 | `perf: start the window faster` | 2.0.0 → 2.0.1 |
 | `docs:` `refactor:` `test:` `build:` `ci:` `chore:` | none |
 
-Written for users, as a short phrase. The merge description stays empty.
+Write it for users, as a short phrase. Leave the merge description empty.
 
 ## Releasing
 
-A version tag on an up-to-date `main` releases. `Publish` writes the release with the notes GitHub generates, pushes the AUR package with `AUR_SSH_KEY` of the environment `aur` and attaches the binary.
+Push a version tag on an up-to-date `main` to release:
 
 ```sh
 git tag 2.3.0 && git push origin 2.3.0
 ```
 
+`Publish` writes the release with the notes GitHub generates, pushes the AUR package with `AUR_SSH_KEY` of the environment `aur` and attaches the binary.
+
 - Builds in between carry a pre-release such as `2.2.1-dev`
-- A failed `Publish` runs again with **Re-run failed jobs**. Tags never move, a fix is a new version
+- Re-run a failed `Publish` with **Re-run failed jobs**. Tags never move, a fix is a new version

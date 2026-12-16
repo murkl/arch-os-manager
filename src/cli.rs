@@ -121,11 +121,11 @@ pub fn main() -> ExitCode {
         }
     };
     if rustix::process::geteuid().is_root() && refuses_root(command) {
-        eprintln!("system-manager: runs as the user it serves and asks for the password itself");
+        eprintln!("system-manager: runs as the user and asks for the password itself");
         return ExitCode::FAILURE;
     }
     if !crate::paths::home().is_absolute() {
-        eprintln!("system-manager: HOME names no folder for its files");
+        eprintln!("system-manager: HOME is not an absolute path");
         return ExitCode::FAILURE;
     }
     if let Err(e) = crate::log::init(&crate::paths::log()) {
@@ -257,11 +257,11 @@ fn check() -> ExitCode {
             print!("{}", updates::checkupdates_format(&p.updates));
             for source in &p.failed {
                 let name = match source {
-                    Source::Repo => "the repositories",
-                    Source::Aur => "the AUR",
+                    Source::Repo => "repositories",
+                    Source::Aur => "AUR",
                     Source::Flatpak => "Flatpak",
                 };
-                eprintln!("system-manager: {name} could not be asked");
+                eprintln!("system-manager: {name} not checked");
             }
             match (p.updates.is_empty(), p.failed.is_empty()) {
                 (false, _) => ExitCode::SUCCESS,

@@ -216,8 +216,8 @@ msgstr "Flatpak-Updates"
 msgid "Install now"
 msgstr "Jetzt installieren"
 
-msgid "From extensions.gnome.org. GNOME Shell asks for confirmation."
-msgstr "Von extensions.gnome.org. GNOME Shell fragt nach einer Bestätigung."
+msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
+msgstr "Wird von extensions.gnome.org installiert. GNOME Shell fragt nach einer Bestätigung."
 
 msgid "Size unknown without the docker group."
 msgstr "Größe ohne Gruppe docker unbekannt."
