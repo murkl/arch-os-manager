@@ -216,7 +216,7 @@ impl Page for FeaturePage {
         if state == Status::Missing && extension && unmet.is_none() {
             body.push(Block::Blank);
             body.push(Block::Text(
-                t("From extensions.gnome.org. GNOME Shell asks for confirmation.").into(),
+                t("Installed from extensions.gnome.org. GNOME Shell asks for confirmation.").into(),
                 Tone::Muted,
             ));
         }
