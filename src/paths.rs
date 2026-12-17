@@ -7,9 +7,16 @@ static HOME: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn home() -> &'static PathBuf {
     HOME.get_or_init(|| match std::env::var_os("SM_HOME") {
+        _ if cfg!(test) => std::env::temp_dir().join(format!("sm-test-{}", std::process::id())),
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".arch-os"),
     })
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_home(dir: PathBuf) {
+    HOME.set(dir)
+        .expect("the isolated subprocess has not accessed its home yet");
 }
 
 pub fn settings() -> PathBuf {

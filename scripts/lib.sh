@@ -43,7 +43,10 @@ operation() {
         sm_pkgbuilds["$2"]="$4"
         shift 4
     done
-    if [ "${#sm_pins[@]}" -gt 0 ]; then pin; fi
+    if [ "${#sm_pins[@]}" -gt 0 ]; then
+        scratch
+        pin
+    fi
     sm_hold
     sm_sudo
     sm_commands
@@ -202,16 +205,15 @@ aur() {
     "$SM_AUR" "$@"
 }
 
-# Lays out what was reviewed for data/lib-makepkg.sh, as $SM_PINS.
+# Lays out what was reviewed in the current workspace for data/lib-makepkg.sh.
 pin() {
     local base
-    scratch
     install -m 755 -- "${BASH_SOURCE[0]%/*}/data/lib-makepkg.sh" "${work}/makepkg"
     export SM_PINS="${work}/pins"
     for base in "${!sm_pins[@]}"; do
         mkdir -p "${SM_PINS}/${base}"
         printf '%s' "${sm_pins[$base]}" >"${SM_PINS}/${base}/commit"
-        if [ -n "${sm_pkgbuilds[$base]}" ]; then
+        if [ -n "${sm_pkgbuilds[$base]:-}" ]; then
             printf '%s' "${sm_pkgbuilds[$base]}" >"${SM_PINS}/${base}/PKGBUILD"
         fi
     done

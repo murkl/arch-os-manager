@@ -26,6 +26,7 @@ pub enum Target {
     Status,
     AurHelper,
     AurReview,
+    AurScreening,
     DiffTool,
     Output,
     Flatpak,
@@ -61,6 +62,7 @@ pub const SETTINGS: &[&[Target]] = &[
     &[
         Target::AurHelper,
         Target::AurReview,
+        Target::AurScreening,
         Target::DiffTool,
         Target::Flatpak,
         Target::Notifications,
@@ -99,6 +101,7 @@ impl Target {
             Target::Status => "status",
             Target::AurHelper => "aur-helper",
             Target::AurReview => "aur-review",
+            Target::AurScreening => "aur-screening",
             Target::DiffTool => "diff-tool",
             Target::Output => "output",
             Target::Flatpak => "flatpak",
@@ -133,6 +136,7 @@ impl Target {
             Target::Status => t("Main menu status"),
             Target::AurHelper => t("AUR helper"),
             Target::AurReview => t("AUR review"),
+            Target::AurScreening => t("AUR update screening"),
             Target::DiffTool => t("Diff tool"),
             Target::Output => t("Output"),
             Target::Flatpak => t("Flatpak updates"),
@@ -163,7 +167,7 @@ impl Target {
             Target::Usage => icon::USAGE,
             Target::Status => icon::STATUS,
             Target::AurHelper => icon::ARCH,
-            Target::AurReview => icon::CODE,
+            Target::AurReview | Target::AurScreening => icon::CODE,
             Target::DiffTool => icon::PACNEW,
             Target::Output => icon::COMMAND,
             Target::Flatpak => icon::APP,
@@ -194,7 +198,7 @@ impl Target {
         let features = ctx.features()?;
         match self {
             Target::Flatpak => (!features.ok("flatpak")).then_some("flatpak"),
-            Target::AurReview => crate::script::aur()
+            Target::AurReview | Target::AurScreening => crate::script::aur()
                 .is_none()
                 .then_some(crate::settings::AUR_HELPERS[0]),
             _ => crate::script::missing(self.script()?, features),
@@ -240,6 +244,7 @@ impl Target {
             Target::Settings => Box::new(pages::settings::SettingsPage::new(None)),
             Target::Features => Box::new(pages::features::FeaturesPage::new(None)),
             Target::About => Box::new(pages::settings::AboutPage::new()),
+            Target::AurScreening => pages::settings::screening::open(),
             Target::Language
             | Target::Theme
             | Target::AurHelper

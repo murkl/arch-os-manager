@@ -10,8 +10,10 @@ publish = false
 fontdue = "0.9.4"
 jiff = "1"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+percent-encoding = "2.3.2"
 roxmltree = "0.21"
 rustix = { version = "1.1.5", features = ["event", "fs", "pipe", "process", "pty", "stdio", "termios"] }
+scraper = { version = "0.24", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "2.0.0"
 serde_json = "1"

@@ -298,7 +298,9 @@ impl Run {
             self.tried = true;
         } else {
             crate::info!("{}: answered {text:?} to {line:?}", self.op);
-            if text == "n" && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. })) {
+            if text.eq_ignore_ascii_case("n")
+                && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. }))
+            {
                 self.declined = Some(self.program);
             }
         }
@@ -446,5 +448,31 @@ fn pasted(text: &str, bracketed: bool) -> String {
     match bracketed {
         true => format!("\x1b[200~{text}\x1b[201~"),
         false => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_helper_reports_declines_in_a_dialog_or_buffered_terminal_output() {
+        for handed in [false, true] {
+            let session =
+                Session::spawn_with(std::process::Command::new("true"), (24, 80), |_| {}, vec![])
+                    .unwrap();
+            let mut run = Run::with(crate::script::op::UPGRADE_RUN, session, (24, 80));
+            if handed {
+                run.on_event(Event::Script("terminal\ton".into()));
+                run.on_event(Event::Script("terminal\toff".into()));
+                run.on_event(Event::Output(b"Proceed to review? [Y/n]: n\r\n".to_vec()));
+            } else {
+                run.on_event(Event::Output(b"Proceed to review? [Y/n] ".to_vec()));
+                run.answer("n");
+            }
+            run.exit = Some((22, Instant::now() - SETTLE));
+            let failure = run.result().unwrap().unwrap_err();
+            assert_eq!(failure.headline(), "AUR update canceled");
+        }
     }
 }

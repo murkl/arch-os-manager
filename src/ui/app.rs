@@ -156,6 +156,11 @@ impl App {
                 };
                 self.apply(flow);
             }
+            Msg::Click(x, y) => {
+                if self.ctx.shown.0 == top {
+                    self.deliver(top, |page, ctx| page.click(x, y, ctx));
+                }
+            }
             Msg::Tick => {
                 self.ctx.page = top;
                 if let Some((_, page)) = self.pages.last_mut() {
@@ -299,7 +304,7 @@ impl App {
             updates,
             op::UPGRADE_LIST,
             remote,
-            Updates,
+            UpdateList,
             query(op::UPGRADE_LIST, &[]).map(|o| data::updates::parse(&o))
         );
         gated!(
@@ -351,7 +356,34 @@ impl App {
                 }
             }
             Fresh::System(r) => s.system = Loaded::from(r),
-            Fresh::Updates(r) => {
+            Fresh::UpdateList(Ok(mut pending))
+                if self.ctx.settings.aur_screening
+                    && pending
+                        .updates
+                        .iter()
+                        .any(|u| u.source == data::updates::Source::Aur) =>
+            {
+                let mut listing = pending.clone();
+                listing.screening = true;
+                self.ctx.state.show_malicious(&mut listing);
+                s.updates = Loaded::Ready(listing);
+                let settings = self.ctx.settings.clone();
+                self.ctx.remote(op::UPGRADE_SCAN, move || {
+                    pending.scan_generation =
+                        State::try_load().ok().map(|s| s.aur_block_generation);
+                    pending.screens = data::screening::lookup(&pending.updates, &settings);
+                    Fresh::Updates(Ok(pending))
+                });
+            }
+            Fresh::UpdateList(r) => self.fresh(Fresh::Updates(r)),
+            Fresh::Updates(mut r) => {
+                if let Ok(pending) = &mut r
+                    && (!pending.screens.is_empty() || script::aur().is_some())
+                {
+                    self.ctx
+                        .state
+                        .refresh_aur_decisions(pending, &self.ctx.settings);
+                }
                 s.updates = Loaded::from(r);
                 // Installed, here or elsewhere: a notification still about them goes.
                 if s.updates
@@ -501,4 +533,57 @@ fn load_services() -> Result<Vec<data::services::Service>, Failure> {
 fn load_firmware() -> Result<Vec<data::firmware::Firmware>, Failure> {
     let out = query(op::FIRMWARE_LIST, &[])?;
     data::firmware::parse(&out).map_err(|e| Failure::new(op::FIRMWARE_LIST, e))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::ui::Key;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    pub fn app() -> (App, Terminal<TestBackend>) {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(crate::ui::QUEUE);
+        let ctx = Ctx::new(
+            tx,
+            Arc::new(|| {}),
+            Settings::default(),
+            None,
+            State::default(),
+            (crate::theme::all().0, Vec::new()),
+            false,
+        );
+        let mut app = App {
+            pages: Vec::new(),
+            next: 0,
+            ctx,
+            quit: false,
+        };
+        app.push(Box::new(pages::home::HomePage::new()));
+        (app, Terminal::new(TestBackend::new(80, 30)).unwrap())
+    }
+
+    pub fn screen(app: &mut App, term: &mut Terminal<TestBackend>) -> String {
+        term.draw(|f| app.draw(f)).unwrap();
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn open(app: &mut App, page: Box<dyn Page>) {
+        app.push(page);
+    }
+
+    pub fn press(app: &mut App, keys: &[Key]) {
+        for k in keys {
+            app.handle(Msg::Key(*k));
+        }
+    }
 }

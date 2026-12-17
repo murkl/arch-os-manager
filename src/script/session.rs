@@ -60,7 +60,7 @@ impl Session {
 
     /// Runs `cmd` on a new pseudo terminal, with fd 3 for lib.sh's events and what `given` holds
     /// at fd 4 and on.
-    fn spawn_with(
+    pub(super) fn spawn_with(
         mut cmd: std::process::Command,
         (rows, cols): (u16, u16),
         sink: impl Fn(Event) + Send + Sync + 'static,
