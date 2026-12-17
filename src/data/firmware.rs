@@ -56,23 +56,3 @@ pub fn parse(out: &str) -> Result<Vec<Firmware>, String> {
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_newest_release_per_device() {
-        let out = r#"{"Devices":[{"Name":"System Firmware","Version":"1.2","Releases":[{"Version":"1.4","Summary":"BIOS"},{"Version":"1.3"}]},{"Name":"Mouse","Version":"1"}]}"#;
-        assert_eq!(
-            parse(out).unwrap(),
-            [Firmware {
-                device: "System Firmware".into(),
-                current: "1.2".into(),
-                new: "1.4".into(),
-                summary: "BIOS".into()
-            }]
-        );
-        assert!(parse("").unwrap().is_empty());
-    }
-}

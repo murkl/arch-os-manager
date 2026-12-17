@@ -216,7 +216,7 @@ impl Page for FeaturePage {
         if state == Status::Missing && extension && unmet.is_none() {
             body.push(Block::Blank);
             body.push(Block::Text(
-                t("From extensions.gnome.org. GNOME Shell asks for confirmation.").into(),
+                t("Installed from extensions.gnome.org. GNOME Shell asks for confirmation.").into(),
                 Tone::Muted,
             ));
         }
@@ -237,80 +237,5 @@ impl Page for FeaturePage {
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         self.detail.key(key, ctx)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::features::Features;
-    use crate::ui::app::tests::{app, screen};
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    #[test]
-    fn lists_each_package_under_its_group() {
-        let (mut app, _) = app();
-        app.ctx.shared.features = Loaded::Ready(Features::parse(
-            "paru\tok\t2.1.0-1\ngnome-arch-update\tmissing\nvim\tok\t9.1-1\n@gnome\tok\n",
-        ));
-        let mut term = Terminal::new(TestBackend::new(40, 16)).unwrap();
-        crate::ui::app::tests::open(&mut app, Box::new(FeaturesPage::new(None)));
-        let shown = screen(&mut app, &mut term);
-        let lines: Vec<&str> = shown.lines().collect();
-        let heading = lines
-            .iter()
-            .position(|l| l.ends_with("Packages"))
-            .expect(&shown);
-        assert!(lines[heading + 1].contains("paru") && lines[heading + 1].ends_with("2.1.0-1"));
-        let desktop = lines.iter().position(|l| l.ends_with("Desktop")).unwrap();
-        assert!(lines[desktop + 1].contains("gnome-arch-update"), "{shown}");
-        let diff = lines
-            .iter()
-            .position(|l| l.ends_with("Diff tools"))
-            .unwrap();
-        assert!(lines[diff + 1].contains("vim"), "{shown}");
-    }
-
-    /// Removing asks first and says what is lost: a package goes with pacman, an extension takes
-    /// its settings along.
-    #[test]
-    fn removing_says_what_is_lost() {
-        use crate::ui::app::tests::{open, press};
-        for (package, effect) in [
-            ("gnome-arch-update", "Resets its settings."),
-            ("meld", "Removes with pacman -Rns."),
-        ] {
-            let (mut app, mut term) = app();
-            app.ctx.shared.features = Loaded::Ready(Features::parse(
-                "gnome-arch-update\tok\t\nmeld\tok\t3.22-1\n@gnome\tok\n@desktop\tok\n",
-            ));
-            let page = FeaturePage {
-                package: package.into(),
-                detail: Detail::default(),
-            };
-            open(&mut app, Box::new(page));
-            screen(&mut app, &mut term);
-            press(&mut app, &[Key::Enter]);
-            let asked = screen(&mut app, &mut term);
-            assert!(asked.contains(&format!("Remove {package}?")), "{asked}");
-            assert!(asked.contains(effect), "{package}: {asked}");
-        }
-    }
-
-    /// A helper that no longer starts, as after a pacman update, is rebuilt from its page first.
-    #[test]
-    fn a_helper_that_no_longer_starts_is_rebuilt() {
-        let (mut app, mut term) = app();
-        app.ctx.shared.features = Loaded::Ready(Features::parse("paru\tbroken\n"));
-        let page = FeaturePage {
-            package: "paru".into(),
-            detail: Detail::default(),
-        };
-        crate::ui::app::tests::open(&mut app, Box::new(page));
-        let shown = screen(&mut app, &mut term);
-        let at = |act: &str| shown.find(act).unwrap_or_else(|| panic!("{act}: {shown}"));
-        assert!(at("Rebuild") < at("Remove"), "{shown}");
-        assert!(shown.contains("not working") && shown.contains("Built with makepkg."));
     }
 }

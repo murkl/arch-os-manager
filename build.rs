@@ -103,7 +103,7 @@ fn git_path(name: &str) -> Option<String> {
     Some(String::from_utf8(out.stdout).ok()?.trim().to_owned())
 }
 
-/// The newest release tag before HEAD, by the pattern of murkl/workflows.
+/// The newest release tag before HEAD.
 fn last_release() -> String {
     let out = Command::new("git")
         .args([

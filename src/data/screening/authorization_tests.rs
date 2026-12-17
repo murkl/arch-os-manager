@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-use system_manager::{
+use crate::{
     data::{
         screening::{self, Category, Policy, Scanner},
         updates,
@@ -15,6 +15,7 @@ use system_manager::{
 fn authorization_changes_during_guard_lookup_prevent_installation() {
     if let Some(home) = std::env::var_os("SM_AUTHORIZATION_FIXTURE") {
         assert_eq!(Some(&home), std::env::var_os("SM_HOME").as_ref());
+        crate::paths::set_test_home(home.clone().into());
         verify_fixture(Path::new(&home));
         return;
     }
@@ -48,7 +49,13 @@ exit 1
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "authorization_changes_during_guard_lookup_prevent_installation",
+            concat!(
+                module_path!(),
+                "::authorization_changes_during_guard_lookup_prevent_installation"
+            )
+            .split_once("::")
+            .unwrap()
+            .1,
             "--nocapture",
         ])
         .env_clear()
@@ -68,6 +75,7 @@ exit 1
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
 fn verify_fixture(dir: &Path) {
@@ -132,5 +140,5 @@ fn verify_fixture(dir: &Path) {
             "{change}: {result:?}"
         );
     }
-    system_manager::script::cleanup();
+    crate::script::cleanup();
 }

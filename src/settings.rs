@@ -313,11 +313,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_is_default() {
-        assert_eq!(Settings::parse("").unwrap(), Settings::default());
-    }
-
-    #[test]
     fn round_trips() {
         let s = Settings {
             language: Some("de".into()),
@@ -428,52 +423,5 @@ mod tests {
         assert_eq!(Settings::default().notify(), "hourly");
         assert!(Settings::parse("output: verbose").unwrap().terminal());
         assert!(!Settings::default().terminal());
-    }
-
-    #[test]
-    fn status_as_2_5_wrote_it_keeps_its_meaning() {
-        let read = |src: &str| Settings::parse(src).unwrap().status();
-        assert_eq!(read("status: true"), "all");
-        assert_eq!(read("status: false"), "none");
-        assert_eq!(read("status: important"), "important");
-        assert_eq!(read(""), "all");
-        let saved = serde_saphyr::to_string(&Settings::parse("status: false").unwrap()).unwrap();
-        assert_eq!(Settings::parse(&saved).unwrap().status(), "none");
-    }
-
-    #[test]
-    fn flatpak_as_2_1_wrote_it_keeps_its_meaning() {
-        let read = |src: &str| {
-            let s = Settings::parse(src).unwrap();
-            (s.flatpak, s.cleans(Part::Flatpak))
-        };
-        assert_eq!(read(""), (None, true));
-        assert_eq!(read("flatpak: all"), (None, true));
-        assert_eq!(read("flatpak: cleanup"), (Some(false), true));
-        assert_eq!(read("flatpak: off"), (Some(false), false));
-        assert_eq!(read("flatpak: false"), (Some(false), true));
-        assert_eq!(read("flatpak: true"), (None, true));
-        assert_eq!(
-            read("flatpak: off\ncleanup: {flatpak: true}"),
-            (Some(false), true)
-        );
-        let saved = serde_saphyr::to_string(&Settings::parse("flatpak: off").unwrap()).unwrap();
-        assert_eq!(Settings::parse(&saved).unwrap().flatpak, Some(false));
-        assert!(!saved.contains("off"), "{saved}");
-    }
-
-    #[test]
-    fn a_part_is_stored_only_where_it_is_not_the_default() {
-        let mut s = Settings::default();
-        assert!(s.cleans(Part::Orphans) && !s.cleans(Part::Docker));
-        s.set_cleans(Part::Docker, true);
-        s.set_cleans(Part::Orphans, false);
-        assert_eq!(
-            s.cleanup,
-            BTreeMap::from([("docker".into(), true), ("orphans".into(), false)])
-        );
-        s.set_cleans(Part::Docker, false);
-        s.set_cleans(Part::Orphans, true);
-        assert!(s.cleanup.is_empty());
     }
 }

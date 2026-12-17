@@ -128,6 +128,8 @@ op_run() {
     for part; do
         case "$part" in orphans | cache | aur | flatpak | docker | podman) ;; *) false ;; esac
     done
+    # A running build works in one of the folders this removes.
+    if [[ $taken == *" aur "* ]] && building; then exit 14; fi
     if [[ $taken == *" orphans "* ]]; then
         found="$(pacman -Qdtq)" || allow 1
         if [ -n "$found" ]; then

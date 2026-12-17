@@ -1,85 +1,46 @@
-# A version tag on main publishes the release, pushes the AUR package and hangs
-# its binary on the release.
+# A version tag publishes the release with the program and pushes the AUR package.
 
 name: Release
 
 on:
   push:
-    tags: ['*']
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
 
-# Every step in bash with pipefail, as the Makefile runs its recipes.
-defaults:
-  run:
-    shell: bash
-
-# A tag's run is never cut short.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  # The tag on main and its notes, or a failure before anything is published.
-  release:
-    name: Release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.notes.outputs.version }}
-      notes: ${{ steps.notes.outputs.notes }}
-    steps:
-      - id: notes
-        uses: murkl/workflows/notes@961fe2d3d2e4409ee836e5893f503e6038ce7c41 # 1.1.0
-
-  # The AUR files for the tag's source tarball, built once as a user builds
-  # them, then the release with its notes, the push, and the binary out of that
-  # package put on the release. The key is a secret of the environment aur,
-  # which only version tags may use. A build that fails publishes nothing. On a
-  # later failure the release stands, and a rerun of this job does it all again.
   publish:
     name: Publish
-    needs: release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    container: archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
+    # Not pinned: the first step updates every package anyway.
+    container: archlinux:base-devel
     environment: aur
     permissions:
-      contents: write  # the release and its asset
+      contents: write  # the release and its program
     env:
-      VERSION: ${{ needs.release.outputs.version }}
+      VERSION: ${{ github.ref_name }}
     steps:
-      # The keyring first, as ci.yml says.
+      # The keyring first, since the image may lack a key newer packages are
+      # signed with.
       - run: |
-          pacman -Sy --noconfirm --needed archlinux-keyring
-          pacman -Su --noconfirm --needed rust git openssh github-cli
+          pacman -Sy --needed --noconfirm archlinux-keyring
+          pacman -Su --needed --noconfirm git openssh github-cli
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - run: tools/aur.sh build "$VERSION" aur-files
+      - run: tools/aur.sh build "$VERSION" package
 
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          NOTES: ${{ needs.release.outputs.notes }}
-        run: |
+      - run: |
           gh release view "$VERSION" >/dev/null 2>&1 ||
-            gh release create "$VERSION" --verify-tag --latest --title "$VERSION" --notes "$NOTES"
-
-      - env:
-          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
-        run: |
-          if [ -z "$AUR_SSH_KEY" ]; then
-            echo "::error::The environment aur has no secret AUR_SSH_KEY. tools/aur.sh key sets it, then rerun this job."
-            exit 1
-          fi
-          tools/aur.sh push aur-files
-
-      - env:
+            gh release create "$VERSION" --verify-tag --latest --title "$VERSION" --generate-notes
+          gh release upload "$VERSION" "package/system-manager-${VERSION}-x86_64" --clobber
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: tools/aur.sh upload "$VERSION" aur-files
+
+      - run: tools/aur.sh push package
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}

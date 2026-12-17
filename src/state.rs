@@ -571,7 +571,6 @@ aur-malicious:
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
     /// The timer and the window change the file at the same moment: the second waits for the
     /// first and keeps its change.
     #[test]

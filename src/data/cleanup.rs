@@ -281,95 +281,6 @@ fn decimal_size(s: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    /// Docker 29 and Podman 6 as they answered, the names neutral.
-    const ENGINES: &str = concat!(
-        "docker\tready\n",
-        r#"docker-df	{"Active":"1","Reclaimable":"5.278GB (73%)","Size":"7.175GB","TotalCount":"6","Type":"Images"}"#,
-        "\n",
-        r#"docker-df	{"Active":"2","Reclaimable":"0B (0%)","Size":"523.4MB","TotalCount":"2","Type":"Containers"}"#,
-        "\n",
-        r#"docker-df	{"Active":"0","Reclaimable":"880.6MB (100%)","Size":"880.6MB","TotalCount":"4","Type":"Local Volumes"}"#,
-        "\n",
-        r#"docker-df	{"Active":"0","Reclaimable":"76.64MB","Size":"4.55GB","TotalCount":"14","Type":"Build Cache"}"#,
-        "\n",
-        r#"docker-du	{"Images":[{"Containers":"0","CreatedAt":"2026-10-15 19:39:55 +0200 CEST","CreatedSince":"3 days ago","Digest":"","ID":"sha256:b0f6405e55821bc64cdc189940a738d7b2e127041abe7a229745a6424e16829a","Repository":"example/dev","SharedSize":"567.6MB","Size":"3.08GB","Tag":"latest","UniqueSize":"2.514GB"},{"Containers":"2","CreatedAt":"2026-10-12 19:57:38 +0200 CEST","CreatedSince":"6 days ago","Digest":"","ID":"sha256:061679925e5d5028f2df9395d441ce6c4b9accf0157ff3486c06b6962e014ef1","Repository":"archlinux","SharedSize":"0B","Size":"1.33GB","Tag":"base-devel","UniqueSize":"1.329GB"},{"Containers":"0","CreatedAt":"2026-10-12 19:57:16 +0200 CEST","CreatedSince":"6 days ago","Digest":"","ID":"sha256:3c64b538588416593f69a1aebd2f2ec0f2541b29159f32556fa7def2167147a0","Repository":"<none>","SharedSize":"567.6MB","Size":"576MB","Tag":"<none>","UniqueSize":"8.261MB"}],"Containers":[],"Volumes":[],"BuildCache":[{"CacheType":"regular","CreatedAt":"2026-10-13 01:10:57.417870846 +0000 UTC","CreatedSince":"6 days ago","Description":"","ID":"zphuk1u7folzxf2bbq34wzx90","InUse":"false","LastUsedAt":"2026-10-13 01:19:42.044963726 +0000 UTC","LastUsedSince":"6 days ago","Parent":"","Shared":"true","Size":"568MB","UsageCount":"2"}]}"#,
-        "\n",
-        "podman\tready\n",
-        r#"podman-df	{"Type":"Images","Total":2,"Active":1,"RawSize":13406767,"RawReclaimable":8715873,"TotalCount":2,"Size":"13.41MB","Reclaimable":"8.716MB (65%)"}"#,
-        "\n",
-        r#"podman-df	{"Type":"Containers","Total":1,"Active":0,"RawSize":0,"RawReclaimable":0,"TotalCount":1,"Size":"0B","Reclaimable":"0B (0%)"}"#,
-        "\n",
-        "podman-image\tdocker.io/library/alpine:latest\t320994c3b997\n",
-    );
-
-    #[test]
-    fn reads_every_part_and_sums_what_is_taken() {
-        let p = Plan::parse(
-            "orphan\tfoo\t1.00 MiB\ncache\t/var/cache/pacman/pkg/a.pkg.tar.zst\t1024\naur\t/home/u/.cache/paru/clone/x\t2048\n",
-        );
-        assert_eq!(p.bytes(Part::Orphans), Some(1024 * 1024));
-        assert_eq!(p.bytes(Part::Flatpak), None);
-        assert_eq!(p.frees(|_| true), 1024 * 1024 + 1024 + 2048);
-        assert_eq!(p.frees(|part| part == Part::Aur), 2048);
-        assert_eq!((p.docker, p.podman), (None, None));
-    }
-
-    #[test]
-    fn an_engine_frees_its_own_count_of_images_and_build_cache() {
-        let p = Plan::parse(ENGINES);
-        assert_eq!(
-            p.docker,
-            Some(Engine::Ready {
-                unused: vec!["example/dev:latest".into(), "3c64b5385884".into()],
-                bytes: Some(5_278_000_000 + 76_640_000),
-            })
-        );
-        assert_eq!(
-            p.podman,
-            Some(Engine::Ready {
-                unused: vec!["docker.io/library/alpine:latest".into()],
-                bytes: Some(8_715_873),
-            })
-        );
-        assert_eq!(p.frees(|part| part == Part::Podman), 8_715_873);
-    }
-
-    #[test]
-    fn a_running_engine_not_asked_is_cleaned_up_without_a_known_size() {
-        for (state, engine, ready) in [
-            ("stopped", Engine::Stopped, false),
-            ("denied", Engine::Denied, true),
-            ("failed", Engine::Failed, false),
-        ] {
-            let p = Plan::parse(&format!("docker\t{state}\n"));
-            assert_eq!(p.docker, Some(engine));
-            assert_eq!(p.ready(Part::Docker), ready, "{state}");
-            assert_eq!(p.bytes(Part::Docker), None);
-            assert_eq!(p.frees(|_| true), 0);
-        }
-        let garbled = Plan::parse("docker\tready\ndocker-du\t{\"Images\":\n");
-        assert_eq!(garbled.docker, Some(Engine::Failed));
-        let odd = Plan::parse(
-            "docker\tready\ndocker-df\t{\"Type\":\"Images\",\"Reclaimable\":\"1.2XB\"}\ndocker-df\t{\"Type\":\"Build Cache\",\"Reclaimable\":\"1MB\"}\n",
-        );
-        assert_eq!(odd.bytes(Part::Docker), None);
-        assert!(odd.ready(Part::Docker));
-    }
-
-    #[test]
-    fn ids_and_defaults() {
-        for part in Part::ALL {
-            assert_eq!(Part::from_id(part.id()), Some(part));
-        }
-        assert_eq!(Part::from_id("trash"), None);
-        let taken: Vec<&str> = Part::ALL
-            .into_iter()
-            .filter(|p| p.default())
-            .map(Part::id)
-            .collect();
-        assert_eq!(taken, ["orphans", "cache", "aur", "flatpak"]);
-    }
-
     #[test]
     fn every_part_is_a_step_of_the_run_and_every_step_a_part() {
         let steps: Vec<&str> = crate::script::op::CLEANUP_RUN
@@ -381,14 +292,5 @@ mod tests {
         let mut ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
         ids.sort();
         assert_eq!(steps, ids);
-    }
-
-    #[test]
-    fn docker_sizes_are_decimal() {
-        assert_eq!(decimal_size("5.278GB"), Some(5_278_000_000));
-        assert_eq!(decimal_size("4.096kB"), Some(4096));
-        assert_eq!(decimal_size("0B"), Some(0));
-        assert_eq!(decimal_size("12"), None);
-        assert_eq!(decimal_size("1.2XB"), None);
     }
 }

@@ -231,6 +231,7 @@ screened() {
         printf 'terminal\ton\n' >&3
         for dir in "${dirs[@]}"; do
             printf '\n%s\n' "${dir##*/}"
+            sm_pins["${dir##*/}"]=$(git -C "$dir" rev-parse HEAD)
             git -C "$dir" --no-pager show --no-ext-diff --no-textconv --format= HEAD | cat -v
         done
         printf 'Build the displayed AUR recipes? [y/N] '
@@ -240,13 +241,13 @@ screened() {
             exit 21
         fi
         printf 'terminal\toff\n' >&3
+        pin
     fi
     if building; then exit 24; fi
-    if aur_sync -Bi "${ignored[@]}" -- "${dirs[@]}"; then
-        return 0
-    else
-        status=$?
-    fi
+    status=0
+    aur_sync -Bi "${ignored[@]}" -- "${dirs[@]}" || status=$?
+    if unreviewed; then exit 25; fi
+    if ((status == 0)); then return 0; fi
     if ! aur --version >/dev/null 2>&1; then exit "$status"; fi
     if ((status == 130)); then exit 21; fi
     exit 22
@@ -259,6 +260,8 @@ op_run() {
     local aur=0 yes mode=${1:-all} block_policy=clear busy=false
     case $mode in
     screened | guarded)
+        # These modes create their own pinned checkouts and review manifest.
+        [[ -z ${SM_PINS:-} ]] || exit 14
         shift
         if [[ ${1:-} == --blocks ]]; then
             [[ $# -ge 6 && $2 =~ ^[0-9]+$ && $2 == "${SM_AUR_BLOCK_GENERATION:-}" &&
@@ -305,6 +308,7 @@ op_run() {
         screened "$@"
     fi
     if "$busy"; then exit 24; fi
+    if unreviewed; then exit 25; fi
     if [ "$aur" -ne 0 ]; then
         # A helper that no longer starts, as after a pacman update until it is rebuilt, ends
         # with its own status, so its error names the cause.

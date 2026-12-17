@@ -63,6 +63,9 @@ errors:
   24: |
     Another package build running
     Everything else is up to date.
+  25: |
+    AUR package not reviewed
+    Try again.
 declined:
   22: |
     AUR update canceled

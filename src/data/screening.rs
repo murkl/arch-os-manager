@@ -1,5 +1,7 @@
 //! Public scanner evidence and authorization for a selected AUR update.
 
+#[cfg(test)]
+mod authorization_tests;
 pub mod guard;
 mod sources;
 mod wtako;

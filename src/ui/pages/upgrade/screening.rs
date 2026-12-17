@@ -895,7 +895,6 @@ mod tests {
         let mut pending = app.ctx.shared.updates.ready().unwrap().clone();
         pending.screening = true;
         app.ctx.shared.updates = Loaded::Ready(pending);
-        app.ctx.check = std::time::Duration::from_secs(60);
         app.ctx.recheck(op::UPGRADE_LIST);
         let page = UpgradePage::new();
         assert!(!page.animating(&app.ctx));
@@ -914,17 +913,5 @@ mod tests {
             .unwrap();
         assert!(system.unavailable.is_none());
         assert!(matches!((system.go)(&mut app.ctx), Flow::Push(_)));
-    }
-
-    /// Generate a local preview with the same painter used by the native window.
-    #[test]
-    #[ignore]
-    fn screening_preview() {
-        let (mut app, _) = app();
-        example_reports(&mut app.ctx);
-        open(&mut app, Box::new(UpgradePage::new()));
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/preview");
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::window::tests::png(&mut app, 1600, 1200, 1.5, &dir.join("aur-screening.png"));
     }
 }

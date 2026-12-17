@@ -76,6 +76,9 @@ msgstr "AUR wird abgefragt"
 msgid "Resolving the dependencies"
 msgstr "Abhängigkeiten werden aufgelöst"
 
+msgid "Not a text file."
+msgstr "Keine Textdatei."
+
 msgid "Not in the AUR: {names}."
 msgstr "Nicht im AUR: {names}."
 
@@ -213,8 +216,8 @@ msgstr "Flatpak-Updates"
 msgid "Install now"
 msgstr "Jetzt installieren"
 
-msgid "From extensions.gnome.org. GNOME Shell asks for confirmation."
-msgstr "Von extensions.gnome.org. GNOME Shell fragt nach einer Bestätigung."
+msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
+msgstr "Wird von extensions.gnome.org installiert. GNOME Shell fragt nach einer Bestätigung."
 
 msgid "Size unknown without the docker group."
 msgstr "Größe ohne Gruppe docker unbekannt."
@@ -447,9 +450,6 @@ msgstr "Protokoll: {path}"
 msgid "Reading the system"
 msgstr "System wird gelesen"
 
-msgid "Looking for the Arch OS Manager"
-msgstr "Arch OS Manager wird gesucht"
-
 msgid "Looking for updates"
 msgstr "Updates werden gesucht"
 
@@ -646,9 +646,6 @@ msgstr "Nicht benötigte Pakete werden entfernt"
 msgid "Removing unused Flatpak runtimes"
 msgstr "Ungenutzte Flatpak-Runtimes werden entfernt"
 
-msgid "Removing what the Arch OS Manager left"
-msgstr "Reste des Arch OS Managers werden entfernt"
-
 msgid "Repair"
 msgstr "Reparieren"
 
@@ -800,13 +797,6 @@ msgstr ""
 msgid "AUR unreachable"
 msgstr "AUR nicht erreichbar"
 
-msgid ""
-"GNOME dock still shows the Arch OS Manager\n"
-"Replace it in the dock manually.\n"
-msgstr ""
-"GNOME-Dock zeigt noch den Arch OS Manager\n"
-"Im Dock manuell ersetzen.\n"
-
 msgid "Arch Linux Archive unreachable"
 msgstr "Arch Linux Archive nicht erreichbar"
 
@@ -897,6 +887,13 @@ msgid ""
 msgstr ""
 "Update-Prüfung fehlgeschlagen\n"
 "Spiegelserver nicht erreichbar.\n"
+
+msgid ""
+"AUR package not reviewed\n"
+"Try again.\n"
+msgstr ""
+"AUR-Paket nicht geprüft\n"
+"Erneut versuchen.\n"
 
 msgid ""
 "Another package build running\n"

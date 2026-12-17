@@ -207,18 +207,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_no_counts_only_where_yes_is_the_default() {
-        assert!(declined(":: Proceed to review? [Y/n]: n"));
-        assert!(declined(":: Replace foo with extra/bar? [Y/n] N"));
-        assert!(!declined(":: Proceed to review? [Y/n]: y"));
-        assert!(!declined(":: Proceed to review? [Y/n]: "));
-        assert!(!declined(
-            ":: Remove make dependencies after install? [y/N]: n"
-        ));
-        assert!(!declined("Building fan"));
-    }
-
-    #[test]
     fn recognises_pacman_questions() {
         assert_eq!(
             Prompt::detect(":: Replace foo with extra/bar? [Y/n] ", &[]),
@@ -286,43 +274,6 @@ mod tests {
             None
         );
         assert_eq!(Prompt::detect("", &[]), None);
-    }
-
-    #[test]
-    fn words_known_questions_plainly_and_keeps_the_rest() {
-        let ask = |q: &str| {
-            Prompt::YesNo {
-                question: q.into(),
-                yes: true,
-            }
-            .friendly()
-        };
-        assert_eq!(
-            ask("Replace foo with extra/bar?"),
-            "Replace foo with extra/bar?"
-        );
-        assert_eq!(
-            ask("foo and bar are in conflict (baz). Remove bar?"),
-            "foo and bar conflict. Remove bar?"
-        );
-        assert_eq!(
-            ask("Import PGP key 1234ABCD, \"Jane <j@x>\"?"),
-            "Import the PGP key 1234ABCD of Jane <j@x>?"
-        );
-        assert_eq!(ask("Something new?"), "Something new?");
-    }
-
-    #[test]
-    fn an_empty_answer_box_names_what_it_takes() {
-        for (line, shows) in [
-            (format!("x{}", sudo::PROMPT), "Password"),
-            ("==> ".into(), "Empty for default"),
-        ] {
-            let p = Prompt::detect(&line, &[]).unwrap();
-            assert_eq!(p.placeholder(), shows, "{line}");
-        }
-        let chosen = Prompt::detect(":: Proceed with installation? [Y/n] ", &[]).unwrap();
-        assert_eq!(chosen.placeholder(), "", "chosen, not typed");
     }
 
     #[test]

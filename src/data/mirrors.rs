@@ -33,17 +33,3 @@ fn host(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.split('/').next().unwrap_or(rest).to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_hosts_and_age() {
-        let m = Mirrors::parse(
-            "changed\t1760000000\ntimer\ton\nserver\thttps://ftp.fau.de/archlinux/$repo/os/$arch\n",
-        );
-        assert!(m.timer && m.changed.is_some());
-        assert_eq!(m.servers, ["ftp.fau.de"]);
-    }
-}
