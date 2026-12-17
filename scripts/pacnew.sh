@@ -38,19 +38,24 @@ op_keep() {
     sudo rm -f -- "$1"
 }
 
-# The diff tool runs as the user on copies, so it opens on Wayland and never
-# edits as root, in the person's language. What is saved on the left goes into
-# the configuration, which keeps its owner and mode.
+# The editor runs as the user on copies. A successful edit of the first file
+# becomes the configuration, which keeps its owner and mode.
 op_merge() {
-    local file="$1" target meta mode owner group
+    local file="$1" target meta mode owner group editor status=0
     update "$file"
     target="${file%.pac*}"
     if ! sudo test -e "$target"; then exit 10; fi
+    editor="$(difftool_path "${DIFFTOOL:-${SM_DIFF:-}}")" || exit 15
     scratch
     sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" -- "$target" "${work}/current"
     sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" -- "$file" "${work}/new"
     cp "${work}/current" "${work}/before"
-    diff_tool "${work}/current" "${work}/new"
+    diff_tool "$editor" "${work}/current" "${work}/new" || status=$?
+    case "$status" in
+    0) ;;
+    130) exit 12 ;;
+    *) return "$status" ;;
+    esac
     if cmp -s "${work}/current" "${work}/before"; then exit 12; fi
     # sudo refuses to start with a sudoers that does not parse.
     case "$target" in
@@ -71,22 +76,22 @@ op_merge() {
     sudo rm -f -- "$file"
 }
 
-# The diff tool chosen in the settings, as $SM_DIFF. Vim takes the terminal of
-# the run, which the runtime shows from the line `terminal on` on fd 3 until
-# `terminal off`.
+# Built-in tools keep their Settings-specific arguments. A custom executable
+# always gets just the two copies, even if named vim or kdiff3.
 diff_tool() {
-    local status=0
-    case "${SM_DIFF:-}" in
-    meld) env -u LC_ALL meld "$1" "$2" ;;
-    kdiff3) env -u LC_ALL kdiff3 "$1" "$2" -o "$1" ;;
-    vim)
-        printf 'terminal\ton\n' >&3
-        env -u LC_ALL vim -d "$1" "$2" || status=$?
-        printf 'terminal\toff\n' >&3
-        return "$status"
-        ;;
-    *) exit 15 ;;
-    esac
+    local editor="$1" left="$2" right="$3"
+    local -a args=("$left" "$right")
+    if [[ -z ${DIFFTOOL:-} ]]; then
+        case "$SM_DIFF" in
+        kdiff3) args+=(-o "$left") ;;
+        vim) args=(-d "${args[@]}") ;;
+        esac
+    fi
+    (
+        unset LC_ALL
+        # The editor does not own the manager's control and trace descriptors.
+        exec -- "$editor" "${args[@]}" 3>&- 6>&-
+    )
 }
 
 # Where snapper keeps the root, a snapshot holds the configuration before it

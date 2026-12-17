@@ -19,6 +19,7 @@ hints:
 # What a package may need of the system, and why it is not offered without.
 # `fact_<name>` in the script tells whether it holds.
 facts:
+  difftool: needs the configured diff tool
   desktop: needs a desktop
   wayland: needs a Wayland session
   gnome: needs GNOME

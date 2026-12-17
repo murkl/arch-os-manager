@@ -99,6 +99,11 @@ probe_vim() {
     answers vim --version
 }
 
+# Custom editors need no desktop or standard --version option.
+fact_difftool() {
+    [[ -n ${DIFFTOOL:-} ]] && difftool_path "$DIFFTOOL" >/dev/null
+}
+
 fact_desktop() {
     local sessions=(/usr/share/wayland-sessions/*.desktop /usr/share/xsessions/*.desktop)
     [ "${#sessions[@]}" -gt 0 ]
