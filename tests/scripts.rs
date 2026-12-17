@@ -198,6 +198,43 @@ git -C "$dir" pull --ff-only
 }
 
 #[test]
+fn a_screened_review_pins_makepkg_and_refuses_an_additional_build() {
+    let s = Sandbox::new("screened-pin");
+    local_aur(&s);
+    recipe(
+        &s,
+        "good",
+        "pkgbase = good\npkgver = 2\npkgrel = 1\npkgname = good\n",
+    );
+    s.stub("checkupdates", "exit 2");
+    s.stub("makepkg", r#"printf '%s\n' "$PWD" >> "$HOME/built""#);
+    s.stub(
+        "paru",
+        r#"set -eu
+if [[ $1 == -Qua ]]; then printf '%s\n' 'good 1-1 -> 2-1'; exit 0; fi
+dir=${!#}
+while [[ $1 != --makepkg ]]; do shift; done
+wrapper=$2
+cd "$dir"
+"$wrapper" --packagelist
+mkdir -p "$HOME/unreviewed"
+cd "$HOME/unreviewed"
+"$wrapper" --packagelist
+"#,
+    );
+    let o = s.run_input(
+        "upgrade",
+        &["run", "screened", "good", "2-1", "good"],
+        &[("SM_AUR", "paru"), ("SM_AUR_REVIEW", "on")],
+        b"y\n",
+    );
+    assert_eq!(o.code, 25, "{} {}", o.err, o.events);
+    let built = std::fs::read_to_string(s.dir.join("built")).unwrap();
+    assert_eq!(built.lines().count(), 1);
+    assert!(built.trim_end().ends_with("/recipes/good"));
+}
+
+#[test]
 fn selected_helper_workspace_is_private_and_removed_for_every_outcome() {
     let s = Sandbox::new("screened-build-cache");
     local_aur(&s);
