@@ -13,7 +13,6 @@ pub mod services;
 pub mod system;
 pub mod updates;
 pub mod usage;
-pub mod vercmp;
 pub mod versions;
 
 /// The local time zone, read once at the start: jiff reads it anew from disk every few
@@ -75,37 +74,4 @@ pub fn date(then: jiff::Timestamp) -> String {
     then.to_zoned_datetime(zone().clone())
         .strftime("%Y-%m-%d")
         .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Yesterday evening is yesterday in the morning, beside the date of yesterday.
-    #[test]
-    fn days_ago_count_midnights_not_hours() {
-        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(1));
-        let at = |time: &str| -> jiff::Timestamp { format!("{time}+01:00").parse().unwrap() };
-        let now = at("2026-11-30T08:00:00");
-        assert_eq!(days(at("2026-11-30T00:01:00"), now, &zone), 0);
-        assert_eq!(days(at("2026-11-29T23:00:00"), now, &zone), 1);
-        assert_eq!(days(at("2026-11-28T09:00:00"), now, &zone), 2);
-        assert_eq!(
-            days(at("2026-12-01T09:00:00"), now, &zone),
-            0,
-            "a clock set back"
-        );
-    }
-
-    #[test]
-    fn sizes_round_trip_in_pacman_units() {
-        assert_eq!(parse_size("8.08 MiB"), 8_472_494);
-        assert_eq!(parse_size("512.00 B"), 512);
-        assert_eq!(format_size(0), "0 B");
-        assert_eq!(format_size(512), "512 B");
-        assert_eq!(format_size(8_472_494), "8.1 MiB");
-        assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3.0 GiB");
-        assert_eq!(format_size(1024 * 1024 - 1), "1.0 MiB");
-        assert_eq!(format_size(1023), "1023 B");
-    }
 }

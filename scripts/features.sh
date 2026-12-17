@@ -123,15 +123,21 @@ fact_gnome() {
 # source, as a -bin build breaks at the next libalpm soname, and its build
 # dependencies go again.
 op_install() {
-    local package="$1" conf report zone country yes
+    local package="$1" snapshot conf report zone country yes
     if behind; then exit 11; fi
     case "$package" in
     paru | yay)
         sudo pacman -S --needed git base-devel
-        scratch
-        fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/${package}.tar.gz" >"${work}/snapshot.tar.gz" || exit 10
-        tar -xzf "${work}/snapshot.tar.gz" -C "$work"
-        if [ -n "${sm_pkgbuilds[$package]+set}" ]; then
+        snapshot="$package"
+        if [ -n "${sm_pins[$package]:-}" ]; then
+            snapshot="aur-${sm_pins[$package]}"
+        else
+            scratch
+        fi
+        fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/${snapshot}.tar.gz" >"${work}/snapshot.tar.gz" || exit 10
+        mkdir "${work}/${package}"
+        tar -xzf "${work}/snapshot.tar.gz" -C "${work}/${package}" --strip-components=1
+        if [ -n "${sm_pkgbuilds[$package]:-}" ]; then
             printf '%s' "${sm_pkgbuilds[$package]}" >"${work}/${package}/PKGBUILD"
         fi
         if asks; then yes=(); else yes=(--noconfirm); fi

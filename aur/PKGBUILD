@@ -26,7 +26,6 @@ optdepends=(
 )
 provides=('system-manager')
 conflicts=('system-manager')
-install=arch-os-manager.install
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
 sha256sums=('{{SHA256}}')
 

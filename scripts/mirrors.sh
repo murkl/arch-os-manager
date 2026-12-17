@@ -1,7 +1,7 @@
 # shellcheck shell=bash source=lib.sh
 . "${BASH_SOURCE[0]%/*}/lib.sh" || exit 1
 
-list="${SM_MIRRORLIST:-/etc/pacman.d/mirrorlist}"
+list=/etc/pacman.d/mirrorlist
 
 op_list() {
     local changed

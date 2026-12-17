@@ -6,8 +6,8 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 
 | Command | Does |
 |---|---|
-| `system-manager` | Interface in the terminal, else in a window |
-| `system-manager --window` | Interface in a window, also `-w` |
+| `system-manager` | Opens the interface in the terminal, else in a window |
+| `system-manager --window` | Opens the interface in a window, also `-w` |
 | `system-manager <page>` | Opens `upgrade`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
@@ -23,17 +23,17 @@ Each page names its keys in the footer.
 
 | Key | Does |
 |---|---|
-| `↑` `↓` | Choose, also `j` `k` |
-| `⏎` | Open, also `l` |
-| `esc` | Back, also `backspace` `h` |
-| `f` | Filter, search in the main menu |
-| `tab` | Mark, read, details of a run |
-| `e` | Edit a PKGBUILD |
-| `x` | Hide a log message |
-| `r` | Reload the main menu |
-| `ctrl+shift+v` | Paste in the window, also `shift+insert` |
-| `q` | Quit |
-| `ctrl+c` | Quit, in a run stop |
+| `↑` `↓` | Chooses, also `j` `k` |
+| `⏎` | Opens, also `l` |
+| `esc` | Goes back, also `backspace` `h` |
+| `f` | Filters, searches in the main menu |
+| `tab` | Marks, marks as read, shows the details of a run |
+| `e` | Edits a PKGBUILD |
+| `x` | Hides a log message |
+| `r` | Reloads the main menu |
+| `ctrl+shift+v` | Pastes in the window, also `shift+insert` |
+| `q` | Quits |
+| `ctrl+c` | Quits, in a run stops it |
 
 In the details of a run, every key but `ctrl+c` goes to the program.
 
@@ -95,11 +95,9 @@ An update runs the repositories, the AUR, then Flatpak.
 |---|---|
 | Install | Refused while the package lists are newer than the system |
 | Foreign package | Named when the AUR does not know it |
-| AUR build | Every PKGBUILD shown first, `e` edits one |
-| Edited PKGBUILD | Built with makepkg from the AUR snapshot |
+| AUR build | Every file of the package shown first, `e` edits the PKGBUILD |
+| After the review | Built at the commit shown, a package not shown is refused |
 | Other build running | AUR left out while makepkg runs |
-
-Patches and install files of a snapshot are not shown.
 
 ## Config Updates
 
@@ -115,7 +113,7 @@ The tool receives private copies of the current and pending files, in that order
 
 ## Services
 
-Stopping, restarting or disabling the display manager or the system bus asks first, as the session ends with them.
+Asks before it stops, restarts or disables the display manager or the system bus, as the session ends with them.
 
 ## Repair
 

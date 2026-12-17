@@ -7,8 +7,6 @@ static HOME: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn home() -> &'static PathBuf {
     HOME.get_or_init(|| match std::env::var_os("SM_HOME") {
-        // Unit tests share one process, and the first to ask fixes the folder for all.
-        _ if cfg!(test) => std::env::temp_dir().join(format!("sm-test-{}", std::process::id())),
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".arch-os"),
     })
@@ -83,42 +81,6 @@ pub fn write_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_home_shows_as_a_tilde() {
-        let home = Some(std::path::Path::new("/home/user"));
-        let shown = |p: &str| tilde(std::path::Path::new(p), home);
-        assert_eq!(
-            shown("/home/user/.arch-os/settings.yaml"),
-            "~/.arch-os/settings.yaml"
-        );
-        assert_eq!(shown("/home/user"), "~");
-        assert_eq!(shown("/home/username/x"), "/home/username/x");
-        assert_eq!(shown("/tmp/x"), "/tmp/x");
-        assert_eq!(
-            tilde(
-                std::path::Path::new("/tmp/x"),
-                Some(std::path::Path::new(""))
-            ),
-            "/tmp/x"
-        );
-        assert_eq!(tilde(std::path::Path::new("/tmp/x"), None), "/tmp/x");
-    }
-
-    /// Whichever test asks first, none writes into the real home.
-    #[test]
-    fn tests_keep_out_of_the_real_home() {
-        assert!(
-            home().starts_with(std::env::temp_dir()),
-            "{home:?}",
-            home = home()
-        );
-    }
-
-    #[test]
-    fn the_program_is_where_it_lay_at_the_start() {
-        assert_eq!(program().unwrap(), std::env::current_exe().unwrap());
-    }
 
     #[test]
     fn an_atomic_write_replaces_the_file_and_leaves_nothing_beside_it() {

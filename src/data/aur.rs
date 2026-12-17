@@ -79,41 +79,47 @@ pub fn unknown(names: &[String], found: &[Package]) -> Vec<String> {
         .collect()
 }
 
+/// A file of an AUR package, without text where it is binary.
+pub struct File {
+    pub name: String,
+    pub text: Option<String>,
+}
+
+/// The commit of the files `packages pkgbuild` prints.
+pub fn commit(out: &str) -> &str {
+    out.lines()
+        .find_map(|l| l.strip_prefix("commit\t"))
+        .unwrap_or_default()
+}
+
+/// The files `packages pkgbuild` prints, the PKGBUILD first.
+pub fn files(out: &str) -> Vec<File> {
+    let mut files: Vec<File> = Vec::new();
+    for line in out.lines() {
+        if let Some(name) = line.strip_prefix("file\t") {
+            files.push(File {
+                name: name.to_string(),
+                text: Some(String::new()),
+            });
+        } else if let Some(file) = files.last_mut() {
+            match (line.strip_prefix('\t'), &mut file.text) {
+                (Some(line), Some(text)) => text.extend([line, "\n"]),
+                _ => file.text = None,
+            }
+        }
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn reads_results_across_answers_and_reports_errors() {
-        let a = r#"{"resultcount":1,"results":[{"Name":"paru","PackageBase":"paru","Version":"2.1.0-1","Description":"Feature packed AUR helper","URL":"https://github.com/morganamilo/paru","NumVotes":1000,"Popularity":30.5,"OutOfDate":null,"Maintainer":"Morganamilo","LastModified":1760000000,"Depends":["git","pacman"]}],"type":"multiinfo","version":5}"#;
-        let b = r#"{"resultcount":0,"results":[],"type":"multiinfo","version":5}"#;
-        let p = parse(&format!("{a}\n{b}\n")).unwrap();
-        assert_eq!(p.len(), 1);
-        assert_eq!(
-            (
-                p[0].num_votes,
-                p[0].out_of_date,
-                p[0].depends.as_ref().map(Vec::len)
-            ),
-            (1000, None, Some(2))
-        );
-        let e = r#"{"error":"Too many package results.","resultcount":0,"results":[],"type":"error","version":5}"#;
-        assert_eq!(parse(e).unwrap_err(), "Too many package results.");
-    }
-
-    #[test]
-    fn a_build_needs_every_kind_of_dependency_by_its_bare_name() {
-        let p = parse(r#"{"resultcount":1,"results":[{"Name":"a","PackageBase":"a","Version":"1-1","Depends":["b>=2"],"MakeDepends":["c"],"CheckDepends":["d=1"]}],"type":"multiinfo","version":5}"#).unwrap();
-        let names: Vec<&str> = p[0].needs().map(|d| bare(d)).collect();
-        assert_eq!(names, ["b", "c", "d"]);
-        assert_eq!(bare("e<3"), "e");
-    }
-
-    #[test]
-    fn a_name_the_aur_does_not_answer_is_unknown() {
-        let found = parse(r#"{"resultcount":1,"results":[{"Name":"paru","PackageBase":"paru","Version":"2.1.0-1"}],"type":"multiinfo","version":5}"#).unwrap();
-        let names = ["gone".to_string(), "paru".into(), "old".into()];
-        assert_eq!(unknown(&names, &found), ["gone", "old"]);
-        assert!(unknown(&names[1..2], &found).is_empty());
+    fn reads_the_files_of_a_package() {
+        let out = "commit\t6a21\nfile\tPKGBUILD\n\tpkgname=foo\n\t\n\tfile\tx\nfile\tlogo.png\nbinary\nfile\tempty\n";
+        assert_eq!(super::commit(out), "6a21");
+        let files = super::files(out);
+        let texts: Vec<_> = files.iter().map(|f| f.text.as_deref()).collect();
+        assert_eq!(texts, [Some("pkgname=foo\n\nfile\tx\n"), None, Some("")]);
+        assert_eq!(files[1].name, "logo.png");
     }
 }

@@ -4,26 +4,31 @@
 
 ## Doing the Work
 
-```sh
-sudo pacman -S --needed rust shellcheck shfmt yamllint actionlint zizmor gettext gitleaks pacman-contrib  # what make check needs
-```
+Install the dependencies:
 
 ```sh
-make check        # the whole gate, as CI runs it in an Arch container
-make fmt          # cargo fmt and shfmt
-make run          # interface against a throwaway target/home
-make build        # release binary
-make screenshots  # docs/screenshots/ from example data
-make banner       # docs/banner.png, needs chromium, imagemagick, ttf-firacode-nerd
+sudo pacman -S --needed rust pacman-contrib shellcheck shfmt
+```
+
+Run, test and build with make:
+
+```sh
+make run    # interface against a throwaway target/home
+make test   # scripts against their declaration, texts against the translation
+make lint   # clippy and shellcheck
+make fmt    # cargo fmt and shfmt
+make build  # release binary
 ```
 
 `tools/aur.sh` releases the AUR package, `tools/icons.sh` cuts the icon font, `tools/logo.sh` rasters the splash logo.
+
+**Note:** _Nothing is tested automatically. Run an update in a virtual machine before a merge._
 
 ## Where a Change Belongs
 
 | Path | Holds |
 |---|---|
-| `scripts/<area>.sh`, `<area>.yaml` | Reading or changing the system, and its declaration |
+| `scripts/<area>.sh`, `<area>.yaml` | Script that reads or changes the system, and its declaration |
 | `scripts/lib.sh`, `lib.yaml` | Functions and hints more than one script needs |
 | `scripts/data/` | Files a script puts in place, `<area>-<name>` |
 | `src/ui/`, `src/data/` | Interface, parsers. Nothing in `src/` runs a command |
@@ -36,13 +41,13 @@ make banner       # docs/banner.png, needs chromium, imagemagick, ttf-firacode-n
 2. Its entry under `ops` in `<area>.yaml`, at least `title`
 3. Its texts in `locales/de.po`
 
-`make check` fails until all three agree. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. A script exits 0, 1 through the trap of `lib.sh`, or a code from 10 under `errors`.
+`make test` fails until all three agree. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. A script exits 0, 1 through the trap of `lib.sh`, or a code from 10 under `errors`.
 
 | Key | Meaning |
 |---|---|
 | `title` | What it does, as a gerund |
 | `confirm` | Asked before the run: question, then the irreversible effect |
-| `sudo` | Calls `sudo`, so the password is asked first |
+| `sudo` | Calls `sudo`. The password is asked first |
 | `needs` | Optional packages it needs |
 | `steps` | Text shown for `step <key>` |
 | `errors`, `declined` | Per exit code: headline, then the next step if any |
@@ -53,37 +58,31 @@ make banner       # docs/banner.png, needs chromium, imagemagick, ttf-firacode-n
 ## Workflow
 
 1. **Branch off `main`**, named after the change: `feat/mirror-countries`
-2. **Open a draft pull request against `main`.** Every push runs `Check`
-3. **Squash merge** once it passes
+2. **Open a pull request against `main`** and squash merge
 
 ## The Title
 
-The title is the one line `main` keeps. The release notes are read from it, per **[Conventional Commits](https://www.conventionalcommits.org)**.
+The title is the one line `main` keeps, per **[Conventional Commits](https://www.conventionalcommits.org)**. The release notes list it.
 
-| Title | Version | On the Release Page |
-| --- | --- | --- |
-| `fix: keep the news while offline` | 2.0.0 → 2.0.1 | Bug Fixes |
-| `feat: rank the mirrors of a chosen country` | 2.0.0 → 2.1.0 | Features |
-| `feat!: settings move to ~/.config` | 2.0.0 → 3.0.0 | ⚠ BREAKING CHANGES |
-| `perf: start the window faster` | 2.0.0 → 2.0.1 | Performance Improvements |
-| `docs:` `refactor:` `test:` `build:` `ci:` `chore:` | none | nothing |
+| Title | Version |
+| --- | --- |
+| `fix: keep the news while offline` | 2.0.0 → 2.0.1 |
+| `feat: rank the mirrors of a chosen country` | 2.0.0 → 2.1.0 |
+| `feat!: settings move to ~/.config` | 2.0.0 → 3.0.0 |
+| `perf: start the window faster` | 2.0.0 → 2.0.1 |
+| `docs:` `refactor:` `test:` `build:` `ci:` `chore:` | none |
 
-Written for users, as a short phrase. The merge description stays empty.
+Write it for users, as a short phrase. Leave the merge description empty.
 
 ## Releasing
 
-A version tag on an up-to-date `main` releases. `Release` writes the notes, `Publish` pushes the AUR package with `AUR_SSH_KEY` of the environment `aur` and attaches the binary. The notes come from **[murkl/workflows](https://github.com/murkl/workflows)**, checked out next to this project:
+Push a version tag on an up-to-date `main` to release:
 
 ```sh
-../workflows/notes/notes.sh 2.3.0 && git tag 2.3.0 && git push origin 2.3.0  # notes first, then the tag
+git tag 2.3.0 && git push origin 2.3.0
 ```
 
+`Publish` writes the release with the notes GitHub generates, pushes the AUR package with `AUR_SSH_KEY` of the environment `aur` and attaches the binary.
+
 - Builds in between carry a pre-release such as `2.2.1-dev`
-- A failed `Publish` runs again with **Re-run failed jobs**. Tags never move, a fix is a new version
-- `Check` runs on every pull request, on `main` and on Monday morning, which alone writes the build cache
-
-## The Repository
-
-**[.github/settings/](../.github/settings)** holds the GitHub configuration, applied by an admin through `make github` with murkl/workflows next to this project.
-
-**Note:** _The social preview `docs/banner.png` is uploaded by hand under **Settings › General › Social preview**, as GitHub has no API for it._
+- Re-run a failed `Publish` with **Re-run failed jobs**. Tags never move, a fix is a new version

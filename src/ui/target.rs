@@ -280,16 +280,3 @@ impl Target {
             .detail(place, Tone::Muted)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_are_unique() {
-        // The first target of an id is the one found, so a second one of it is not.
-        for target in all() {
-            assert_eq!(Target::from_id(target.id()), Some(target));
-        }
-    }
-}

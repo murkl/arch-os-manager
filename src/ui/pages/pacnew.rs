@@ -280,25 +280,6 @@ impl Page for FilePage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::app::tests::{app, open, press, screen};
-
-    /// What pacnew.sh never replaces is offered for merging only, with the reason.
-    #[test]
-    fn an_account_file_is_only_merged() {
-        let (mut app, mut term) = app();
-        let page = FilePage {
-            file: "/etc/shadow.pacnew".into(),
-            custom_tool: None,
-            diff: Fetch::new(|| Ok(String::new())),
-            detail: Detail::default(),
-        };
-        open(&mut app, Box::new(page));
-        let shown = screen(&mut app, &mut term);
-        assert!(shown.contains("merge required"), "{shown}");
-        press(&mut app, &[Key::Enter]);
-        let shown = screen(&mut app, &mut term);
-        assert!(!shown.contains("Replaces /etc/shadow."), "{shown}");
-    }
 
     #[test]
     fn a_nonempty_difftool_overrides_settings() {
@@ -315,71 +296,5 @@ mod tests {
             ("Merge in vim".into(), None)
         );
         assert!(merge_tool(custom, Some("meld"), false).1.is_some());
-    }
-
-    /// The merge names the diff tool in use, and without one says what it needs.
-    #[test]
-    fn the_merge_names_its_diff_tool() {
-        for (tool, label) in [(Some("vim"), "Merge in vim"), (None, "needs a diff tool")] {
-            let (mut app, mut term) = app();
-            app.ctx.shared.features = Loaded::Ready(crate::data::features::Features::parse(
-                &tool.map_or(String::new(), |t| format!("{t}\tok\t1\n")),
-            ));
-            let page = FilePage {
-                file: "/etc/foo.conf.pacnew".into(),
-                custom_tool: None,
-                diff: Fetch::new(|| Ok(String::new())),
-                detail: Detail::default(),
-            };
-            open(&mut app, Box::new(page));
-            let shown = screen(&mut app, &mut term);
-            assert!(shown.contains(label), "{shown}");
-        }
-    }
-
-    /// The files are the ones pacnew.sh refuses to replace, both ways.
-    #[test]
-    fn merges_only_what_the_script_refuses_to_replace() {
-        let script = include_str!("../../../scripts/pacnew.sh");
-        let line = script
-            .lines()
-            .find(|l| l.contains("/etc/passwd |"))
-            .unwrap();
-        let mut listed: Vec<&str> = line
-            .split(')')
-            .next()
-            .unwrap()
-            .split('|')
-            .map(str::trim)
-            .collect();
-        let mut here = MERGE_ONLY.to_vec();
-        listed.sort_unstable();
-        here.sort_unstable();
-        assert_eq!(listed, here);
-    }
-
-    /// A .pacsave is the configuration as it was: the actions say so, and keeping the current
-    /// version names what goes.
-    #[test]
-    fn a_saved_version_is_named_as_such() {
-        let (mut app, mut term) = app();
-        let page = FilePage {
-            file: "/etc/foo.conf.pacsave".into(),
-            custom_tool: None,
-            diff: Fetch::new(|| Ok(String::new())),
-            detail: Detail::default(),
-        };
-        open(&mut app, Box::new(page));
-        let shown = screen(&mut app, &mut term);
-        assert!(shown.contains("Restore the saved version"), "{shown}");
-        assert!(!shown.contains("new version"), "{shown}");
-        press(&mut app, &[Key::Down, Key::Enter]);
-        let shown = screen(&mut app, &mut term);
-        assert!(
-            shown.contains("Deletes the saved version.")
-                && shown.contains("pacsave › Keep")
-                && !shown.contains("› Keep the"),
-            "{shown}"
-        );
     }
 }

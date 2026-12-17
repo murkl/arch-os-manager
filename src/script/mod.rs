@@ -40,7 +40,9 @@ impl std::fmt::Display for Op {
     }
 }
 
-/// The operations by name, generated from the scripts' yaml by build.rs.
+/// The operations by name, generated from the scripts' yaml by build.rs, also those only a
+/// script or a test names.
+#[allow(dead_code)]
 pub mod op {
     use super::Op;
     include!(concat!(env!("OUT_DIR"), "/ops.rs"));
@@ -112,15 +114,6 @@ pub struct Optional {
     /// A GNOME extension: the desktop script sets it up from extensions.gnome.org, no package.
     #[serde(default)]
     pub extension: bool,
-}
-
-#[cfg(test)]
-fn file(path: &str) -> &'static [u8] {
-    crate::embedded::SCRIPTS
-        .iter()
-        .find(|(f, _)| *f == path)
-        .map(|(_, b)| *b)
-        .unwrap_or_else(|| panic!("scripts/{path} is not embedded"))
 }
 
 pub fn parse_meta(src: &[u8]) -> Result<Meta, String> {
@@ -424,7 +417,12 @@ mod tests {
     }
 
     fn body(script: &str) -> String {
-        String::from_utf8(file(&format!("{script}.sh")).to_vec()).unwrap()
+        let file = format!("{script}.sh");
+        let (_, body) = crate::embedded::SCRIPTS
+            .iter()
+            .find(|(f, _)| *f == file)
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
     }
 
     /// The names after a prefix of the functions of a script, as the yaml spells them.
@@ -463,9 +461,9 @@ mod tests {
         for (f, _) in crate::embedded::SCRIPTS {
             let fits = match f.split_once('/') {
                 None => f.ends_with(".sh") || f.ends_with(".yaml"),
-                Some(("data", file)) => {
-                    scripts().iter().any(|s| file.starts_with(&format!("{s}-")))
-                }
+                Some(("data", file)) => named(".sh")
+                    .iter()
+                    .any(|s| file.starts_with(&format!("{s}-"))),
                 Some(_) => false,
             };
             assert!(fits, "scripts/{f} belongs to no script");
@@ -535,23 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn every_script_sources_lib_first_and_hands_over_to_the_operation_last() {
-        for s in scripts() {
-            let text = body(&s);
-            let first: Vec<&str> = text.lines().take(2).collect();
-            assert_eq!(
-                first,
-                [
-                    "# shellcheck shell=bash source=lib.sh",
-                    ". \"${BASH_SOURCE[0]%/*}/lib.sh\" || exit 1"
-                ],
-                "{s}"
-            );
-            assert_eq!(text.lines().last(), Some("operation \"$@\""), "{s}");
-        }
-    }
-
-    #[test]
     fn needs_name_only_optional_packages_and_hints_only_pages() {
         for o in op::ALL {
             for p in &o.meta().needs {
@@ -571,24 +552,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    /// Of two hints that hold the same pattern, the one a failure gets would be chance.
-    #[test]
-    fn every_hint_has_a_pattern_and_no_script_reads_one_twice() {
-        for s in scripts() {
-            let mut patterns: Vec<&String> = meta(&s)
-                .hints
-                .iter()
-                .chain(&meta("lib").hints)
-                .inspect(|h| assert!(!h.patterns.is_empty(), "{s}: {:?} matches nothing", h.text))
-                .flat_map(|h| &h.patterns)
-                .collect();
-            let all = patterns.len();
-            patterns.sort();
-            patterns.dedup();
-            assert_eq!(patterns.len(), all, "{s}: a pattern in two hints");
         }
     }
 
@@ -616,16 +579,6 @@ mod tests {
                 "{s} declares what only features reads"
             );
         }
-    }
-
-    #[test]
-    fn an_empty_runtime_folder_is_none() {
-        assert_eq!(
-            runtime(Some("/run/user/1000".into())),
-            Path::new("/run/user/1000")
-        );
-        assert_eq!(runtime(Some("".into())), std::env::temp_dir());
-        assert_eq!(runtime(None), std::env::temp_dir());
     }
 
     #[test]

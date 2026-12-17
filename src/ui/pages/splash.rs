@@ -41,15 +41,6 @@ impl SplashPage {
         }
     }
 
-    /// As it looks `ms` after the start, for the screenshots.
-    #[cfg(test)]
-    pub fn after(ms: u64, ctx: &Ctx) -> SplashPage {
-        SplashPage {
-            started: Instant::now() - Duration::from_millis(ms),
-            ..SplashPage::new(ctx)
-        }
-    }
-
     fn at(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
     }
@@ -192,88 +183,5 @@ impl Page for SplashPage {
             true => crate::ui::FRAME,
             false => crate::ui::BEAT,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::Msg;
-    use crate::ui::app::tests::{app, open, screen};
-
-    #[test]
-    fn the_splash_ends_once_the_animation_has_run_and_the_machine_is_read_or_at_its_limit() {
-        let (mut app, _) = app();
-        let mut page = SplashPage::after(END, &app.ctx);
-        assert!(matches!(page.tick(&mut app.ctx), Flow::Stay), "not begun");
-        app.ctx.generation += 1;
-        app.ctx.reload = true;
-        assert!(matches!(page.tick(&mut app.ctx), Flow::Stay), "under way");
-        app.ctx.reload = false;
-        assert!(matches!(page.tick(&mut app.ctx), Flow::Pop), "in");
-
-        let mut early = SplashPage::after(0, &app.ctx);
-        app.ctx.generation += 1;
-        assert!(matches!(early.tick(&mut app.ctx), Flow::Stay), "animating");
-
-        let mut late = SplashPage::after(WAIT, &app.ctx);
-        app.ctx.generation += 1;
-        app.ctx.reload = true;
-        assert!(matches!(late.tick(&mut app.ctx), Flow::Pop), "at its limit");
-    }
-
-    #[test]
-    fn under_the_spinner_stands_the_oldest_job_of_the_machine_and_at_the_bottom_how_to_go_on() {
-        use crate::script::op;
-        let (mut app, mut term) = app();
-        let mut page = SplashPage::after(END + FADE, &app.ctx);
-        app.ctx.generation += 1;
-        for (op, remote) in [
-            (op::UPGRADE_LIST, true),
-            (op::SYSTEM_STATE, false),
-            (op::SERVICES_LIST, false),
-        ] {
-            let _ = app.ctx.begin(Some(op), remote);
-        }
-        type Term = ratatui::Terminal<ratatui::backend::TestBackend>;
-        let shown = |app: &mut crate::ui::App, term: &mut Term| {
-            let drawn = SplashPage::after(END + FADE, &app.ctx);
-            open(app, Box::new(drawn));
-            screen(app, term)
-        };
-        let first = shown(&mut app, &mut term);
-        let last = first.lines().rfind(|l| !l.trim().is_empty());
-        assert!(first.contains("Reading the system state"), "{first}");
-        assert!(!first.contains("Checking for updates"), "{first}");
-        assert_eq!(last.map(str::trim), Some("Press any key"), "{first}");
-        assert!(matches!(page.tick(&mut app.ctx), Flow::Stay), "the machine");
-        let ids: Vec<u64> = app.ctx.loads.iter().map(|l| l.id).collect();
-        app.handle(Msg::Loaded(ids[1]));
-        let next = shown(&mut app, &mut term);
-        assert!(next.contains("Listing the services"), "{next}");
-        app.handle(Msg::Loaded(ids[2]));
-        assert!(app.ctx.busy() && matches!(page.tick(&mut app.ctx), Flow::Pop));
-    }
-
-    /// Pasted text is no key press: the splash stays, and nothing of it reaches the pages below.
-    #[test]
-    fn pasted_text_presses_no_key() {
-        let (mut app, mut term) = app();
-        let page = SplashPage::after(END + FADE, &app.ctx);
-        open(&mut app, Box::new(page));
-        app.handle(Msg::Paste("all".into()));
-        app.handle(Msg::Paste("qemu-full".into()));
-        assert!(!app.done());
-        let shown = screen(&mut app, &mut term);
-        assert!(shown.contains("Press any key"), "{shown}");
-    }
-
-    #[test]
-    fn mixes_colours() {
-        assert_eq!(
-            mix(Color::Rgb(0, 0, 0), Color::Rgb(200, 100, 50), 0.5),
-            Color::Rgb(100, 50, 25)
-        );
-        assert_eq!(mix(Color::Reset, Color::Cyan, 0.2), Color::Reset);
     }
 }

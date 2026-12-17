@@ -39,7 +39,7 @@
 
 ## Installation
 
-From the **[AUR](https://aur.archlinux.org/packages/arch-os-manager)**, with paru or yay:
+Install from the **[AUR](https://aur.archlinux.org/packages/arch-os-manager)** with paru or yay:
 
 ```sh
 paru -S arch-os-manager
@@ -47,11 +47,13 @@ paru -S arch-os-manager
 
 ## First Start
 
+Start it:
+
 ```sh
 system-manager
 ```
 
-The first start adds **System Manager** to the app menu, which opens it in a window.
+The first start adds **System Manager** to the app menu. From there it opens in a window.
 
 <p align="center"><img src="screenshots/home.png" width="100%" alt="The main menu: CPU, RAM and disk in use, then every task with its state"><br><sub><b>Main menu</b> · system state and tasks</sub></p>
 

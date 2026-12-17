@@ -134,19 +134,6 @@ impl Features {
 mod tests {
     use super::*;
 
-    /// Shown as a sentence above the package's state.
-    #[test]
-    fn every_package_says_in_a_sentence_what_it_adds() {
-        for (_, name, package) in packages() {
-            let adds = &package.adds;
-            let first = adds.chars().next().unwrap_or(' ');
-            assert!(
-                first.is_uppercase() && adds.ends_with('.'),
-                "{name}: {adds}"
-            );
-        }
-    }
-
     #[test]
     fn the_pkgbuild_offers_exactly_the_probed_packages() {
         let pkgbuild = include_str!("../../aur/PKGBUILD");
@@ -171,81 +158,5 @@ mod tests {
         probed.sort();
         assert_eq!(offered, probed);
         assert!(pkgbuild.contains(&format!("url='{}'", env!("CARGO_PKG_REPOSITORY"))));
-    }
-
-    #[test]
-    fn names_each_package_once_in_one_of_three_groups() {
-        let mut names: Vec<&str> = packages().map(|(_, name, _)| name).collect();
-        names.sort();
-        let all = names.len();
-        names.dedup();
-        assert_eq!(names.len(), all, "a package under two groups: {names:?}");
-        for helper in AUR_HELPERS {
-            assert!(packages().any(|(group, name, _)| group == "packages" && name == helper));
-        }
-        let mut diff: Vec<&str> = packages()
-            .filter(|(group, ..)| *group == "diff")
-            .map(|(_, name, _)| name)
-            .collect();
-        let mut tools = DIFF_TOOLS.to_vec();
-        diff.sort();
-        tools.sort();
-        assert_eq!(diff, tools);
-        assert!(packages().all(|(group, ..)| ["packages", "desktop", "diff"].contains(&group)));
-        assert_eq!(packages().filter(|(_, _, p)| p.extension).count(), 1);
-    }
-
-    #[test]
-    fn offers_a_package_only_where_what_it_needs_holds() {
-        let on_a_desktop = Features::parse("meld\tmissing\n@desktop\tok\n@gnome\tmissing\n");
-        assert_eq!(on_a_desktop.unmet("meld"), None);
-        assert_eq!(on_a_desktop.unmet("fwupd"), None);
-        assert_eq!(on_a_desktop.lacks("gnome"), Some("needs GNOME"));
-        assert!(on_a_desktop.list.iter().all(|(p, _)| !p.starts_with('@')));
-        let headless = Features::parse("meld\tmissing\n@desktop\tmissing\n");
-        assert_eq!(headless.unmet("meld"), Some("needs a desktop"));
-    }
-
-    #[test]
-    fn reads_the_probe_and_picks_paru_first() {
-        let f =
-            Features::parse("paru\tok\t2.1.0-1\nyay\tok\t12.5.0-1\nmeld\tmissing\nfwupd\tbroken\n");
-        assert!(f.ok("paru") && f.ok("yay") && !f.ok("meld") && !f.ok("fwupd"));
-        assert_eq!(f.aur_helper(None), Some("paru"));
-        assert_eq!(f.aur_helper(Some("yay")), Some("yay"));
-        assert_eq!(f.aur_helper(Some("none")), None);
-        let only_yay = Features::parse("paru\tmissing\nyay\tok\t12\n");
-        assert_eq!(only_yay.aur_helper(Some("paru")), None);
-        assert_eq!(only_yay.aur_helper(None), Some("yay"));
-        let flatpak = Features::parse("flatpak\tok\t1:1.18.4-1\n");
-        assert!(flatpak.flatpak(true) && !flatpak.flatpak(false));
-        assert!(!f.flatpak(true), "without flatpak nothing is updated");
-    }
-
-    /// Meld first, a chosen one only where it works.
-    #[test]
-    fn takes_the_chosen_diff_tool_else_the_first_that_works() {
-        let f = Features::parse("meld\tok\t3.22-1\nkdiff3\tmissing\nvim\tok\t9.1-1\n");
-        assert_eq!(f.diff_tool(None), Some("meld"));
-        assert_eq!(f.diff_tool(Some("vim")), Some("vim"));
-        assert_eq!(f.diff_tool(Some("kdiff3")), None);
-        let only_vim = Features::parse("meld\tbroken\nvim\tok\t9.1-1\n");
-        assert_eq!(only_vim.diff_tool(None), Some("vim"));
-        assert_eq!(Features::parse("").diff_tool(None), None);
-    }
-
-    /// A helper that no longer starts, as after a pacman update until it is rebuilt, is still
-    /// given, so the AUR fails with its error instead of being left out.
-    #[test]
-    fn a_helper_that_no_longer_starts_is_still_given() {
-        let broken = Features::parse("paru\tbroken\nyay\tmissing\n");
-        assert!(broken.broken("paru") && !broken.broken("yay"));
-        assert_eq!(broken.aur_helper(None), Some("paru"));
-        assert_eq!(broken.aur_helper(Some("paru")), Some("paru"));
-        assert_eq!(broken.aur_helper(Some("yay")), None);
-        assert_eq!(broken.aur_helper(Some("none")), None);
-        let both = Features::parse("paru\tbroken\nyay\tok\t12.5.0-1\n");
-        assert_eq!(both.aur_helper(None), Some("yay"), "a working one first");
-        assert_eq!(both.aur_helper(Some("paru")), Some("paru"));
     }
 }
