@@ -13,6 +13,10 @@ if [ ! -e "$pin" ]; then
 fi
 if [ ! -e "${pin}/ready" ]; then
     git reset --quiet --hard "$(<"${pin}/commit")"
+    # Again without the index, which takes the files for written, and as they were
+    # shown: with the attributes of an empty tree, not of any .gitattributes.
+    git read-tree --empty
+    git --attr-source="$(git hash-object -t tree /dev/null)" reset --quiet --hard
     if [ -e "${pin}/PKGBUILD" ]; then
         cp "${pin}/PKGBUILD" PKGBUILD
         # The helper installs what the AUR names. What only the edit needs comes here.

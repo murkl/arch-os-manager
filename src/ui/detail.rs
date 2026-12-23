@@ -406,15 +406,21 @@ fn fold(spans: Vec<Span>, w: usize) -> Vec<Vec<Span>> {
         let mut from = 0;
         let whole = ratatui::text::Span::raw(text.as_str());
         for grapheme in whole.styled_graphemes(Cell::default()) {
-            let cells = grapheme.symbol.cell_width() as usize;
-            if used > 0 && used + cells > w {
-                // The sign is a piece of `text`, so the distance between both is its place.
-                let at = grapheme.symbol.as_ptr() as usize - text.as_ptr() as usize;
-                row.push((text[from..at].to_string(), tone, bold));
-                rows.push(std::mem::take(&mut row));
-                (from, used) = (at, 0);
+            let symbol = grapheme.symbol;
+            // `cell_width` starts over after 65535.
+            let cells = width(symbol).max(symbol.cell_width() as usize);
+            // The grid leaves out a sign wider than the page, so each of its characters takes a
+            // row of its own.
+            for part in symbol.split_inclusive(|_: char| cells > w) {
+                if used > 0 && used + cells > w {
+                    // The part is a piece of `text`, so the distance between both is its place.
+                    let at = part.as_ptr() as usize - text.as_ptr() as usize;
+                    row.push((text[from..at].to_string(), tone, bold));
+                    rows.push(std::mem::take(&mut row));
+                    (from, used) = (at, 0);
+                }
+                used += cells;
             }
-            used += cells;
         }
         row.push((text[from..].to_string(), tone, bold));
     }
@@ -547,6 +553,7 @@ mod tests {
             "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{1f1e9}\u{1f1ea}\u{1f1e9}\u{1f1ea}\u{1f1e9}evil",
             "\u{2e3b}\u{2e3b}\u{2e3b}a\u{ff76}\u{ff9e}\u{ff76}\u{ff9e}e\u{301}e\u{301}\u{200b}\u{200b}evil",
             "a\u{1b}[2K\rb\u{7}c\u{202e}live\u{202c}",
+            &format!("ab{}evil", "\u{903}".repeat(50)),
         ];
         for text in samples {
             let half = text.char_indices().nth(text.chars().count() / 2).unwrap().0;
@@ -558,9 +565,12 @@ mod tests {
                 let rows = fold(line, w);
                 assert_eq!(texts(&rows).concat(), text);
                 for row in &rows {
-                    assert!(cells(row) <= w, "{text:?} at {w}: {row:?}");
+                    assert!((1..=w).contains(&cells(row)), "{text:?} at {w}: {row:?}");
                 }
             }
         }
+        // `cell_width` counts to 65535 and starts over.
+        let wide = format!("a{}", "\u{903}".repeat(65535));
+        assert_eq!(fold(vec![(wide, Tone::Normal, false)], 40).len(), 65536);
     }
 }
