@@ -186,10 +186,20 @@ op_change() {
     if [ "${#left[@]}" -gt 0 ]; then sudo pacman -Rns -- "${left[@]}"; fi
 }
 
-# A package file from the cache or an address in the Arch Linux Archive, and pacman
-# verifies the signature of either.
 op_downgrade() {
+    offered "$1"
     sudo pacman -U -- "$1"
+}
+
+# Only what the page offers reaches pacman: a file of its cache or an address in the Arch
+# Linux Archive. As Arch configures it, pacman takes any local file without a signature.
+offered() {
+    local dir
+    if [[ $1 == https://archive.archlinux.org/packages/* ]]; then return; fi
+    while read -r dir; do
+        if [ "${1%/*}" = "${dir%/}" ]; then return; fi
+    done < <(pacman-conf CacheDir)
+    false
 }
 
 operation "$@"

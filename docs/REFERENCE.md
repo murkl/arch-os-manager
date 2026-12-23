@@ -96,6 +96,7 @@ An update runs the repositories, the AUR, then Flatpak.
 | Install | Refused while the package lists are newer than the system |
 | Foreign package | Named when the AUR does not know it |
 | AUR build | Every file of the package shown first, `e` edits the PKGBUILD |
+| Script not a text file | Build refused for a PKGBUILD, `.install` or `.sh` file |
 | After the review | Built at the commit shown, a package not shown is refused |
 | Other build running | AUR left out while makepkg runs |
 

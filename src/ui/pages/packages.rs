@@ -1007,8 +1007,7 @@ impl Page for PkgbuildPage {
         if !self.shown {
             self.shown = true;
             let files = aur::files(text);
-            let pkgbuild = files[0].text.as_deref().unwrap_or_default();
-            let mut body = vec![Block::Styled(crate::ui::highlight::bash(pkgbuild))];
+            let mut body = vec![super::review::file(&files[0])];
             body.extend(super::review::others(&files[1..]));
             self.detail.set(body, Vec::new());
         }
@@ -1030,5 +1029,42 @@ impl Page for PkgbuildPage {
 
     fn animating(&self, _: &Ctx) -> bool {
         matches!(self.fetch.value, Loaded::Loading)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    #[test]
+    fn a_pkgbuild_that_is_no_text_says_so() {
+        const AREA: Rect = Rect::new(0, 0, 40, 20);
+        let out = "commit\t6a21\nfile\tPKGBUILD\nbinary\nfile\tfix.patch\n\t+pkgver=2\n";
+        let mut page = PkgbuildPage {
+            fetch: Fetch::new(move || Ok(out.to_string())),
+            detail: Detail::default(),
+            shown: false,
+        };
+        let (tx, read) = sync_channel(9);
+        let (settings, state, wake) = (Default::default(), Default::default(), || {});
+        let themes = crate::theme::all();
+        let mut ctx = Ctx::new(
+            tx,
+            std::sync::Arc::new(wake),
+            settings,
+            None,
+            state,
+            themes,
+            false,
+        );
+        page.draw(AREA, &mut Buffer::empty(AREA), &mut ctx);
+        read.recv().unwrap();
+        page.done(&mut ctx);
+        let mut buf = Buffer::empty(AREA);
+        page.draw(AREA, &mut buf, &mut ctx);
+        let shown: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(shown.starts_with("Not a text file."), "{shown}");
+        assert!(shown.contains("+pkgver=2"), "{shown}");
     }
 }
