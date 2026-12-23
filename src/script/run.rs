@@ -297,7 +297,8 @@ impl Run {
             self.rejected = false;
             self.tried = true;
         } else {
-            crate::info!("{}: answered {text:?} to {line:?}", self.op);
+            // Without the answer, as one the terminal hides is not for the log.
+            crate::info!("{}: the person answered {line:?}", self.op);
             if text == "n" && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. })) {
                 self.declined = Some(self.program);
             }
@@ -446,5 +447,33 @@ fn pasted(text: &str, bracketed: bool) -> String {
     match bracketed {
         true => format!("\x1b[200~{text}\x1b[201~"),
         false => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_the_terminal_hides_stays_out_of_the_log() {
+        let log = std::env::temp_dir().join(format!("sm-answer-{}.log", std::process::id()));
+        crate::log::init(&log).unwrap();
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        cmd.args(["-c", "read -rsp '==> ' word; echo; echo ${#word} letters"])
+            .env_clear();
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
+        let mut run = Run::with(super::super::op::PACKAGES_INSTALL, session, (24, 80));
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
+            run.on_event(event);
+            if run.prompt.is_some() {
+                run.answer("open sesame");
+            }
+        }
+        let logged = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_file(log).unwrap();
+        assert!(logged.contains("answered") && logged.contains("11 letters"));
+        assert!(!logged.contains("open sesame"), "{logged}");
     }
 }

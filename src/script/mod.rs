@@ -612,4 +612,35 @@ mod tests {
             "packages.sh:15: pacman -Q | sed 's/^/pkg\\t/; s/ /\\t/' (exit 3)"
         );
     }
+
+    /// What a downgrade calls sudo with, out of reach of the system.
+    fn downgraded(file: &str) -> String {
+        let script = r#"sudo() { echo "$*"; }; pacman-conf() { printf '%s\n' /old /cache/pkg/; }; . "$0" downgrade "$1" 3>&2"#;
+        let packages = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/packages.sh");
+        let mut cmd = Command::new("/usr/bin/bash");
+        cmd.args(["-c", script, packages, file]);
+        cmd.env_clear().env("PATH", "/nowhere");
+        String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+    }
+
+    #[test]
+    fn a_downgrade_takes_only_files_of_the_cache_and_the_archive() {
+        for file in [
+            "/cache/pkg/foo-1:1-1-any.pkg.tar.zst",
+            "https://archive.archlinux.org/packages/f/foo/foo-1-1-any.pkg.tar.zst",
+        ] {
+            assert_eq!(downgraded(file), format!("pacman -U -- {file}\n"));
+        }
+        for file in [
+            "/tmp/foo-1-1-any.pkg.tar.zst",
+            "foo-1-1-any.pkg.tar.zst",
+            "/cache/pkg/new/foo-1-1-any.pkg.tar.zst",
+            "/cache/pkg/../foo-1-1-any.pkg.tar.zst",
+            "/tmp/new\n/cache/pkg/foo-1-1-any.pkg.tar.zst",
+            "http://archive.archlinux.org/packages/f/foo/foo-1-1-any.pkg.tar.zst",
+            "https://archive.archlinux.org.example.org/packages/f/foo/foo-1-1-any.pkg.tar.zst",
+        ] {
+            assert_eq!(downgraded(file), "", "{file}");
+        }
+    }
 }

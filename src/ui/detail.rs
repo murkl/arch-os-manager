@@ -1,6 +1,6 @@
 //! A page of facts with its actions underneath. The facts scroll, the actions stay.
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
@@ -16,9 +16,9 @@ pub enum Block {
     Field(String, String, Tone),
     Text(String, Tone),
     Heading(String),
-    /// Lines kept as they are, each in its tone.
+    /// Lines in their tone, cut with a mark at the edge.
     Code(Vec<(String, Tone)>),
-    /// Lines kept as they are, each in pieces of their own tone, bold or not.
+    /// Lines in pieces of their own tone, bold or not. A line wider than the page goes on below.
     Styled(Vec<Vec<Span>>),
     /// A row as lists draw it: the lead column, the label and the detail on the right, both in
     /// pieces of their own tone. The detail gives way at its front, where a change says least.
@@ -326,14 +326,12 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
             Block::Code(lines) => out.extend(lines.iter().map(|(l, tone)| {
                 Line::Spans(vec![(cut(&untab(l, &mut 0), w, mark), *tone, false)])
             })),
-            Block::Styled(lines) => out.extend(lines.iter().map(|spans| {
+            Block::Styled(lines) => out.extend(lines.iter().flat_map(|spans| {
                 let mut column = 0;
-                Line::Spans(
-                    spans
-                        .iter()
-                        .map(|(text, tone, bold)| (untab(text, &mut column), *tone, *bold))
-                        .collect(),
-                )
+                let spans = spans
+                    .iter()
+                    .map(|(text, tone, bold)| (untab(text, &mut column), *tone, *bold));
+                fold(spans.collect(), w).into_iter().map(Line::Spans)
             })),
             Block::Row(lead, label, detail) => {
                 out.push(Line::Row(*lead, label.clone(), detail.clone()))
@@ -390,6 +388,38 @@ pub(super) fn untab(text: &str, column: &mut usize) -> String {
         }
     }
     out
+}
+
+/// A line of code on as many screen lines as it takes, so none of it ends beyond the edge. Measured
+/// as the cell grid draws it. The pieces are cut out of the text and keep the signs the grid drops,
+/// as the two signs around one of them would else join and fill other cells.
+fn fold(spans: Vec<Span>, w: usize) -> Vec<Vec<Span>> {
+    // An ASCII sign fills one cell at most, so such a line needs no measuring.
+    let plain = spans.iter().all(|(text, ..)| text.is_ascii());
+    if plain && spans.iter().map(|(text, ..)| text.len()).sum::<usize>() <= w {
+        return vec![spans];
+    }
+    let mut rows = Vec::new();
+    let mut row: Vec<Span> = Vec::new();
+    let mut used = 0;
+    for (text, tone, bold) in spans {
+        let mut from = 0;
+        let whole = ratatui::text::Span::raw(text.as_str());
+        for grapheme in whole.styled_graphemes(Cell::default()) {
+            let cells = grapheme.symbol.cell_width() as usize;
+            if used > 0 && used + cells > w {
+                // The sign is a piece of `text`, so the distance between both is its place.
+                let at = grapheme.symbol.as_ptr() as usize - text.as_ptr() as usize;
+                row.push((text[from..at].to_string(), tone, bold));
+                rows.push(std::mem::take(&mut row));
+                (from, used) = (at, 0);
+            }
+            used += cells;
+        }
+        row.push((text[from..].to_string(), tone, bold));
+    }
+    rows.push(row);
+    rows
 }
 
 /// How a failure reads on any page: what happened, what to do, where exactly.
@@ -462,6 +492,75 @@ pub fn loaded<'a, T>(
             let text = crate::i18n::tf("Requires {package}.", &[("package", package)]);
             show(vec![Block::Text(text, Tone::Muted)], area, buf, ctx);
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cells a screen line fills on a grid wider than any page.
+    fn cells(line: &[Span]) -> usize {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 400, 1));
+        let mut x = 0;
+        for (text, ..) in line {
+            x = put(&mut buf, x, 0, text, 400, Cell::default());
+        }
+        x as usize
+    }
+
+    fn texts(rows: &[Vec<Span>]) -> Vec<String> {
+        let text = |row: &Vec<Span>| row.iter().map(|(text, ..)| text.as_str()).collect();
+        rows.iter().map(text).collect()
+    }
+
+    #[test]
+    fn code_wider_than_the_page_goes_on_below() {
+        let piece = |text: &str, bold| {
+            let tone = if bold { Tone::Accent } else { Tone::Normal };
+            (text.to_string(), tone, bold)
+        };
+        let line = vec![piece("abcd", false), piece("efgh", true)];
+        let rows = [
+            vec![piece("abc", false)],
+            vec![piece("d", false), piece("ef", true)],
+            vec![piece("gh", true)],
+        ];
+        assert_eq!(fold(line.clone(), 3), rows);
+        assert_eq!(fold(line.clone(), 8), [line]);
+        assert_eq!(fold(Vec::new(), 3), [Vec::new()]);
+        let wide = vec![piece("\u{6f22}\u{5b57}", false)];
+        assert_eq!(texts(&fold(wide, 1)), ["\u{6f22}", "\u{5b57}"]);
+    }
+
+    /// Signs a grid measures other than one cell each: wide ones, ones that join their neighbour,
+    /// ones it drops, and one it drops between two that would join.
+    #[test]
+    fn folded_code_fits_the_page_and_loses_nothing() {
+        let samples = [
+            "pkgver=1                    ; evil",
+            "\u{6f22}\u{5b57}\u{6f22}\u{5b57}\u{6f22}\u{5b57}x\u{6f22}",
+            "\u{263a}\u{fe0f}\u{263a}\u{fe0f}\u{263a}\u{fe0f}\u{263a}\u{fe0f}evil",
+            "\u{263a}\u{1}\u{fe0f}\u{263a}\u{1}\u{fe0f}\u{263a}\u{1}\u{fe0f}\u{263a}evil",
+            "\u{644}\u{627}\u{644}\u{627}\u{644}\u{627}\u{644}\u{627}\u{644}\u{627}evil",
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{1f1e9}\u{1f1ea}\u{1f1e9}\u{1f1ea}\u{1f1e9}evil",
+            "\u{2e3b}\u{2e3b}\u{2e3b}a\u{ff76}\u{ff9e}\u{ff76}\u{ff9e}e\u{301}e\u{301}\u{200b}\u{200b}evil",
+            "a\u{1b}[2K\rb\u{7}c\u{202e}live\u{202c}",
+        ];
+        for text in samples {
+            let half = text.char_indices().nth(text.chars().count() / 2).unwrap().0;
+            for w in 3..=40 {
+                let line = vec![
+                    (text[..half].to_string(), Tone::Normal, false),
+                    (text[half..].to_string(), Tone::Accent, true),
+                ];
+                let rows = fold(line, w);
+                assert_eq!(texts(&rows).concat(), text);
+                for row in &rows {
+                    assert!(cells(row) <= w, "{text:?} at {w}: {row:?}");
+                }
+            }
         }
     }
 }
