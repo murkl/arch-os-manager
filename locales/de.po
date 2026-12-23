@@ -216,6 +216,9 @@ msgstr "Flatpak-Updates"
 msgid "Install now"
 msgstr "Jetzt installieren"
 
+msgid "Update without the AUR"
+msgstr "Ohne AUR aktualisieren"
+
 msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
 msgstr "Wird von extensions.gnome.org installiert. GNOME Shell fragt nach einer Bestätigung."
 
@@ -901,6 +904,13 @@ msgid ""
 msgstr ""
 "AUR-Paket nicht geprüft\n"
 "Erneut versuchen.\n"
+
+msgid ""
+"AUR updates left out\n"
+"Everything else is up to date.\n"
+msgstr ""
+"AUR-Updates ausgelassen\n"
+"Alles andere ist aktuell.\n"
 
 msgid ""
 "Another update running\n"

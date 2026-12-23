@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::review;
 use super::run::{Builds, Job, start};
 use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_search};
 use crate::data::versions::{Version, parse as parse_versions, unreachable};
@@ -978,7 +979,7 @@ impl Page for VersionsPage {
 }
 
 pub struct PkgbuildPage {
-    fetch: Fetch<String>,
+    fetch: Fetch<(aur::File, Vec<aur::File>)>,
     detail: Detail,
     shown: bool,
 }
@@ -987,7 +988,7 @@ impl PkgbuildPage {
     pub fn new(base: &str) -> PkgbuildPage {
         let b = base.to_string();
         PkgbuildPage {
-            fetch: Fetch::new(move || query(op::PACKAGES_PKGBUILD, &[&b])),
+            fetch: Fetch::new(move || review::files(&query(op::PACKAGES_PKGBUILD, &[&b])?)),
             detail: Detail::default(),
             shown: false,
         }
@@ -1001,14 +1002,13 @@ impl Page for PkgbuildPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         self.fetch.ensure(ctx);
-        let Some(text) = loaded(&self.fetch.value, area, buf, ctx) else {
+        let Some((pkgbuild, others)) = loaded(&self.fetch.value, area, buf, ctx) else {
             return;
         };
         if !self.shown {
             self.shown = true;
-            let files = aur::files(text);
-            let mut body = vec![super::review::file(&files[0])];
-            body.extend(super::review::others(&files[1..]));
+            let mut body = vec![review::file(pkgbuild)];
+            body.extend(review::others(others));
             self.detail.set(body, Vec::new());
         }
         self.detail.draw(area, buf, ctx);
@@ -1037,12 +1037,11 @@ mod tests {
     use super::*;
     use std::sync::mpsc::sync_channel;
 
-    #[test]
-    fn a_pkgbuild_that_is_no_text_says_so() {
+    /// What the page shows of what `packages pkgbuild` prints.
+    fn shown(out: &'static str) -> String {
         const AREA: Rect = Rect::new(0, 0, 40, 20);
-        let out = "commit\t6a21\nfile\tPKGBUILD\nbinary\nfile\tfix.patch\n\t+pkgver=2\n";
         let mut page = PkgbuildPage {
-            fetch: Fetch::new(move || Ok(out.to_string())),
+            fetch: Fetch::new(move || review::files(out)),
             detail: Detail::default(),
             shown: false,
         };
@@ -1063,8 +1062,19 @@ mod tests {
         page.done(&mut ctx);
         let mut buf = Buffer::empty(AREA);
         page.draw(AREA, &mut buf, &mut ctx);
-        let shown: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        buf.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn a_pkgbuild_that_is_no_text_says_so() {
+        let shown = shown("commit\t6a21\nfile\tPKGBUILD\nbinary\nfile\tfix.patch\n\t+pkgver=2\n");
         assert!(shown.starts_with("Not a text file."), "{shown}");
         assert!(shown.contains("+pkgver=2"), "{shown}");
+    }
+
+    #[test]
+    fn a_package_without_a_pkgbuild_is_a_failure() {
+        let shown = shown("commit\t6a21\n");
+        assert!(shown.contains("no PKGBUILD"), "{shown}");
     }
 }

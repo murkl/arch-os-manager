@@ -649,7 +649,7 @@ mod tests {
     fn elevated(script: &str, args: &str, stand_in: &str, runtime: &Path) -> (Option<i32>, String) {
         let stand_ins = r#"
             systemd-inhibit() { false; }
-            for tool in flock grep tail; do eval "$tool() { /usr/bin/$tool \"\$@\"; }"; done"#;
+            for tool in cat flock grep mktemp rm tail; do eval "$tool() { /usr/bin/$tool \"\$@\"; }"; done"#;
         let file = format!("{}/scripts/{script}.sh", env!("CARGO_MANIFEST_DIR"));
         let run = format!("{stand_ins}\n{stand_in}\nexport -f $(compgen -A function)");
         let mut cmd = Command::new("/usr/bin/bash");
@@ -684,6 +684,35 @@ mod tests {
         drop(lock);
         assert_eq!(update(), (Some(0), "pacman -Syu\n".into()));
         std::fs::remove_dir_all(&runtime).unwrap();
+    }
+
+    #[test]
+    fn an_update_without_the_aur_tells_what_it_left_out() {
+        let update = |pending: &str| {
+            let stand_in = format!(
+                r#"export SM_AUR=paru
+                sudo() {{ echo "$*"; }}
+                pgrep() {{ false; }}
+                paru() {{ if [ "$1" = -Qua ]; then {pending}; else echo "built $*"; fi; }}"#
+            );
+            elevated(
+                "upgrade",
+                "run --reviewed",
+                &stand_in,
+                Path::new("/nowhere"),
+            )
+        };
+        for (pending, code) in [
+            ("false", 0),
+            ("echo offline >&2; false", 13),
+            ("echo foo 1-1 '->' 2-1", 18),
+        ] {
+            assert_eq!(
+                update(pending),
+                (Some(code), "pacman -Syu\n".into()),
+                "{pending}"
+            );
+        }
     }
 
     #[test]
