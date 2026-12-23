@@ -128,7 +128,7 @@ op_pkgbuild() {
         fi
     done < <(
         printf 'PKGBUILD\0'
-        find . -path ./.git -prune -o ! -type d ! -path ./PKGBUILD ! -path ./.SRCINFO -printf '%P\0' | sort -z
+        find . -path ./.git -prune -o ! -type d ! -path ./PKGBUILD -printf '%P\0' | sort -z
     )
 }
 

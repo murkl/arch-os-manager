@@ -129,7 +129,7 @@ op_install() {
             printf '%s' "${sm_pkgbuilds[$package]}" >"${work}/${package}/PKGBUILD"
         fi
         if asks; then yes=(); else yes=(--noconfirm); fi
-        (cd "${work}/${package}" && makepkg --syncdeps --install --rmdeps "${yes[@]}")
+        (cd "${work}/${package}" && makepkg --force --syncdeps --install --rmdeps "${yes[@]}")
         ;;
     *) sudo pacman -S --needed -- "$package" ;;
     esac
