@@ -35,6 +35,11 @@ pub struct Glyphs {
     pub arrow: &'static str,
     pub ellipsis: &'static str,
     pub separator: &'static str,
+    /// A blank at the end of a line, and a tab.
+    pub blank: &'static str,
+    pub tab: &'static str,
+    /// Before the rest of a line that goes on below.
+    pub wrapped: &'static str,
     pub bar: &'static str,
     pub track: &'static str,
     /// A scrollbar's track, then its thumb.
@@ -67,6 +72,9 @@ pub static UNICODE: Glyphs = Glyphs {
     arrow: "→",
     ellipsis: "…",
     separator: "·",
+    blank: "·",
+    tab: "→",
+    wrapped: "↪",
     bar: "━",
     track: "─",
     scroll: ["│", "┃"],
@@ -93,6 +101,9 @@ pub static ASCII: Glyphs = Glyphs {
     arrow: "->",
     ellipsis: "...",
     separator: "|",
+    blank: "_",
+    tab: "^",
+    wrapped: ">",
     bar: "#",
     track: "-",
     scroll: ["|", "#"],

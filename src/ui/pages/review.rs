@@ -7,7 +7,7 @@ use super::run::{Builds, Job, ask};
 use crate::data::{aur, updates};
 use crate::i18n::{t, tf};
 use crate::script::{Failure, op, query};
-use crate::ui::detail::{Act, Block, Detail, failure, loaded};
+use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
@@ -39,10 +39,10 @@ fn script(name: &str) -> bool {
 /// A file of a package in full, a script in the colours of Bash, and a note for what is no text.
 pub fn file(file: &aur::File) -> Block {
     match &file.text {
-        Some(text) if script(&file.name) => Block::Styled(highlight::bash(text)),
-        Some(text) => Block::Styled(
-            text.lines()
-                .map(|l| vec![(l.to_string(), Tone::Normal, false)])
+        Some(text) if script(&file.name) => Block::File(highlight::bash(text)),
+        Some(text) => Block::File(
+            aur::lines(text)
+                .map(|l| (Span::default(), vec![(l.to_string(), Tone::Normal, false)]))
                 .collect(),
         ),
         None => Block::Text(t("Not a text file.").into(), Tone::Muted),
@@ -280,11 +280,11 @@ impl ReviewPage {
                         "{name} {version} {sep} {}",
                         t("edited")
                     )));
-                    body.push(Block::Styled(highlight::changed(text, edited)));
+                    body.push(Block::File(highlight::changed(text, edited)));
                 }
                 None => {
                     body.push(Block::Heading(format!("{name} {version}")));
-                    body.push(Block::Styled(highlight::bash(text)));
+                    body.push(Block::File(highlight::bash(text)));
                 }
             }
             body.extend(others(&base.others));
@@ -527,7 +527,24 @@ mod tests {
         assert!(matches!(page.done(&mut ctx), Flow::Stay));
         let mut buf = Buffer::empty(AREA);
         page.draw(AREA, &mut buf, &mut ctx);
-        buf.content().iter().map(|cell| cell.symbol()).collect()
+        let rows = buf.content().chunks(AREA.width.into());
+        let row =
+            |cells: &[ratatui::buffer::Cell]| cells.iter().map(|cell| cell.symbol()).collect();
+        rows.map(row).collect::<Vec<String>>().join("\n")
+    }
+
+    /// A page of a package with this text as its PKGBUILD, its install script and a patch, read
+    /// from what `packages pkgbuild` prints.
+    fn page_with(text: &str) -> ReviewPage {
+        let lines: String = text.split('\n').map(|line| format!("\t{line}\n")).collect();
+        let names = ["PKGBUILD", "foo.install", "fix.patch"];
+        let out: String = names.map(|name| format!("file\t{name}\n{lines}")).concat();
+        let (pkgbuild, others) = files(&out).unwrap();
+        page_of(&pkgbuild.text.unwrap(), others)
+    }
+
+    fn press(page: &mut ReviewPage, key: Key) {
+        page.key(key, &mut context(sync_channel(9).0, 1));
     }
 
     /// A page that has read one package with these files. Read anew, there would be nothing to
@@ -606,18 +623,113 @@ mod tests {
         }
     }
 
+    /// Bash ends the command at each of these, as the `\` before them no longer ends the line.
     #[test]
-    fn a_line_wider_than_the_page_is_shown_to_its_end() {
-        let line = format!("pkgver=1{}; evil\n", " ".repeat(50));
-        let other = |name: &str, word| aur::File {
-            name: name.into(),
-            text: Some(line.replace("evil", word)),
-        };
-        let others = vec![other("foo.install", "worse"), other("fix.patch", "worst")];
-        let shown = shown(&mut page_of(&line, others), 1);
-        for word in ["evil", "worse", "worst"] {
-            let whole = line.replace("evil", word);
-            assert!(shown.contains(whole.trim_end()), "{word} in {shown}");
+    fn what_hides_behind_a_continued_line_is_shown() {
+        let hidden = [
+            ("\u{1}", "<U+0001>"),
+            ("\r", "<U+000D>"),
+            ("\u{a0}", "<U+00A0>"),
+            ("\u{ad}", "<U+00AD>"),
+            ("\u{b7}", "<U+00B7>"),
+            ("\u{2192}", "<U+2192>"),
+            ("\u{301}", "<U+0301>"),
+            ("\u{115f}", "<U+115F>"),
+            ("\u{200b}", "<U+200B>"),
+            ("\u{200d}", "<U+200D>"),
+            ("\u{202e}", "<U+202E>"),
+            ("\u{2800}", "<U+2800>"),
+            ("\u{3164}", "<U+3164>"),
+            ("\u{fe0f}", "<U+FE0F>"),
+            ("\u{e0020}", "<U+E0020>"),
+            ("\u{903}", "<U+0903>"),
+            ("\u{f89d}", "<U+F89D>"),
+            ("\u{fff9}", "<U+FFF9>"),
+            ("\u{13441}", "<U+13441>"),
+            ("\u{e9}\r", "\u{e9}<U+000D>"),
+            ("\u{e9}\u{200d}", "\u{e9}<U+200D>"),
+            ("\u{26a0}\u{fe0f}", "\u{26a0}<U+FE0F>"),
+            ("\u{600};", "<U+0600>;"),
+            ("\u{1f1e9}", "<U+1F1E9>"),
+            ("\u{f0000}", "<U+F0000>"),
+            ("  ", "\u{b7}\u{b7} "),
+            ("\t", "\u{2192} "),
+            (" \t ", " \u{2192}"),
+        ];
+        for (sign, mark) in hidden {
+            let mut page = page_with(&format!("echo a \\{sign}\nevil"));
+            let marked = format!("echo a \\{mark}");
+            let read = shown(&mut page, 1);
+            assert_eq!(read.matches(&marked).count(), 3, "{sign:?} in {read}");
+            press(&mut page, Key::Char('e'));
+            let edited = shown(&mut page, 1);
+            assert!(edited.contains(&marked), "{sign:?} in {edited}");
+            press(&mut page, Key::Char('#'));
+            press(&mut page, Key::Ctrl('s'));
+            let changed = shown(&mut page, 1);
+            assert!(
+                changed.contains(&format!("- {marked}")),
+                "{sign:?} in {changed}"
+            );
+            assert!(
+                changed.contains(&format!("+ #{marked}")),
+                "{sign:?} in {changed}"
+            );
+        }
+    }
+
+    /// Bash ends each text at its own word only, so what looks like the word must be it.
+    #[test]
+    fn what_looks_like_the_end_of_a_text_is_told_from_it() {
+        for (end, other) in [("EOF", "EOF "), ("\tEOF", "        EOF"), ("", " ")] {
+            let read = shown(&mut page_with(&format!("{end}\n{other}\n.")), 1);
+            let lines: Vec<&str> = read.lines().skip(1).take(2).collect();
+            assert_ne!(lines[0], lines[1], "{end:?} and {other:?}");
+        }
+    }
+
+    #[test]
+    fn what_shows_is_not_marked() {
+        let text = "  echo '\u{e9}  \u{6f22} \u{1f600}' \\";
+        let read = shown(&mut page_with(text), 1);
+        assert!(!read.contains("<U+") && !read.contains('\u{b7}'), "{read}");
+    }
+
+    #[test]
+    fn a_line_wider_than_the_page_goes_on_behind_a_mark_no_file_can_set() {
+        let read = shown(
+            &mut page_with(&format!("a={}; evil\n\u{21aa} b", "x".repeat(40))),
+            1,
+        );
+        assert_eq!(read.matches("\n\u{21aa} xxxx; evil ").count(), 3, "{read}");
+        assert_eq!(read.matches("\n  \u{21aa} b ").count(), 3, "{read}");
+    }
+
+    /// The last sign of a line, with the cursor on it, also where the line is wider than the page.
+    #[test]
+    fn the_cursor_stands_where_its_sign_is_drawn() {
+        for signs in [
+            "\u{200b}",
+            "\t",
+            "\r\t",
+            "\u{26a0}\u{fe0f}",
+            "\u{6f22}",
+            "\u{644}\u{627}",
+        ] {
+            for line in [format!("{signs}X"), format!("{}X", signs.repeat(30))] {
+                let mut page = page_with(&line);
+                shown(&mut page, 1);
+                press(&mut page, Key::Char('e'));
+                press(&mut page, Key::End);
+                press(&mut page, Key::Left);
+                let mut buf = Buffer::empty(AREA);
+                page.draw(AREA, &mut buf, &mut context(sync_channel(9).0, 1));
+                let cursor = buf
+                    .content()
+                    .iter()
+                    .find(|cell| cell.modifier.contains(ratatui::style::Modifier::REVERSED));
+                assert_eq!(cursor.map(|cell| cell.symbol()), Some("X"), "{line:?}");
+            }
         }
     }
 
@@ -632,9 +744,6 @@ mod tests {
     #[test]
     fn a_reload_leaves_an_open_editor_and_its_package() {
         let mut page = page();
-        let press = |page: &mut ReviewPage, key| {
-            page.key(key, &mut context(sync_channel(9).0, 1));
-        };
         press(&mut page, Key::Char('e'));
         press(&mut page, Key::Char('#'));
         assert!(shown(&mut page, 2).contains("#pkgver=1"));

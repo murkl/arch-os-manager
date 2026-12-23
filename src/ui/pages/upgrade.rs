@@ -238,10 +238,10 @@ fn sections(ctx: &Ctx, query: &str) -> Vec<Block> {
         if part.is_empty() {
             continue;
         }
-        body.push(Block::Styled(vec![vec![
+        body.push(Block::Styled(vec![
             (heading.to_string(), Tone::Normal, true),
             (format!(" ({})", part.len()), Tone::Muted, false),
-        ]]));
+        ]));
         for ((_, change), label) in part {
             let (was, becomes) = change.clone();
             body.push(Block::Row(

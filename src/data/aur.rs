@@ -92,10 +92,15 @@ pub fn commit(out: &str) -> &str {
         .unwrap_or_default()
 }
 
+/// The lines of a file as Bash reads them, with a CR at the end, which `str::lines` drops.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split_terminator('\n')
+}
+
 /// The files `packages pkgbuild` prints, the PKGBUILD first.
 pub fn files(out: &str) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
-    for line in out.lines() {
+    for line in lines(out) {
         if let Some(name) = line.strip_prefix("file\t") {
             files.push(File {
                 name: name.to_string(),
