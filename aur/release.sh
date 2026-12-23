@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# The AUR package out of aur/, built and pushed by the release. Runs as root in
-# its container.
+# The AUR package of the PKGBUILD beside this script, built and pushed by the
+# release. Runs as root in its container.
 #
-#   tools/aur.sh build <version> <folder>
-#   tools/aur.sh push <folder>     with AUR_SSH_KEY
+#   aur/release.sh build <version> <folder>
+#   aur/release.sh push <folder>     with AUR_SSH_KEY
 set -euo pipefail
 
 name=arch-os-manager

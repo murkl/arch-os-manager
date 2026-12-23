@@ -1,30 +1,27 @@
 # Contributing
 
-`main` is the only long-lived branch. Every change returns as one squashed commit, a release is a version tag.
+`main` is the only long-lived branch. Every change returns to it as one squash commit. A release is a version tag.
 
-## Doing the Work
+## Development
 
-Install the dependencies:
-
-```sh
-sudo pacman -S --needed rust pacman-contrib shellcheck shfmt
-```
-
-Run, test and build with make:
+Install git and make:
 
 ```sh
-make run    # interface against a throwaway target/home
-make test   # scripts against their declaration, texts against the translation
-make lint   # clippy and shellcheck
-make fmt    # cargo fmt and shfmt
-make build  # release binary
+sudo pacman -S --needed git make
 ```
 
-`tools/aur.sh` releases the AUR package, `tools/icons.sh` cuts the icon font, `tools/logo.sh` rasters the splash logo.
+| Command | Does |
+| --- | --- |
+| `make deps` | Installs the packages of the targets below |
+| `make run` | Starts the interface against a throwaway `target/home` |
+| `make lint` | Checks formatting, clippy and shellcheck |
+| `make test` | Checks the scripts against their declaration, the texts against the translation |
+| `make build` | Builds the release binary |
+| `make clean` | Removes every build output |
 
-**Note:** _Nothing is tested automatically. Run an update in a virtual machine before a merge._
+**Note:** _Pull requests run `make lint` and `make test`. Run an update in a virtual machine before a merge._
 
-## Where a Change Belongs
+### Layout
 
 | Path | Holds |
 |---|---|
@@ -35,7 +32,7 @@ make build  # release binary
 | `locales/de.po` | German, English is in the code |
 | `themes/`, `aur/PKGBUILD` | Themes, AUR package |
 
-## A New Operation
+### A New Operation
 
 1. `op_<name>` in `scripts/<area>.sh`. A new area is a script that sources `lib.sh` first and ends with `operation "$@"`
 2. Its entry under `ops` in `<area>.yaml`, at least `title`
@@ -60,7 +57,7 @@ make build  # release binary
 1. **Branch off `main`**, named after the change: `feat/mirror-countries`
 2. **Open a pull request against `main`** and squash merge
 
-## The Title
+### Title
 
 The title is the one line `main` keeps, per **[Conventional Commits](https://www.conventionalcommits.org)**. The release notes list it.
 
@@ -74,7 +71,7 @@ The title is the one line `main` keeps, per **[Conventional Commits](https://www
 
 Write it for users, as a short phrase. Leave the merge description empty.
 
-## Releasing
+## Release
 
 Push a version tag on an up-to-date `main` to release:
 

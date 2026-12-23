@@ -1,12 +1,16 @@
 SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
-# Bash: the scripts the runtime runs and the tools.
-BASH_SCRIPTS  := $(wildcard scripts/*.sh scripts/data/*.sh tools/*.sh)
+# Bash: the scripts the runtime runs and the release.
+BASH_SCRIPTS := $(wildcard scripts/*.sh scripts/data/*.sh aur/*.sh)
 
-.PHONY: all build run test lint fmt clean
+.PHONY: all deps build run test lint clean
 
 all: build
+
+# What the AUR package depends on and builds with, and the linters.
+deps:
+	source aur/PKGBUILD && sudo pacman -S --needed --noconfirm "$${depends[@]}" "$${makedepends[@]}" shellcheck shfmt
 
 build:
 	cargo build --release --locked
@@ -32,12 +36,10 @@ test:
 	cargo test --locked
 
 lint:
+	cargo fmt --check
+	shfmt -d $(BASH_SCRIPTS)
 	cargo clippy --all-targets --locked -- -D warnings
 	shellcheck -S style $(BASH_SCRIPTS)
-
-fmt:
-	cargo fmt
-	shfmt -w $(BASH_SCRIPTS)
 
 clean:
 	cargo clean
