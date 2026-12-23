@@ -7,12 +7,12 @@ use super::run::{Builds, Job, ask};
 use crate::data::{aur, updates};
 use crate::i18n::{t, tf};
 use crate::script::{Failure, op, query};
-use crate::ui::detail::{Block, Detail, loaded};
+use crate::ui::detail::{Act, Block, Detail, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
 use crate::ui::list::{List, NoYes, Picked, Row};
-use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight};
+use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight, icon};
 
 /// What a build takes: the packages asked for, every base it builds, and the dependencies
 /// neither a repository nor the AUR has.
@@ -88,16 +88,23 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
     })
 }
 
-/// A base from what `packages pkgbuild` prints of it, the PKGBUILD first. Bash runs a script also
-/// where it is no text, so a base with one the page cannot show is not built.
-fn base(name: String, version: String, out: &str) -> Result<Base, Failure> {
+/// The PKGBUILD `packages pkgbuild` prints first, and the files beside it.
+pub fn files(out: &str) -> Result<(aur::File, Vec<aur::File>), Failure> {
     let mut files = aur::files(out).into_iter();
-    let pkgbuild = files.next().and_then(|file| file.text);
-    let others: Vec<aur::File> = files.collect();
+    match files.next() {
+        Some(pkgbuild) => Ok((pkgbuild, files.collect())),
+        None => Err(Failure::new(op::PACKAGES_PKGBUILD, "no PKGBUILD")),
+    }
+}
+
+/// A base from what `packages pkgbuild` prints of it. Bash runs a script also where it is no text,
+/// so a base with one the page cannot show is not built.
+fn base(name: String, version: String, out: &str) -> Result<Base, Failure> {
+    let (pkgbuild, others) = files(out)?;
     let unseen = others
         .iter()
         .find(|file| file.text.is_none() && script(&file.name));
-    let (Some(pkgbuild), None) = (pkgbuild, unseen) else {
+    let (Some(pkgbuild), None) = (pkgbuild.text, unseen) else {
         let file = unseen.map_or("PKGBUILD", |file| &file.name);
         let detail = format!("{name}: {file} is not a text file");
         return Err(Failure::new(op::PACKAGES_PKGBUILD, detail));
@@ -227,6 +234,28 @@ impl ReviewPage {
         job
     }
 
+    /// The update of everything else, as where the AUR has nothing to build.
+    fn without_aur(&self) -> Job {
+        let mut job = self.job.clone();
+        job.args = vec!["--reviewed".to_string()];
+        job
+    }
+
+    /// Why nothing can be built, and for an update the way on without the AUR.
+    fn fail(&mut self, f: &Failure) {
+        let mut acts = Vec::new();
+        if matches!(self.builds, Builds::Pending) {
+            let job = self.without_aur();
+            acts.push(
+                Act::new(t("Update without the AUR"), move |ctx: &mut Ctx| {
+                    Flow::Replace(ask(job.clone(), ctx))
+                })
+                .icon(icon::UPDATE),
+            );
+        }
+        self.detail.set(failure(f), acts);
+    }
+
     fn open(&self, at: usize, plan: &Plan) -> Mode {
         let text = self.edit(at).unwrap_or(&plan.bases[at].pkgbuild);
         Mode::Editing(at, Editor::new(text).coloured(highlight::line), None)
@@ -296,6 +325,10 @@ impl Page for ReviewPage {
             let builds = self.builds.clone();
             self.read = Some(Task::start(ctx, move || plan(&builds)));
         }
+        if let Loaded::Failed(_) = self.plan {
+            self.detail.draw(area, buf, ctx);
+            return;
+        }
         if loaded(&self.plan, area, buf, ctx).is_none() {
             return;
         }
@@ -340,8 +373,10 @@ impl Page for ReviewPage {
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        if !matches!(self.plan, Loaded::Ready(_)) {
-            return vec![("esc", Does::Back)];
+        match self.plan {
+            Loaded::Ready(_) => {}
+            Loaded::Failed(_) => return self.detail.hints(),
+            _ => return vec![("esc", Does::Back)],
         }
         match &self.mode {
             Mode::Reading => {
@@ -447,6 +482,9 @@ impl Page for ReviewPage {
     /// Nothing to build goes straight on.
     fn done(&mut self, ctx: &mut Ctx) -> Flow {
         if let Some(result) = self.read.as_mut().and_then(Task::take) {
+            if let Err(f) = &result {
+                self.fail(f);
+            }
             self.plan = Loaded::from(result);
         }
         match &self.plan {
@@ -518,6 +556,34 @@ mod tests {
         let mut page = page_of("pkgver=1\n", Vec::new());
         assert!(shown(&mut page, 1).contains("pkgver=1"));
         page
+    }
+
+    /// A page that could not read what it builds.
+    fn failed(builds: Builds) -> ReviewPage {
+        let mut page = ReviewPage::new(Job::new(op::UPGRADE_RUN, Vec::new()), builds);
+        let (tx, read) = sync_channel(9);
+        let failure = Failure::new(op::PACKAGES_AUR_INFO, "offline");
+        page.read = Some(Task::start(&context(tx, 1), || Err(failure)));
+        read.iter().for_each(drop);
+        page
+    }
+
+    #[test]
+    fn an_update_goes_on_without_the_aur_where_its_packages_cannot_be_read() {
+        let offers = |page: &mut ReviewPage| {
+            let shown = shown(page, 1);
+            assert!(shown.contains("offline"), "{shown}");
+            let flow = page.key(Key::Enter, &mut context(sync_channel(9).0, 1));
+            (
+                shown.contains("Update without the AUR"),
+                matches!(flow, Flow::Replace(_)),
+            )
+        };
+        let mut update = failed(Builds::Pending);
+        assert_eq!(offers(&mut update), (true, true));
+        assert_eq!(update.without_aur().args, ["--reviewed"]);
+        let mut install = failed(Builds::Named(vec!["foo".into()]));
+        assert_eq!(offers(&mut install), (false, false));
     }
 
     #[test]

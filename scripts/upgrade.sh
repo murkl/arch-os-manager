@@ -144,8 +144,13 @@ op_run() {
         *) exit 11 ;;
         esac
     elif [ -n "$SM_AUR" ] && [ -n "$reviewed" ] && [ $# -eq 0 ]; then
-        # A review that could not ask the AUR showed nothing either.
-        case "$(aur_list)" in failed*) exit 13 ;; esac
+        # A review that could not ask the AUR showed nothing either, and the person may
+        # leave out what it could not show.
+        case "$(aur_list)" in
+        '') ;;
+        failed*) exit 13 ;;
+        *) exit 18 ;;
+        esac
     fi
 }
 
