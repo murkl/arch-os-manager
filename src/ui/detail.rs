@@ -1,12 +1,14 @@
 //! A page of facts with its actions underneath. The facts scroll, the actions stay.
 
-use ratatui::buffer::{Buffer, CellWidth};
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
 use super::draw::{cut, put, scrollbar, waiting, width, wrap};
+use super::highlight::push;
 use super::icon;
 use super::list::{Lead, List, Picked, Row, draw_row};
+use super::style::{Glyphs, UNICODE};
 use super::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 use crate::i18n::t;
 use crate::script::{Failure, Op};
@@ -18,8 +20,11 @@ pub enum Block {
     Heading(String),
     /// Lines in their tone, cut with a mark at the edge.
     Code(Vec<(String, Tone)>),
-    /// Lines in pieces of their own tone, bold or not. A line wider than the page goes on below.
-    Styled(Vec<Vec<Span>>),
+    /// A line in pieces of their own tone, bold or not. One wider than the page goes on below.
+    Styled(Vec<Span>),
+    /// The lines of a file in full, with marks for what shows nothing. Each has a margin, where no
+    /// file can write, for the sign of a diff and for a line that goes on below.
+    File(Vec<(Span, Vec<Span>)>),
     /// A row as lists draw it: the lead column, the label and the detail on the right, both in
     /// pieces of their own tone. The detail gives way at its front, where a change says least.
     Row(Lead, Vec<(String, Tone)>, Vec<(String, Tone)>),
@@ -323,16 +328,24 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
                     .into_iter()
                     .map(|l| Line::Spans(vec![(l, Tone::Normal, true)])),
             ),
-            Block::Code(lines) => out.extend(lines.iter().map(|(l, tone)| {
-                Line::Spans(vec![(cut(&untab(l, &mut 0), w, mark), *tone, false)])
-            })),
-            Block::Styled(lines) => out.extend(lines.iter().flat_map(|spans| {
-                let mut column = 0;
-                let spans = spans
+            Block::Code(lines) => out.extend(
+                lines
                     .iter()
-                    .map(|(text, tone, bold)| (untab(text, &mut column), *tone, *bold));
-                fold(spans.collect(), w).into_iter().map(Line::Spans)
-            })),
+                    .map(|(l, tone)| Line::Spans(vec![(cut(&untab(l), w, mark), *tone, false)])),
+            ),
+            Block::Styled(spans) => out.extend(fold(spans, w).into_iter().map(Line::Spans)),
+            Block::File(lines) => {
+                let glyphs = ctx.style.glyphs;
+                let wrapped = (glyphs.wrapped.to_string(), Tone::Muted, false);
+                for (sign, line) in lines {
+                    let rows = fold(&visible(line, glyphs), w.saturating_sub(2));
+                    for (i, mut row) in rows.into_iter().enumerate() {
+                        let (mark, tone, bold) = if i == 0 { sign } else { &wrapped };
+                        row.insert(0, (format!("{mark:<2}"), *tone, *bold));
+                        out.push(Line::Spans(row));
+                    }
+                }
+            }
             Block::Row(lead, label, detail) => {
                 out.push(Line::Row(*lead, label.clone(), detail.clone()))
             }
@@ -373,56 +386,87 @@ fn field(
     lines
 }
 
-/// Tabs as spaces to the next stop of eight from `column`, which moves along, as a terminal sets
-/// them: a cell grid drops them as control characters.
-pub(super) fn untab(text: &str, column: &mut usize) -> String {
+/// Tabs as spaces to the next stop of eight, as a terminal sets them: a cell grid drops them as
+/// control characters.
+fn untab(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut column = 0;
     for c in text.chars() {
         if c == '\t' {
-            let n = 8 - *column % 8;
+            let n = 8 - column % 8;
             out.extend(std::iter::repeat_n(' ', n));
-            *column += n;
+            column += n;
         } else {
             out.push(c);
-            *column += width(c.encode_utf8(&mut [0; 4]));
+            column += width(c.encode_utf8(&mut [0; 4]));
         }
     }
     out
 }
 
-/// A line of code on as many screen lines as it takes, so none of it ends beyond the edge. Measured
-/// as the cell grid draws it. The pieces are cut out of the text and keep the signs the grid drops,
-/// as the two signs around one of them would else join and fill other cells.
-fn fold(spans: Vec<Span>, w: usize) -> Vec<Vec<Span>> {
-    // An ASCII sign fills one cell at most, so such a line needs no measuring.
-    let plain = spans.iter().all(|(text, ..)| text.is_ascii());
-    if plain && spans.iter().map(|(text, ..)| text.len()).sum::<usize>() <= w {
-        return vec![spans];
-    }
-    let mut rows = Vec::new();
-    let mut row: Vec<Span> = Vec::new();
-    let mut used = 0;
-    for (text, tone, bold) in spans {
-        let mut from = 0;
-        let whole = ratatui::text::Span::raw(text.as_str());
-        for grapheme in whole.styled_graphemes(Cell::default()) {
-            let symbol = grapheme.symbol;
-            // `cell_width` starts over after 65535.
-            let cells = width(symbol).max(symbol.cell_width() as usize);
-            // The grid leaves out a sign wider than the page, so each of its characters takes a
-            // row of its own.
-            for part in symbol.split_inclusive(|_: char| cells > w) {
-                if used > 0 && used + cells > w {
-                    // The part is a piece of `text`, so the distance between both is its place.
-                    let at = part.as_ptr() as usize - text.as_ptr() as usize;
-                    row.push((text[from..at].to_string(), tone, bold));
-                    rows.push(std::mem::take(&mut row));
-                    (from, used) = (at, 0);
-                }
-                used += cells;
+/// A line of a file with nothing in it unseen: a tab and a blank at the end as their marks, a
+/// hidden character as its code point.
+pub(super) fn visible(line: &[Span], glyphs: &Glyphs) -> Vec<Span> {
+    let text: String = line.iter().map(|(text, ..)| text.as_str()).collect();
+    let end = text.trim_end_matches(' ').len();
+    let (mut at, mut column) = (0, 0);
+    let mut out = Vec::new();
+    for (piece, tone, bold) in line {
+        for c in piece.chars() {
+            let mut utf8 = [0; 4];
+            let sign = c.encode_utf8(&mut utf8);
+            let mut cells = width(sign);
+            if c == '\t' {
+                cells = 8 - column % 8;
+                let tab = format!("{:<cells$}", glyphs.tab);
+                push(&mut out, &tab, Tone::Muted, false);
+            } else if c == ' ' && at >= end {
+                push(&mut out, glyphs.blank, Tone::Warn, true);
+            } else if hidden(c) {
+                let mark = format!("<U+{:04X}>", c as u32);
+                cells = mark.len();
+                push(&mut out, &mark, Tone::Warn, true);
+            } else {
+                push(&mut out, sign, *tone, *bold);
             }
+            column += cells;
+            at += c.len_utf8();
         }
-        row.push((text[from..].to_string(), tone, bold));
+    }
+    out
+}
+
+/// Whether a character shows nothing, has no sign fonts agree on, is a mark itself, or shares a
+/// cell with its neighbour, as the window draws only the first character of a cell.
+fn hidden(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_control();
+    }
+    let empty = matches!(c, '\u{2800}' | '\u{fff9}'..='\u{fffb}' | '\u{13430}'..='\u{1345f}')
+        || matches!(c, '\u{1d159}' | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}');
+    let mut utf8 = [0; 4];
+    let sign = &*c.encode_utf8(&mut utf8);
+    let mark = [UNICODE.blank, UNICODE.tab].contains(&sign);
+    let between = ratatui::text::Span::raw(format!("a{sign}{sign}a"));
+    let shares = between.styled_graphemes(Cell::default()).count() < 4;
+    empty || mark || shares || c.is_whitespace() || width(sign) == 0
+}
+
+/// A line on as many screen lines as it takes, so none of it ends beyond the edge.
+fn fold(line: &[Span], w: usize) -> Vec<Vec<Span>> {
+    let (mut rows, mut row, mut used) = (Vec::new(), Vec::new(), 0);
+    for (text, tone, bold) in line {
+        for c in text.chars() {
+            let mut utf8 = [0; 4];
+            let sign = c.encode_utf8(&mut utf8);
+            let cells = width(sign);
+            if used > 0 && used + cells > w {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            push(&mut row, sign, *tone, *bold);
+            used += cells;
+        }
     }
     rows.push(row);
     rows
@@ -533,11 +577,11 @@ mod tests {
             vec![piece("d", false), piece("ef", true)],
             vec![piece("gh", true)],
         ];
-        assert_eq!(fold(line.clone(), 3), rows);
-        assert_eq!(fold(line.clone(), 8), [line]);
-        assert_eq!(fold(Vec::new(), 3), [Vec::new()]);
+        assert_eq!(fold(&line, 3), rows);
+        assert_eq!(fold(&line, 8), [line]);
+        assert_eq!(fold(&[], 3), [Vec::new()]);
         let wide = vec![piece("\u{6f22}\u{5b57}", false)];
-        assert_eq!(texts(&fold(wide, 1)), ["\u{6f22}", "\u{5b57}"]);
+        assert_eq!(texts(&fold(&wide, 1)), ["\u{6f22}", "\u{5b57}"]);
     }
 
     /// Signs a grid measures other than one cell each: wide ones, ones that join their neighbour,
@@ -562,15 +606,20 @@ mod tests {
                     (text[..half].to_string(), Tone::Normal, false),
                     (text[half..].to_string(), Tone::Accent, true),
                 ];
-                let rows = fold(line, w);
-                assert_eq!(texts(&rows).concat(), text);
+                let shown = visible(&line, &UNICODE);
+                let rows = fold(&shown, w);
+                assert_eq!(texts(&rows).concat(), texts(&[shown]).concat());
                 for row in &rows {
                     assert!((1..=w).contains(&cells(row)), "{text:?} at {w}: {row:?}");
                 }
             }
         }
-        // `cell_width` counts to 65535 and starts over.
-        let wide = format!("a{}", "\u{903}".repeat(65535));
-        assert_eq!(fold(vec![(wide, Tone::Normal, false)], 40).len(), 65536);
+    }
+
+    #[test]
+    fn a_tab_behind_a_mark_ends_at_its_stop() {
+        let line = [("\u{e0020}\tx".to_string(), Tone::Normal, false)];
+        let shown = visible(&line, &UNICODE);
+        assert_eq!(texts(&[shown]), ["<U+E0020>\u{2192}      x"]);
     }
 }

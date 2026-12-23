@@ -3,6 +3,7 @@
 
 use super::Tone;
 use super::detail::Span;
+use crate::data::aur::lines;
 
 /// Commands that reach the network, elevate, run code or delete.
 const RISKY: &[&str] = &[
@@ -19,14 +20,14 @@ const KEYWORDS: &[&str] = &[
     "esac", "function", "return", "local", "export", "cd",
 ];
 
-pub fn bash(text: &str) -> Vec<Vec<Span>> {
-    text.lines().map(line).collect()
+pub fn bash(text: &str) -> Vec<(Span, Vec<Span>)> {
+    lines(text).map(|l| (Span::default(), line(l))).collect()
 }
 
 /// An edited PKGBUILD against the one it came from, as a diff marks it: `+` before a line the
 /// edit added, `-` before one it took out, in muted text.
-pub fn changed(old: &str, new: &str) -> Vec<Vec<Span>> {
-    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+pub fn changed(old: &str, new: &str) -> Vec<(Span, Vec<Span>)> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (lines(old).collect(), lines(new).collect());
     // The length of the longest common run of lines from each pair of places on.
     let mut common = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
@@ -37,22 +38,18 @@ pub fn changed(old: &str, new: &str) -> Vec<Vec<Span>> {
             };
         }
     }
-    let marked = |mark: &str, tone: Tone, rest: Vec<Span>| {
-        let mut spans = vec![(mark.to_string(), tone, true)];
-        spans.extend(rest);
-        spans
-    };
+    let marked = |mark: &str, tone: Tone, line| ((mark.to_string(), tone, true), line);
     let (mut i, mut j, mut out) = (0, 0, Vec::new());
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
-            out.push(marked("  ", Tone::Normal, line(b[j])));
+            out.push(marked("", Tone::Normal, line(b[j])));
             (i, j) = (i + 1, j + 1);
         } else if j < b.len() && (i == a.len() || common[i][j + 1] >= common[i + 1][j]) {
-            out.push(marked("+ ", Tone::Ok, line(b[j])));
+            out.push(marked("+", Tone::Ok, line(b[j])));
             j += 1;
         } else {
             out.push(marked(
-                "- ",
+                "-",
                 Tone::Error,
                 vec![(a[i].to_string(), Tone::Muted, false)],
             ));
@@ -62,7 +59,8 @@ pub fn changed(old: &str, new: &str) -> Vec<Vec<Span>> {
     out
 }
 
-fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
+/// Adds a piece, to the last one where both look the same.
+pub(super) fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
     if text.is_empty() {
         return;
     }
@@ -72,9 +70,12 @@ fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
     }
 }
 
+/// Bash's blanks. Any other whitespace is part of a word.
+const BLANKS: [char; 2] = [' ', '\t'];
+
 pub fn line(src: &str) -> Vec<Span> {
     let mut out = Vec::new();
-    let indent = src.len() - src.trim_start().len();
+    let indent = src.len() - src.trim_start_matches(BLANKS).len();
     push(&mut out, &src[..indent], Tone::Normal, false);
     let rest = &src[indent..];
     // A function: build() {, package() {
@@ -98,7 +99,7 @@ pub fn line(src: &str) -> Vec<Span> {
             continue;
         }
         match c {
-            '#' if start == 0 || chars[start - 1].is_whitespace() => {
+            '#' if start == 0 || BLANKS.contains(&chars[start - 1]) => {
                 push(
                     &mut out,
                     &chars[i..].iter().collect::<String>(),
@@ -176,17 +177,19 @@ pub fn line(src: &str) -> Vec<Span> {
                 push(&mut out, &c.to_string(), Tone::Muted, false);
                 command = matches!(c, ';' | '|' | '&' | '(' | '{');
             }
-            c if c.is_whitespace() => {
+            c if BLANKS.contains(&c) => {
                 i += 1;
                 push(&mut out, &c.to_string(), Tone::Normal, false);
             }
             _ => {
                 while i < chars.len()
-                    && !chars[i].is_whitespace()
+                    && !BLANKS.contains(&chars[i])
                     && !"'\"$`;|&(){}=".contains(chars[i])
                 {
-                    i += 1;
+                    // A blank or a quote behind a `\` is part of the word.
+                    i += if chars[i] == '\\' { 2 } else { 1 };
                 }
+                i = i.min(chars.len());
                 let word: String = chars[start..i].iter().collect();
                 let assigned = chars.get(i) == Some(&'=') && start == 0;
                 let (tone, bold) = if assigned {
@@ -257,5 +260,37 @@ fn variable(chars: &[char], i: usize) -> usize {
             }
             j.max(i + 1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Other whitespace is part of a word, so a `#` behind it starts no comment.
+    #[test]
+    fn a_comment_starts_only_behind_a_blank() {
+        let muted = |text: &str| {
+            line(text)
+                .iter()
+                .any(|s| s.0.contains("evil") && s.1 == Tone::Muted)
+        };
+        for text in ["# ; evil", "  # ; evil", "a # ; evil", "a\t# ; evil"] {
+            assert!(muted(text), "{text:?}");
+        }
+        for blank in ['\r', '\u{b}', '\u{c}', '\u{a0}', '\u{2003}', '\u{3000}'] {
+            for text in [format!("{blank}# ; evil"), format!("a{blank}# ; evil")] {
+                assert!(!muted(&text), "{text:?}");
+            }
+        }
+        for text in ["a\\ # ; evil", "a\\\t# ; evil", "\\ # ; evil"] {
+            assert!(!muted(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_quote_starts_no_string() {
+        let quoted = line("echo \\\" ; evil \\\"");
+        assert!(quoted.iter().all(|s| s.1 != Tone::Ok), "{quoted:?}");
     }
 }
