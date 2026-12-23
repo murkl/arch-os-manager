@@ -33,7 +33,9 @@ op_state() {
 # before. Without a prompt PAM is not asked, so nothing counts towards the lock
 # of pam_faillock, as a prompt left unanswered does.
 op_validate() {
-    sudo --non-interactive --validate 2>/dev/null || exit 10
+    if sudo --non-interactive --validate 2>/dev/null; then return 0; fi
+    if locked; then exit 11; fi
+    exit 10
 }
 
 # Renews sudo's time stamp for a run, the password on stdin where sudo needs it.

@@ -80,7 +80,7 @@ A run ends with its outcome and what may follow, each with its reason.
 
 ## Password
 
-Asked once per session before the first elevated run and checked with `sudo --validate`. It stays in memory and reaches `sudo --stdin` through a pipe.
+Asked once per session before the first elevated run and checked with `sudo --validate`. It stays in memory and reaches `sudo --stdin` through a socket.
 
 | Case | Behaviour |
 |---|---|
@@ -99,6 +99,7 @@ An update runs the repositories, the AUR, then Flatpak.
 | Script not a text file | Build refused for a PKGBUILD, `.install` or `.sh` file |
 | After the review | Built at the commit shown, a package not shown is refused |
 | Other build running | AUR left out while makepkg runs |
+| Other update running | Refused until it finishes |
 
 ## Config Updates
 

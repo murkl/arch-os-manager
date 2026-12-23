@@ -253,7 +253,7 @@ impl Run {
         }
         match &self.prompt {
             // Asked again right after an answer, sudo refused it, also where its words for
-            // that are its own. The held password reaches sudo through a pipe only, see
+            // that are its own. The held password reaches sudo through a socket only, see
             // session.rs, so the person answers the question. The next program asking, as
             // with `timestamp_timeout=0`, refused nothing.
             Some(Prompt::Password)

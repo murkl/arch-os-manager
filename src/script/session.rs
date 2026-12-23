@@ -255,23 +255,42 @@ fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Ow
             if let Ok(program) = crate::paths::program() {
                 cmd.env("SM_PROGRAM", program);
             }
-            given = vec![holding(&password)?, holding(&password)?];
+            let holding = || super::sudo::holding(&password).map_err(|e| e.to_string());
+            given = vec![holding()?, holding()?];
         }
     }
     cmd.env("SM_TERMINAL", if super::terminal() { "on" } else { "off" });
     Ok((cmd, given))
 }
 
-/// The end of a pipe that holds `password` for one read.
-fn holding(password: &str) -> Result<OwnedFd, String> {
-    use std::io::Write;
-    let (read, write) = pipe().map_err(|e| e.to_string())?;
-    std::fs::File::from(write)
-        .write_all(format!("{password}\n").as_bytes())
-        .map_err(|e| e.to_string())?;
-    Ok(read)
-}
-
 fn err(e: rustix::io::Errno) -> String {
     format!("pseudo terminal: {e}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_given_to_a_run_is_read_once_and_opened_by_nobody_else() {
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        // As sudo reads it, up to the line, and as the renewal does, up to the end.
+        let script = r#"read -r line <&4; read -r -d '' all <&5; echo "$line $all."
+            exec 7</proc/self/fd/4 && echo opened again"#;
+        cmd.args(["-c", script]).env_clear();
+        let given = ["a b", "c"].map(|password| super::super::sudo::holding(password).unwrap());
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
+        let mut out = Vec::new();
+        while let Ok(event) = events.recv_timeout(std::time::Duration::from_secs(10)) {
+            if let Event::Output(bytes) = event {
+                out.extend(bytes);
+            }
+        }
+        drop(session);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with("a b c."), "{out}");
+        assert!(!out.contains("opened again"), "{out}");
+    }
 }

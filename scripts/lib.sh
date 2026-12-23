@@ -56,17 +56,24 @@ asks() {
     [ "${SM_TERMINAL:-}" = on ]
 }
 
+# How a run takes its run_lock: shared, so runs never wait for each other, unless
+# the script says otherwise.
+sm_lock=(--shared)
+
 # A closed terminal stops no run: sudo passes pacman no hangup. A run that
-# elevates, named by $SM_RUN, holds its run_lock, shared so runs never wait for
-# each other, and where logind answers shutdown and sleep off, each through a
-# process that ends with the script.
+# elevates, named by $SM_RUN, holds its run_lock, and where logind answers
+# shutdown and sleep off, each through a process that ends with the script.
 sm_hold() {
     local lock held
     trap '' HUP
     if [ -z "${SM_RUN:-}" ]; then return 0; fi
     if lock="$(run_lock)"; then
         exec {held}>>"$lock"
-        flock --shared "$held"
+        # flock ends with 1 when the time runs out.
+        flock "${sm_lock[@]}" "$held" || {
+            allow 1
+            sm_taken=1
+        }
         tail --pid=$$ -f /dev/null </dev/null >/dev/null 2>&1 3>&- 4<&- 5<&- &
         exec {held}>&-
     fi
@@ -81,15 +88,34 @@ sm_hold() {
 # each minute while this shell lives. A refusal goes to fd 3 as `refused`, and
 # sudo then asks the person.
 sm_sudo() {
+    local attempts
     if [ "${SM_PASSWORD:-}" != on ]; then return 0; fi
     unset SM_PASSWORD
+    attempts="$(failed_attempts)"
     if ! sudo --stdin --prompt= --validate <&4; then
+        if [ -n "$attempts" ] && [ "$attempts" = "$(failed_attempts)" ]; then sm_locked=1; fi
         printf 'refused\n' >&3
     elif [ -n "${SM_PROGRAM:-}" ]; then
         "$SM_PROGRAM" sudo-renew "$$" 60 "${BASH_SOURCE[0]%/*}/system.sh" \
             <&5 >/dev/null 2>&1 3>&- 4<&- 5<&- &
     fi
     exec 4<&- 5<&-
+}
+
+# Whether another run kept the lock this one asked for.
+taken() {
+    [ -n "${sm_taken:-}" ]
+}
+
+# The attempts pam_faillock still counts against the user.
+failed_attempts() {
+    faillock --user "$(id -un)" 2>/dev/null | grep ' V$' || true
+}
+
+# Whether pam_faillock turned the user away whatever the password held is. sudo keeps
+# that to itself, but then the refusal is not counted as one more attempt.
+locked() {
+    [ -n "${sm_locked:-}" ]
 }
 
 # The lock a run of this script holds, for a query to wait on, in this user's
