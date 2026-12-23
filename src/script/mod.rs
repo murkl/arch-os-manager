@@ -738,13 +738,18 @@ mod tests {
     }
 
     /// A folder with the AUR package `foo`, whose commits `commands` make with `commit`, of every
-    /// file or the one named, and the stand-in by which an operation clones it.
+    /// file or the one named, and the stand-in by which an operation clones it, called where git
+    /// fails and with git settings that change files.
     fn aur_package(test: &str, commands: &str) -> (PathBuf, String) {
         let dir = std::env::temp_dir().join(format!("sm-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = format!(
             r#"set -e
             commit() {{ git add -- "${{1:-.}}"; git -c user.name=a -c user.email=a commit --quiet -m a; }}
+            git init --quiet broken
+            echo '[' >broken/.git/config
+            mkdir git
+            echo '* text eol=crlf' >git/attributes
             git init --quiet foo.git
             cd foo.git
             {commands}"#
@@ -753,10 +758,12 @@ mod tests {
         cmd.args(["-c", &script]).current_dir(&dir);
         cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
         assert!(cmd.status().unwrap().success());
-        let own = "[url \"ssh://nowhere/\"]\ninsteadOf = https://aur.archlinux.org/foo";
+        let own = "[core]\nautocrlf = true\n\
+            [url \"ssh://nowhere/\"]\ninsteadOf = https://aur.archlinux.org/foo";
         std::fs::write(dir.join("gitconfig"), own).unwrap();
         let stand_in = format!(
-            r#"export GIT_CONFIG_GLOBAL={0}/gitconfig GIT_CONFIG_COUNT=1
+            r#"cd {0}/broken
+            export XDG_CONFIG_HOME={0} GIT_CONFIG_GLOBAL={0}/gitconfig GIT_CONFIG_COUNT=1
             export GIT_CONFIG_KEY_0=url.file://{0}/.insteadOf GIT_CONFIG_VALUE_0=https://aur.archlinux.org/
             timeout() {{
                 [ "$4" = GIT_ALLOW_PROTOCOL=https ] || return
@@ -787,16 +794,22 @@ mod tests {
             ln -s foo.install link.install
             { yes | head -n 100000; printf '\0'; } >late.sh
             : >empty
+            echo 'install = .SRCINFO' >.SRCINFO
             commit
             echo '* export-ignore export-subst working-tree-encoding=SHIFT_JIS' >.gitattributes
-            commit .gitattributes"#,
+            commit .gitattributes
+            ln -s foo.git ../clone.git"#,
         );
         let commit = commit_of(&dir, "HEAD");
-        let shown = outcome("packages", "pkgbuild foo", &stand_in, Path::new("/nowhere"));
+        let shown = ["foo", "clone"].map(|name| {
+            let args = format!("pkgbuild {name}");
+            outcome("packages", &args, &stand_in, Path::new("/nowhere"))
+        });
         std::fs::remove_dir_all(&dir).unwrap();
         let files = [
             "PKGBUILD\n\t# $Format:evil$ ¥",
             "-\n\tdash",
+            ".SRCINFO\n\tinstall = .SRCINFO",
             ".gitattributes\n\t* export-ignore export-subst working-tree-encoding=SHIFT_JIS",
             "empty",
             "foo.install\n\thidden",
@@ -805,7 +818,8 @@ mod tests {
             "logo.png?x.install\n\tbreak",
         ];
         let files: String = files.iter().map(|f| format!("file\t{f}\n")).collect();
-        assert_eq!(shown, (Some(0), format!("commit\t{commit}\n{files}")));
+        let whole = (Some(0), format!("commit\t{commit}\n{files}"));
+        assert_eq!(shown, [whole.clone(), whole]);
     }
 
     /// `timeout` ends git, but not the program git leaves the request to.
@@ -852,7 +866,19 @@ mod tests {
         assert_eq!(latest, built("unseen\n"));
     }
 
-    /// The helper's copy has them as `.gitattributes` says, and may be of a commit before.
+    #[test]
+    fn a_build_goes_on_with_the_password_given() {
+        let stand_in = r#"export SM_PASSWORD=on
+            sudo() { :; }
+            pacman() { false; }
+            timeout() { /usr/bin/mkdir "${!#}"; }
+            makepkg() { [[ $* == *--force* ]] && echo "$PACMAN_AUTH"; }"#;
+        let built = outcome("features", "install paru", stand_in, Path::new("/nowhere"));
+        assert_eq!(built, (Some(0), "sudo\n".into()));
+    }
+
+    /// The helper's copy has them as `.gitattributes` and this user's git settings say, and may be
+    /// of a commit before. makepkg refuses what it has built already, unless told to.
     #[test]
     fn a_build_takes_the_files_as_shown() {
         let (dir, _) = aur_package(
@@ -869,24 +895,65 @@ mod tests {
             git rm --quiet foo.install
             commit .gitattributes
             git -C ../foo fetch --quiet
-            printf '#!/bin/sh\ncat PKGBUILD; ls\n' >../makepkg
+            printf '%s\n' '#!/bin/bash -e' \
+                'if [ $# -eq 0 ]; then cat PKGBUILD; ls; else [[ $* == *--force* ]]; fi' \
+                '[ "${GIT_CONFIG_GLOBAL##*/}" = gitconfig ]' >../makepkg
             chmod +x ../makepkg
             mkdir -p ../pins/foo"#,
         );
         let copy = std::fs::read_to_string(dir.join("foo/PKGBUILD")).unwrap();
         assert_eq!(copy, "true \\; evil\n");
-        std::fs::write(dir.join("pins/foo/commit"), commit_of(&dir, "HEAD")).unwrap();
-        let mut cmd = Command::new("/usr/bin/bash");
-        cmd.arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/scripts/data/lib-makepkg.sh"
-        ))
-        .current_dir(dir.join("foo"))
-        .env("PATH", format!("{}:/usr/bin", dir.display()))
-        .env("SM_PINS", dir.join("pins"))
-        .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        let built = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        let pin = dir.join("pins/foo");
+        std::fs::write(pin.join("commit"), commit_of(&dir, "HEAD")).unwrap();
+        let build = || {
+            let mut cmd = Command::new("/usr/bin/bash");
+            cmd.arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/data/lib-makepkg.sh"
+            ))
+            .current_dir(dir.join("foo"))
+            .env("PATH", format!("{}:/usr/bin", dir.display()))
+            .env("SM_PINS", dir.join("pins"))
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("GIT_CONFIG_GLOBAL", dir.join("gitconfig"));
+            let out = cmd.output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let shown = build();
+        std::fs::write(pin.join("PKGBUILD"), "mine\n").unwrap();
+        std::fs::remove_file(pin.join("ready")).unwrap();
+        let edited = build();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(built, "true ¥; evil\nPKGBUILD\n");
+        assert_eq!(shown, "true ¥; evil\nPKGBUILD\n");
+        assert_eq!(edited, "mine\nPKGBUILD\n");
+    }
+
+    /// A helper installs the archive of a dependency unbuilt where one of this version lies there.
+    #[test]
+    fn a_build_leaves_no_archive_from_before() {
+        let dir = std::env::temp_dir().join(format!("sm-archive-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pins/foo/ready")).unwrap();
+        std::fs::create_dir_all(dir.join("foo")).unwrap();
+        let script = r#"PATH=$PWD/..:/usr/bin
+            printf '%s\n' '#!/bin/bash' 'echo "$PWD/a b.pkg.tar"' >../makepkg
+            chmod +x ../makepkg
+            for _ in before after; do
+                echo >'a b.pkg.tar'
+                "$BASH" "$0" --packagelist --ignorearch
+                ls
+            done"#;
+        let mut cmd = Command::new("/usr/bin/bash");
+        cmd.args(["-c", script])
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/scripts/data/lib-makepkg.sh"
+            ))
+            .current_dir(dir.join("foo"))
+            .env("SM_PINS", dir.join("pins"));
+        let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let archive = format!("{}/foo/a b.pkg.tar\n", dir.display());
+        assert_eq!(out, format!("{archive}{archive}a b.pkg.tar\n"));
     }
 }

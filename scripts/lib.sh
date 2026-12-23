@@ -100,6 +100,8 @@ sm_sudo() {
             <&5 >/dev/null 2>&1 3>&- 4<&- 5<&- &
     fi
     exec 4<&- 5<&-
+    # makepkg else runs pacman through `sudo -k`, which asks each time.
+    export PACMAN_AUTH=sudo
 }
 
 # Whether another run kept the lock this one asked for.
@@ -230,10 +232,11 @@ fetch() {
 # to hold open.
 clone() {
     timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-        git --attr-source="$(git hash-object -t tree /dev/null)" -c advice.detachedHead=false \
+        git --attr-source="$(git -C "$work" hash-object -t tree /dev/null)" \
+        -c core.attributesFile=/dev/null -c advice.detachedHead=false \
         clone --quiet --depth 1 --revision "${2:-HEAD}" \
-        "https://aur.archlinux.org/$1.git" "${work}/$1" </dev/null >"${work}/clone" 2>&1 3>&- 6>&- || {
-        cat "${work}/clone" >&2
+        "https://aur.archlinux.org/$1.git" "${work}/$1" </dev/null >"${work}/.clone" 2>&1 3>&- 6>&- || {
+        cat "${work}/.clone" >&2
         return 1
     }
 }
@@ -264,18 +267,18 @@ unreviewed() {
 }
 
 # The helper on AUR packages, without its own review: the interface shows them
-# before. After that it builds through data/lib-makepkg.sh, and anew, as a
-# package it has built before may come from another commit. In verbose output the
-# person answers its menus on the terminal, which the runtime shows from the line
+# before. After that it builds through data/lib-makepkg.sh, and loads anew, as its
+# copy of the same version may be of another commit. In verbose output the person
+# answers its menus on the terminal, which the runtime shows from the line
 # `terminal on` on fd 3 until `terminal off`.
 aur_sync() {
-    local status=0
+    local status=0 reload
     local -a options
     case "$SM_AUR" in
-    paru) options=(--skipreview) ;;
-    yay) options=(--answerclean None --answerdiff None --answeredit None) ;;
+    paru) options=(--skipreview) reload=--redownload=all ;;
+    yay) options=(--answerclean None --answerdiff None --answeredit None) reload=--redownloadall ;;
     esac
-    if [ -n "${SM_PINS:-}" ]; then options+=(--makepkg "${work}/makepkg" --rebuild); fi
+    if [ -n "${SM_PINS:-}" ]; then options+=(--makepkg "${work}/makepkg" "$reload"); fi
     if ! asks; then
         aur "${options[@]}" "$@"
         return
