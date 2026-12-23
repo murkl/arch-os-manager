@@ -643,4 +643,66 @@ mod tests {
             assert_eq!(downgraded(file), "", "{file}");
         }
     }
+
+    /// How an operation that elevates ends and what it calls sudo with, out of reach of the
+    /// system: `stand_in` takes the place of programs.
+    fn elevated(script: &str, args: &str, stand_in: &str, runtime: &Path) -> (Option<i32>, String) {
+        let stand_ins = r#"
+            systemd-inhibit() { false; }
+            for tool in flock grep tail; do eval "$tool() { /usr/bin/$tool \"\$@\"; }"; done"#;
+        let file = format!("{}/scripts/{script}.sh", env!("CARGO_MANIFEST_DIR"));
+        let run = format!("{stand_ins}\n{stand_in}\nexport -f $(compgen -A function)");
+        let mut cmd = Command::new("/usr/bin/bash");
+        cmd.arg("-c")
+            .arg(format!(
+                r#"{run}; exec "$BASH" "$0" {args} 3>&2 4</dev/null 5</dev/null"#
+            ))
+            .arg(file)
+            .env_clear()
+            .env("PATH", "/nowhere")
+            .env("XDG_RUNTIME_DIR", runtime)
+            .envs([("SM_RUN", "Test"), ("SM_AUR", ""), ("SM_FLATPAK", "off")]);
+        let out = cmd.output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    #[test]
+    fn a_second_update_ends_before_pacman() {
+        let runtime = std::env::temp_dir().join(format!("sm-updates-{}", std::process::id()));
+        std::fs::create_dir_all(&runtime).unwrap();
+        let update = || {
+            elevated(
+                "upgrade",
+                "run --reviewed",
+                r#"sudo() { echo "$*"; }"#,
+                &runtime,
+            )
+        };
+        let lock = std::fs::File::create(runtime.join("system-manager-upgrade.lock")).unwrap();
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockShared).unwrap();
+        assert_eq!(update(), (Some(17), String::new()));
+        drop(lock);
+        assert_eq!(update(), (Some(0), "pacman -Syu\n".into()));
+        std::fs::remove_dir_all(&runtime).unwrap();
+    }
+
+    #[test]
+    fn a_locked_account_is_told_only_after_a_refused_password() {
+        let check = |given: &str, attempts: &str| {
+            let stand_in = format!(
+                "{given}
+                sudo() {{ false; }}
+                id() {{ echo user; }}
+                faillock() {{ echo When Type Source Valid; {attempts}; }}"
+            );
+            elevated("system", "validate", &stand_in, Path::new("/nowhere")).0
+        };
+        let password = "export SM_PASSWORD=on";
+        assert_eq!(check(password, "echo 17:08:34 V"), Some(11));
+        // Counted as one more attempt, with none that counts, and without pam_faillock.
+        assert_eq!(check(password, "echo $BASHPID V"), Some(10));
+        assert_eq!(check(password, "echo 17:08:34 I"), Some(10));
+        assert_eq!(check(password, "false"), Some(10));
+        assert_eq!(check("", "echo 17:08:34 V"), Some(10));
+    }
 }

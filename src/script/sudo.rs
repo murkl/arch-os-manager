@@ -1,7 +1,9 @@
 //! The sudo password: asked once, held in memory for the session, never written anywhere and
-//! handed to sudo through pipes only.
+//! handed to sudo through sockets only.
 
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
@@ -38,6 +40,14 @@ pub fn forget() {
     }
 }
 
+/// The end of a socket pair that holds `password` for one read. A pipe could be opened again
+/// through /proc and read by any program of the user.
+pub fn holding(password: &str) -> std::io::Result<OwnedFd> {
+    let (read, mut write) = UnixStream::pair()?;
+    write.write_all(format!("{password}\n").as_bytes())?;
+    Ok(read.into())
+}
+
 /// How often the renewal looks whether the shell that started it still lives.
 const TICK: Duration = Duration::from_secs(1);
 
@@ -71,7 +81,10 @@ pub fn renew(shell: i32, every: Duration, script: &Path) -> ExitCode {
 
 /// Whether `script renew` renewed sudo's time stamp, given the password on stdin.
 fn renewed(password: &str, script: &Path) -> bool {
-    let child = Command::new("bash")
+    let Ok(password) = holding(password) else {
+        return false;
+    };
+    Command::new("bash")
         .arg("--noprofile")
         .arg("--norc")
         .arg(script)
@@ -79,17 +92,11 @@ fn renewed(password: &str, script: &Path) -> bool {
         .env_remove("SM_RUN")
         .env_remove("SM_TERMINAL")
         .env_remove("BASH_ENV")
-        .stdin(Stdio::piped())
+        .stdin(password)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = writeln!(stdin, "{password}");
-    }
-    child.wait().is_ok_and(|s| s.success())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]

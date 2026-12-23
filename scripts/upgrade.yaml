@@ -36,6 +36,9 @@ errors:
   16: |
     AUR package not reviewed
     Try again.
+  17: |
+    Another update running
+    Wait until it finishes.
 declined:
   11: |
     AUR update canceled

@@ -1,6 +1,9 @@
 # shellcheck shell=bash source=lib.sh
 . "${BASH_SOURCE[0]%/*}/lib.sh" || exit 1
 
+# One update at a time. The one before keeps the lock for a moment after its end.
+sm_lock=(--exclusive --wait 3)
+
 # What the AUR would bring, or a line `failed` where it cannot be asked. The helper
 # ends with 1 both when nothing is pending and when it failed, and only a failure
 # says why. A package pacman ignores stays as it is.
@@ -106,6 +109,7 @@ op_idle() {
 # the AUR is out of reach, so what it left decides the end.
 op_run() {
     local aur=0 reviewed="" yes
+    if taken; then exit 17; fi
     if [ "${1:-}" = --reviewed ]; then
         reviewed=1
         shift

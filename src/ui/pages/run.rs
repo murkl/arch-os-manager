@@ -358,7 +358,7 @@ impl Page for PasswordPage {
                 let password = self.input.take();
                 self.checking = Some((Instant::now(), password.chars().count()));
                 self.rejected = false;
-                // Held for the run, which hands it to sudo through a pipe.
+                // Held for the run, which hands it to sudo through a socket.
                 script::sudo::set(password);
                 match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
                     Ok(run) => self.auth = Some(run),

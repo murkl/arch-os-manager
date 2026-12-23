@@ -16,3 +16,6 @@ ops:
     title: Reading the system log
 errors:
   10: sudo password required
+  11: |
+    Account locked
+    Try again later.
