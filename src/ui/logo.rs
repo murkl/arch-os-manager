@@ -1,4 +1,4 @@
-//! The larger steps of the splash logo, written by tools/logo.sh.
+//! The larger steps of the splash logo, rastered from the Arch Linux mark.
 
 pub const STEPS: [&[&str]; 2] = [
     &[
