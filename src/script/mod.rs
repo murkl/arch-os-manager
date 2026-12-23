@@ -644,12 +644,14 @@ mod tests {
         }
     }
 
-    /// How an operation that elevates ends and what it calls sudo with, out of reach of the
-    /// system: `stand_in` takes the place of programs.
-    fn elevated(script: &str, args: &str, stand_in: &str, runtime: &Path) -> (Option<i32>, String) {
+    /// How an operation ends and what it prints, out of reach of the system: `stand_in` takes the
+    /// place of programs.
+    fn outcome(script: &str, args: &str, stand_in: &str, runtime: &Path) -> (Option<i32>, String) {
         let stand_ins = r#"
             systemd-inhibit() { false; }
-            for tool in cat flock grep mktemp rm tail; do eval "$tool() { /usr/bin/$tool \"\$@\"; }"; done"#;
+            for tool in awk cat cmp find flock git grep install mkdir mktemp rm sort tail tr; do
+                eval "$tool() { /usr/bin/$tool \"\$@\"; }"
+            done"#;
         let file = format!("{}/scripts/{script}.sh", env!("CARGO_MANIFEST_DIR"));
         let run = format!("{stand_ins}\n{stand_in}\nexport -f $(compgen -A function)");
         let mut cmd = Command::new("/usr/bin/bash");
@@ -671,7 +673,7 @@ mod tests {
         let runtime = std::env::temp_dir().join(format!("sm-updates-{}", std::process::id()));
         std::fs::create_dir_all(&runtime).unwrap();
         let update = || {
-            elevated(
+            outcome(
                 "upgrade",
                 "run --reviewed",
                 r#"sudo() { echo "$*"; }"#,
@@ -695,7 +697,7 @@ mod tests {
                 pgrep() {{ false; }}
                 paru() {{ if [ "$1" = -Qua ]; then {pending}; else echo "built $*"; fi; }}"#
             );
-            elevated(
+            outcome(
                 "upgrade",
                 "run --reviewed",
                 &stand_in,
@@ -724,7 +726,7 @@ mod tests {
                 id() {{ echo user; }}
                 faillock() {{ echo When Type Source Valid; {attempts}; }}"
             );
-            elevated("system", "validate", &stand_in, Path::new("/nowhere")).0
+            outcome("system", "validate", &stand_in, Path::new("/nowhere")).0
         };
         let password = "export SM_PASSWORD=on";
         assert_eq!(check(password, "echo 17:08:34 V"), Some(11));
@@ -733,5 +735,158 @@ mod tests {
         assert_eq!(check(password, "echo 17:08:34 I"), Some(10));
         assert_eq!(check(password, "false"), Some(10));
         assert_eq!(check("", "echo 17:08:34 V"), Some(10));
+    }
+
+    /// A folder with the AUR package `foo`, whose commits `commands` make with `commit`, of every
+    /// file or the one named, and the stand-in by which an operation clones it.
+    fn aur_package(test: &str, commands: &str) -> (PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("sm-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = format!(
+            r#"set -e
+            commit() {{ git add -- "${{1:-.}}"; git -c user.name=a -c user.email=a commit --quiet -m a; }}
+            git init --quiet foo.git
+            cd foo.git
+            {commands}"#
+        );
+        let mut cmd = Command::new("/usr/bin/bash");
+        cmd.args(["-c", &script]).current_dir(&dir);
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        assert!(cmd.status().unwrap().success());
+        let own = "[url \"ssh://nowhere/\"]\ninsteadOf = https://aur.archlinux.org/foo";
+        std::fs::write(dir.join("gitconfig"), own).unwrap();
+        let stand_in = format!(
+            r#"export GIT_CONFIG_GLOBAL={0}/gitconfig GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0=url.file://{0}/.insteadOf GIT_CONFIG_VALUE_0=https://aur.archlinux.org/
+            timeout() {{
+                [ "$4" = GIT_ALLOW_PROTOCOL=https ] || return
+                PATH=/usr/bin /usr/bin/env GIT_ALLOW_PROTOCOL=file "${{@:5}}"
+            }}"#,
+            dir.display()
+        );
+        (dir, stand_in)
+    }
+
+    /// The commit `rev` of the package in `dir`.
+    fn commit_of(dir: &Path, rev: &str) -> String {
+        let mut cmd = Command::new("git");
+        cmd.args(["rev-parse", rev])
+            .current_dir(dir.join("foo.git"));
+        let out = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        out.trim().to_string()
+    }
+
+    #[test]
+    fn a_review_shows_every_file_as_it_is_built() {
+        let (dir, stand_in) = aur_package(
+            "review",
+            r#"echo '# $Format:evil$ ¥' >PKGBUILD
+            echo hidden >foo.install
+            echo dash >-
+            echo break >$'logo.png\nx.install'
+            ln -s foo.install link.install
+            { yes | head -n 100000; printf '\0'; } >late.sh
+            : >empty
+            commit
+            echo '* export-ignore export-subst working-tree-encoding=SHIFT_JIS' >.gitattributes
+            commit .gitattributes"#,
+        );
+        let commit = commit_of(&dir, "HEAD");
+        let shown = outcome("packages", "pkgbuild foo", &stand_in, Path::new("/nowhere"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let files = [
+            "PKGBUILD\n\t# $Format:evil$ ¥",
+            "-\n\tdash",
+            ".gitattributes\n\t* export-ignore export-subst working-tree-encoding=SHIFT_JIS",
+            "empty",
+            "foo.install\n\thidden",
+            "late.sh\nbinary",
+            "link.install\nbinary",
+            "logo.png?x.install\n\tbreak",
+        ];
+        let files: String = files.iter().map(|f| format!("file\t{f}\n")).collect();
+        assert_eq!(shown, (Some(0), format!("commit\t{commit}\n{files}")));
+    }
+
+    /// `timeout` ends git, but not the program git leaves the request to.
+    #[test]
+    fn a_clone_without_an_answer_ends_at_its_limit() {
+        let stand_in = r#"export SM_TERMINAL=off
+            sudo() { :; }
+            pacman() { false; }
+            timeout() { /usr/bin/sleep 9 & echo no answer >&2; return 124; }"#;
+        for (script, args) in [("packages", "pkgbuild foo"), ("features", "install paru")] {
+            let started = std::time::Instant::now();
+            let (code, _) = outcome(script, args, stand_in, Path::new("/nowhere"));
+            assert_eq!(code, Some(10), "{script}");
+            assert!(started.elapsed().as_secs() < 5, "{script}");
+        }
+    }
+
+    #[test]
+    fn a_helper_is_built_from_the_commit_shown() {
+        let (dir, stand_in) = aur_package(
+            "helper",
+            r#"echo '# $Format:evil$' >PKGBUILD
+            echo 'PKGBUILD export-subst' >.gitattributes
+            commit
+            echo unseen >PKGBUILD
+            commit
+            ln -s foo.git ../paru.git"#,
+        );
+        let stand_in = format!(
+            r#"{stand_in}
+            sudo() {{ echo "$*"; }}
+            pacman() {{ false; }}
+            makepkg() {{ cat PKGBUILD; }}"#
+        );
+        let commit = commit_of(&dir, "HEAD~");
+        let install = |args: &str| outcome("features", args, &stand_in, Path::new("/nowhere"));
+        let pinned = install(&format!("install --pin paru {commit} '' paru"));
+        let edited = install(&format!("install --pin paru {commit} mine paru"));
+        let latest = install("install paru");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let built = |text: &str| (Some(0), format!("pacman -S --needed base-devel\n{text}"));
+        assert_eq!(pinned, built("# $Format:evil$\n"));
+        assert_eq!(edited, built("mine"));
+        assert_eq!(latest, built("unseen\n"));
+    }
+
+    /// The helper's copy has them as `.gitattributes` says, and may be of a commit before.
+    #[test]
+    fn a_build_takes_the_files_as_shown() {
+        let (dir, _) = aur_package(
+            "build",
+            r#"echo 'true ¥; evil' >PKGBUILD
+            echo old >foo.install
+            commit
+            echo 'PKGBUILD working-tree-encoding=SHIFT_JIS' >.gitattributes
+            commit .gitattributes
+            git clone --quiet . ../foo
+            # git looks into a file again that is as new as its index.
+            touch -d '1 hour ago' ../foo/PKGBUILD
+            git -C ../foo update-index --refresh
+            git rm --quiet foo.install
+            commit .gitattributes
+            git -C ../foo fetch --quiet
+            printf '#!/bin/sh\ncat PKGBUILD; ls\n' >../makepkg
+            chmod +x ../makepkg
+            mkdir -p ../pins/foo"#,
+        );
+        let copy = std::fs::read_to_string(dir.join("foo/PKGBUILD")).unwrap();
+        assert_eq!(copy, "true \\; evil\n");
+        std::fs::write(dir.join("pins/foo/commit"), commit_of(&dir, "HEAD")).unwrap();
+        let mut cmd = Command::new("/usr/bin/bash");
+        cmd.arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/data/lib-makepkg.sh"
+        ))
+        .current_dir(dir.join("foo"))
+        .env("PATH", format!("{}:/usr/bin", dir.display()))
+        .env("SM_PINS", dir.join("pins"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let built = String::from_utf8(cmd.output().unwrap().stdout).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(built, "true ¥; evil\nPKGBUILD\n");
     }
 }

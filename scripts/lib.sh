@@ -218,9 +218,24 @@ scratch() {
     trap '{ rm -rf "$work"; } 6>/dev/null' EXIT
 }
 
-# Every request leaving the machine, bound to https, redirects included.
+# Every request leaving the machine but a clone, bound to https, redirects included.
 fetch() {
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 "$@"
+}
+
+# The files of an AUR package as git stores them, in a folder of $work named after its
+# base: of the commit given, else of the last. Neither its .gitattributes nor this
+# user's git config hides or changes one, as they would in the archive cgit packs or in
+# a plain clone. What git leaves running at the time limit gets no file of the script
+# to hold open.
+clone() {
+    timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+        git --attr-source="$(git hash-object -t tree /dev/null)" -c advice.detachedHead=false \
+        clone --quiet --depth 1 --revision "${2:-HEAD}" \
+        "https://aur.archlinux.org/$1.git" "${work}/$1" </dev/null >"${work}/clone" 2>&1 3>&- 6>&- || {
+        cat "${work}/clone" >&2
+        return 1
+    }
 }
 
 # The AUR helper chosen in the settings, empty for none.

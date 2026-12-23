@@ -109,27 +109,26 @@ op_unmet() {
 }
 
 # Every file an AUR build runs or installs: `commit` with the one they are from,
-# which git writes at the top of the snapshot, then the PKGBUILD first `file` with
-# its name, and its lines behind a tab, or `binary`.
+# then the PKGBUILD first `file` with its name, and its lines behind a tab, or
+# `binary` for a link and for what holds a NUL anywhere.
 op_pkgbuild() {
     local file commit
     scratch
-    fetch "https://aur.archlinux.org/cgit/aur.git/snapshot/$1.tar.gz" >"${work}/aur.tar.gz" || exit 10
-    gunzip "${work}/aur.tar.gz"
-    commit="$(grep -aom 1 ' comment=[0-9a-f]\{40\}$' "${work}/aur.tar")"
-    printf 'commit\t%s\n' "${commit#*=}"
-    tar -xf "${work}/aur.tar" -C "$work"
+    clone "$1" || exit 10
     cd "${work}/$1"
+    commit="$(git rev-parse HEAD)"
+    printf 'commit\t%s\n' "$commit"
     while IFS= read -r -d '' file; do
-        printf 'file\t%s\n' "$file"
-        if [ ! -s "$file" ] || grep -Iq '' -- "$file"; then
+        printf 'file\t%s\n' "${file//[[:cntrl:]]/?}"
+        # cmp reads a file named - from its input.
+        if [ ! -L "$file" ] && cmp -s -- "./$file" <(tr -d '\0' <"$file"); then
             awk '{ print "\t" $0 }' <"$file"
         else
             echo binary
         fi
     done < <(
         printf 'PKGBUILD\0'
-        find . -type f ! -path ./PKGBUILD ! -path ./.SRCINFO -printf '%P\0' | sort -z
+        find . -path ./.git -prune -o ! -type d ! -path ./PKGBUILD ! -path ./.SRCINFO -printf '%P\0' | sort -z
     )
 }
 
