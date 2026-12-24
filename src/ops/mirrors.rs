@@ -96,8 +96,8 @@ fn read(_: &mut Cx, _: &[String]) -> Result {
     Ok(())
 }
 
-/// Takes the file with the new list. One without a server would stop every update, so it is
-/// not written. The new list lies beside the old one and takes its place in one rename.
+/// Takes the file with the new list in one rename from beside the old one. A list without a
+/// server would stop every update, so it is not written.
 fn save(cx: &mut Cx, args: &[String]) -> Result {
     let new = arg(args, 0)?;
     let serves = |text: Vec<u8>| {

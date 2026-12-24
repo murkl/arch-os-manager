@@ -42,11 +42,10 @@ fn as_stored(empty: &str) -> [String; 3] {
     ]
 }
 
-/// The files of an AUR package as git stores them, in a folder of `work` named after its base:
-/// of the commit given, else of the last. Neither its .gitattributes nor this user's git config
-/// hides or changes one, as they would in the archive cgit packs or in a plain clone. What git
-/// leaves running at the time limit gets no pipe of the operation to hold open. Returns the
-/// folder, None where git did not get the package.
+/// The files of an AUR package as git stores them, at the commit given, else the last, in the
+/// folder of `work` it returns, None where git did not get them. Neither its .gitattributes nor
+/// this user's git config hides or changes one, as they would in cgit's archive or a plain
+/// clone.
 pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String> {
     let dir = work.dir();
     let empty = ["-C", &dir, "hash-object", "-t", "tree", "/dev/null"];
@@ -194,10 +193,9 @@ pub const HELPERS: [Helper; 2] = [
     },
 ];
 
-/// The helper on AUR packages, without its own review: the interface shows them before. After
-/// that it builds through this program as makepkg, and loads anew, as its copy of the same
-/// version may be of another commit. In verbose output the person answers its menus on the
-/// terminal.
+/// The helper on AUR packages, without its own review, which the interface has shown before. It
+/// builds through this program as makepkg and loads anew, as its copy of the same version may
+/// be of another commit.
 #[track_caller]
 pub fn sync<'a, S: AsRef<OsStr>>(cx: &'a Cx, args: impl IntoIterator<Item = S>) -> Result<Cmd<'a>> {
     let known = HELPERS.iter().find(|helper| helper.name == cx.given.aur);
@@ -220,9 +218,9 @@ pub fn sync<'a, S: AsRef<OsStr>>(cx: &'a Cx, args: impl IntoIterator<Item = S>) 
 /// How makepkg ends before the real one takes over: the code to end with.
 type Ended<T = ()> = std::result::Result<T, i32>;
 
-/// makepkg as an AUR helper runs it after a review. Before its first run on a package, the
-/// helper's copy goes to the commit that was shown, with the PKGBUILD the person edited. Any
-/// other package is refused, also one the helper still has from an earlier build.
+/// makepkg as an AUR helper runs it after a review: the helper's copy first goes to the commit
+/// that was shown, with the PKGBUILD the person edited. Any other package is refused, also one
+/// the helper still has from an earlier build.
 pub fn makepkg(args: &[OsString]) -> ExitCode {
     let Err(code) = reviewed(args);
     ExitCode::from(code as u8)

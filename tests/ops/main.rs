@@ -356,9 +356,8 @@ fn cloned(work: &str, tree: &str) -> String {
 }
 
 /// The AUR package `foo` as a folder of the sandbox, its commits made by `commands` with
-/// `commit`, of every file or the one named. Operations run where git fails, with git settings
-/// of the user that change files, and clone the folder in place of the AUR. Returns what they
-/// get as their environment for that.
+/// `commit`, of every file or the one named. Returns the environment in which operations clone
+/// it in place of the AUR, where git fails, with git settings of the user that change files.
 fn aur_package(sandbox: &mut Sandbox, commands: &str) -> Vec<(&'static str, String)> {
     let aur = sandbox.dir.join("aur");
     std::fs::create_dir_all(&aur).unwrap();

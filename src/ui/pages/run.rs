@@ -502,9 +502,9 @@ fn insist(run: &Run, stopping: &mut Option<(Instant, usize)>) {
     }
 }
 
-/// The outcome in a word. The header already names the job, only a recognised cause adds to it.
-/// A run that ended by the person: stopped, or canceled by a no, where the area declares
-/// nothing of its own for that end.
+/// The outcome in a word, as the header already names the job: only a recognised cause adds to
+/// it. A run the person ended is stopped, or canceled by a no, where the area declares nothing
+/// of its own for that end.
 fn halted(stopped: bool, declined: bool, failure: &Failure) -> Option<&'static str> {
     if stopped {
         return Some(t("Stopped"));

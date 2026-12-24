@@ -433,9 +433,8 @@ fn open(cx: &mut Cx, args: &[String]) -> Result {
 }
 
 /// The update indicator from extensions.gnome.org, through the running GNOME Shell, which asks
-/// the person, takes the version for itself and loads it at once. The call returns with the
-/// answer, or with an error. The shell itself serves it: the name org.gnome.Shell.Extensions
-/// starts a helper that drops a call left waiting for the person.
+/// the person and loads it at once. The shell itself serves the call: the name
+/// org.gnome.Shell.Extensions starts a helper that drops one left waiting for the person.
 fn extension_install(cx: &mut Cx, _: &[String]) -> Result {
     let install = ["InstallRemoteExtension", "s", ARCH_UPDATE];
     let (answer, ended) = call(cx, "300s", SHELL, &install).said();

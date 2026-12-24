@@ -37,9 +37,8 @@ fn of_user(args: &[String]) -> Result<bool> {
 }
 
 /// After the scope: the loaded units with their state, joined with the unit files and theirs.
-/// The system's also names the units the graphical session cannot do without, the display
-/// manager and the bus, by what their alias stands for. GNOME's own user units refuse a manual
-/// stop.
+/// The system's also names the display manager and the bus, by what their alias stands for, as
+/// the graphical session cannot do without them.
 fn list(cx: &mut Cx, args: &[String]) -> Result {
     let user = of_user(args)?;
     let scope: &[&str] = if user { &["--user"] } else { &[] };

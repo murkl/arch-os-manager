@@ -373,8 +373,8 @@ fn remove_runtimes(cx: &Cx) -> Result {
         .run()
 }
 
-/// Images first, so the build cache they shared goes free with it. Containers and volumes hold
-/// data and stay. As root, so the group docker is not needed.
+/// Images first, so the build cache they shared goes free with it, while containers and volumes
+/// hold data and stay. As root, so the group docker is not needed.
 fn prune_docker(cx: &Cx) -> Result {
     if !docker_runs(cx) {
         return Ok(());

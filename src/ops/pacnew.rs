@@ -139,8 +139,8 @@ fn merge(cx: &mut Cx, args: &[String]) -> Result {
 }
 
 /// Writes the merged copy beside the configuration with its owner and mode, then renames it
-/// over it, so nothing reads half a configuration. Its folder may be closed to the user. A link
-/// gives the owner and mode of its target, its own mode is 777.
+/// over it, so nothing reads half a configuration. A link gives the owner and mode of its
+/// target, its own mode is 777.
 fn replace(cx: &Cx, target: &str, merged: &str) -> Result {
     let meta = cx
         .sudo("stat", ["-L", "-c", "%a %u %g", "--", target])

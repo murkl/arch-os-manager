@@ -260,9 +260,9 @@ impl Features {
             .any(|(p, s)| p == package && *s == Status::Broken)
     }
 
-    /// The helper operations get: the chosen one, none where it is not installed. With none
-    /// chosen the first that works, else the first installed. One that no longer starts, as
-    /// after a pacman update until it is rebuilt, still counts, so the AUR fails with its error
+    /// The helper operations get: the chosen one, none where it is not installed, without a
+    /// choice the first that works, else the first installed. One that no longer starts, as
+    /// after a pacman update until it is rebuilt, counts, so the AUR fails with its error
     /// instead of being left out.
     pub fn aur_helper(&self, chosen: Option<&str>) -> Option<&'static str> {
         let installed = |h: &&str| self.ok(h) || self.broken(h);
@@ -443,7 +443,10 @@ fn build(cx: &Cx, helper: &str) -> Result {
         .run()
 }
 
-/// reflector's own configuration, which its service reads.
+/// reflector's own configuration ranks by age, worldwide: as packaged, it gets lines appended
+/// that rank by speed, within the country of the time zone where Arch has a mirror there.
+/// pacman ends with 1 on altered files of the package itself, so only what it prints tells a
+/// changed configuration.
 const REFLECTOR: &str = "/etc/xdg/reflector/reflector.conf";
 
 /// reflector's own configuration ranks by age, worldwide. As packaged, it gets lines appended,
@@ -513,9 +516,9 @@ fn lists(countries: &str, code: &str) -> bool {
     codes.any(|listed| listed == Some(code))
 }
 
-/// What a package started goes with it. An AUR helper may be its -bin or -git package, so the
-/// owner of its command decides. Any other is the package pacman finds for the name, as
-/// neovim-symlinks provides vim.
+/// What a package started goes with it. The owner of the command decides for an AUR helper,
+/// which may be its -bin or -git package, and pacman for any other name, as neovim-symlinks
+/// provides vim.
 fn remove(cx: &mut Cx, args: &[String]) -> Result {
     let package = arg(args, 0)?;
     let found;

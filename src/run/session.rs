@@ -152,10 +152,9 @@ impl Session {
         }
     }
 
-    /// Signals what runs in the foreground of the terminal, as the terminal itself would. A
-    /// program that reads ^C as a key of its own still receives it this way. The interrupt
-    /// comes from the kernel, which sends no other signal but quit and stop: a sudo that
-    /// runs its command is root's and takes none of this user's.
+    /// Signals what runs in the foreground of the terminal, as the terminal itself would, so a
+    /// program that reads ^C as a key of its own still receives it. The kernel sends the
+    /// interrupt: a sudo that runs its command is root's and takes no signal of this user's.
     pub fn signal(&self, signal: rustix::process::Signal) {
         // TIOCSIG of <asm-generic/ioctls.h>, which pty.c of the kernel serves on the master.
         const TIOCSIG: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<i32>(b'T', 0x36);
@@ -281,9 +280,7 @@ fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
 type Held = (OwnedFd, UnixStream);
 
 /// The command of a run, and what it is given at fd 4 and on. Only what elevates holds shutdown
-/// off: systemctl refuses a reboot while its caller's own lock blocks it. With the password held,
-/// sudo takes it from fd 4 and this program's renewal from fd 5, never from the terminal, where
-/// any program of the run could ask for it in sudo's words.
+/// off: systemctl refuses a reboot while its caller's own lock blocks it.
 fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Held>), String> {
     let mut given = GIVEN.lock().unwrap().clone();
     given.shown = true;

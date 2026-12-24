@@ -80,8 +80,7 @@ fn update(source: Source, name: &str, old: &str, new: &str) -> Update {
 }
 
 /// What the AUR would bring, or the AUR as failed where it cannot be asked. The helper ends
-/// with 1 both when nothing is pending and when it failed, and only a failure says why. A
-/// package pacman ignores stays as it is.
+/// with 1 both when nothing is pending and when it failed, and only a failure says why.
 fn aur_list(cx: &Cx) -> Result<Pending> {
     let work = Scratch::new()?;
     let errors = work.file("errors");
@@ -106,10 +105,9 @@ fn aur_list(cx: &Cx) -> Result<Pending> {
     Ok(list)
 }
 
-/// What the repositories would bring. checkupdates syncs a copy of the databases, so nothing
-/// half-synced is left, and ends with 2 when nothing is pending. Two at once, as the timer and
-/// the interface may run, share that copy, so one waits for the other. Mirrors out of reach
-/// fail the whole check.
+/// What the repositories would bring, by checkupdates, which syncs a copy of the databases, so
+/// nothing half-synced is left. The timer and the interface may run at once and share that
+/// copy, so one waits for the other.
 fn repo_list(cx: &Cx) -> Result<Vec<Update>> {
     let user = rustix::process::getuid().as_raw();
     let lock = temporary().join(format!("checkup-db-{user}.lock"));
@@ -133,10 +131,9 @@ fn repo_list(cx: &Cx) -> Result<Vec<Update>> {
     }
 }
 
-/// What Flatpak would bring. A version is often missing or unchanged, a commit and a name
-/// never, and empty fields between tabs collapse, so the version comes last. An app without a
-/// name of its own gets the end of its id from Flatpak, as Compat.i386 is i386. An id pending
-/// in two branches, as a runtime may be, carries its branch.
+/// What Flatpak would bring, the version last, as it is often missing and empty fields between
+/// tabs collapse. An app without a name of its own gets the end of its id from Flatpak, as
+/// Compat.i386 is i386, and an id pending in two branches carries its branch.
 fn flatpak_list(cx: &Cx) -> Pending {
     let asked = |columns: &[&str]| cx.cmd("flatpak", columns).out().ok();
     let installed = [
@@ -183,9 +180,8 @@ fn flatpak_list(cx: &Cx) -> Pending {
     list
 }
 
-/// What an update would bring. The AUR or Flatpak, where it cannot be asked, is named as
-/// failed, so the others still count. Both are asked beside the repositories and told after
-/// them, in this order.
+/// What an update would bring, in this order. The AUR or Flatpak, where it cannot be asked, is
+/// named as failed, so the others still count.
 fn list(cx: &mut Cx, _: &[String]) -> Result {
     let cx = &*cx;
     let told = |asked: Option<ScopedJoinHandle<Pending>>| match asked {
@@ -245,9 +241,9 @@ fn idle(_: &mut Cx, args: &[String]) -> Result {
 pub const REVIEWED: &str = "--reviewed";
 
 /// Repositories first, then what is built on top of them: after `REVIEWED` the AUR packages
-/// given and no other, else all the helper finds, none while another package is built. A
-/// failing AUR helper leaves Flatpak still to update. It also fails where nothing is left to do
-/// and the AUR is out of reach, so what it left decides the end.
+/// given and no other, else all the helper finds. A failing AUR helper leaves Flatpak still to
+/// update, and what it left pending decides the end, as it also fails where nothing is left to
+/// do.
 fn run(cx: &mut Cx, args: &[String]) -> Result {
     if cx.taken() {
         return exit(17);

@@ -24,9 +24,9 @@ pub fn ending(status: &str, signals: &[i32]) -> Vec<i32> {
     signals.iter().copied().filter(taken).collect()
 }
 
-/// Puts each fd at its number in the child: 3 where an operation writes its events, 4 and 5
-/// where it reads the password. Each goes above them all first, so none is overwritten before
-/// it moved. Runs between fork and exec, so at most three and nothing allocated.
+/// Puts each fd at its number in the child, from 3 on, each above them all first, so none is
+/// overwritten before it moved. Runs between fork and exec, so at most three and nothing
+/// allocated.
 pub fn attach(fds: &[(RawFd, RawFd)]) -> std::io::Result<()> {
     let mut moved = [(-1, -1); 3];
     // SAFETY: the fds stay open in the parent until spawn returns, and the numbers are ours to

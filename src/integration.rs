@@ -173,3 +173,62 @@ fn plan(settings: &Settings, features: &Features) -> Applied {
         indicator: features.ok("gnome-arch-update"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn standing(handle: &str, notified: &[&str]) -> State {
+        State {
+            notified: notified.iter().map(|u| u.to_string()).collect(),
+            notification: Some(handle.into()),
+            ..State::default()
+        }
+    }
+
+    fn left(notices: Vec<Notice>, before: &State) -> Option<String> {
+        let mut answer = Answer::default();
+        notices.into_iter().for_each(|notice| answer.take(notice));
+        let mut state = State {
+            notified: before.notified.clone(),
+            notification: before.notification.clone(),
+            ..State::default()
+        };
+        answer.settle(&mut state, vec!["foo 2".into()]);
+        assert_eq!(state.notified, ["foo 2"]);
+        state.notification
+    }
+
+    #[test]
+    fn a_notification_is_remembered_while_it_stands() {
+        let shown = || Notice::Shown("7".into());
+        let opened = Notice::Chosen("open".into());
+        assert_eq!(
+            left(vec![shown(), Notice::Standing], &State::default()),
+            Some("7".into())
+        );
+        assert_eq!(left(vec![shown(), opened], &standing("7", &[])), None);
+        // Another run took its place.
+        assert_eq!(left(vec![shown()], &standing("8", &[])), Some("8".into()));
+    }
+
+    #[test]
+    fn only_news_is_announced_again() {
+        let now = ["foo 2".to_string()];
+        let told = State {
+            notified: now.to_vec(),
+            ..State::default()
+        };
+        assert!(fresh(&now, &State::default()));
+        assert!(!fresh(&now, &told));
+        assert!(fresh(&now, &standing("7", &["foo 2"])));
+
+        assert_eq!(quiet(0, false, false).as_deref(), Some("updates: none"));
+        assert_eq!(
+            quiet(1, false, true).as_deref(),
+            Some("updates: 1, announced before")
+        );
+        assert_eq!(quiet(1, true, true), None);
+        assert_eq!(quiet(1, false, false), None);
+    }
+}

@@ -1,5 +1,5 @@
-//! The one place that starts programs for an operation, and what every operation shares: its
-//! events on fd 3, the lock and the inhibitor of a run, and sudo with the password held.
+//! Starts the programs of an operation, and what every operation shares: its events on fd 3, the
+//! lock and the inhibitor of a run.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

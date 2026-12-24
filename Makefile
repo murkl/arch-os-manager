@@ -16,13 +16,9 @@ deps:
 build:
 	cargo build --release --locked
 
-# Against a throwaway configuration, the menu entry and the timer included, and
-# so the data and settings of this user that what it runs reads, such as
-# Flatpak's installation of this user and paru.conf. What it runs still runs on
-# this machine. GSettings goes to a file there: on the session's dconf it would
-# write the real database and read the throwaway one. Flatpak's exports join the
-# search path as systemd's generator puts them there for a session, or Flatpak
-# warns at every change.
+# Against a throwaway configuration, menu entry, timer and GSettings included, though what it
+# runs still runs on this machine. Flatpak's exports join the search path as systemd's generator
+# puts them there for a session, or Flatpak warns at every change.
 run:
 	export SM_HOME="$(CURDIR)/target/home" XDG_DATA_HOME="$(CURDIR)/target/home/data" \
 		XDG_CONFIG_HOME="$(CURDIR)/target/home/config" GSETTINGS_BACKEND=keyfile; \

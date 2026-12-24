@@ -9,13 +9,10 @@ use super::exec::{OrFail, say};
 use super::{Cx, Event, Given, Result};
 
 impl Cx {
-    /// A run that elevates with the password held gets it on fd 4 and fd 5, never on the
-    /// terminal, where any program of the run could ask for it in sudo's words. sudo takes it
-    /// from fd 4, and the program renews sudo's time stamp from fd 5 each minute while this
-    /// process lives. After a wrong one the same sudo gets the next the person types, since a
-    /// prompt left without one counts towards the lock of pam_faillock too. Its question ends
-    /// the line, so the program counts them against the passwords handed in. Where it took none, sudo
-    /// then asks on the terminal, but a locked account ends the run.
+    /// sudo takes the password held from fd 4 and the renewal of its time stamp from fd 5,
+    /// never from the terminal, where any program of the run could ask for it in sudo's words.
+    /// After a wrong one the same sudo gets the next the person types, since a prompt left
+    /// without one counts towards the lock of pam_faillock too.
     pub(super) fn elevate(&mut self, password: OwnedFd, renewal: OwnedFd) -> Result {
         if locked() {
             self.event(&Event::Settled);
@@ -51,10 +48,9 @@ impl Cx {
     }
 }
 
-/// Whether pam_faillock turns the user away whatever the password is. sudo keeps that to
-/// itself, the attempts that count tell it, until `unlock_time` after the last. A `deny` of 0
-/// locks nobody, an `unlock_time` of 0 for good. A sudo without pam_faillock still takes the
-/// password, so only a refusal makes it an error.
+/// Whether pam_faillock turns the user away whatever the password is, which sudo keeps to
+/// itself: the attempts that count tell it, until `unlock_time` after the last. A `deny` of 0
+/// locks nobody, an `unlock_time` of 0 locks for good.
 fn locked() -> bool {
     let said = |program: &str, args: &[&str]| {
         let out = Command::new(program)

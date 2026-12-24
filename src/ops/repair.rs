@@ -117,9 +117,9 @@ fn keyring(cx: &mut Cx, _: &[String]) -> Result {
 }
 
 /// Finds each package whose files lost content, type or existence as pacman -Qkk checks them,
-/// never for owner, mode or time, which a filesystem such as the vfat of /boot keeps its own
-/// way. Backup files of hand-edited configuration never count. A native package is found for a
-/// reinstall, an AUR package only named.
+/// but not edited backup files, nor owner, mode or time, which a filesystem such as the vfat of
+/// /boot keeps its own way. A native package is found for a reinstall, an AUR package only
+/// named.
 fn files(cx: &mut Cx, _: &[String]) -> Result {
     cx.step("check");
     let (report, _) = cx.sudo("pacman", ["-Qkk"]).merged().said();

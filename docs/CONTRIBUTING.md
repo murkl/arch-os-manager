@@ -42,7 +42,7 @@ sudo pacman -S --needed git make
 3. Its texts in `locales/de.po`
 4. Its test in `tests/ops/<area>.rs`
 
-`make test` fails until every text is translated. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
+`make test` fails until every text is translated. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 
 **Note:** _The fields of `Operation` and `Area` in `src/ops/mod.rs` name what else it declares. Optional packages are `OPTIONAL` in `src/ops/features.rs`._
 

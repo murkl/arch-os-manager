@@ -234,9 +234,8 @@ fn linked(page: &str) -> impl Iterator<Item = &str> {
     addresses.map(|(address, _)| address).filter(package)
 }
 
-/// Every version of a package at hand, newest first, with where it lies. The Arch Linux
-/// Archive keeps every build of the official repositories. Out of reach, it is told as such and
-/// the cache still counts.
+/// Every version of a package at hand, newest first, with where it lies. Without the Arch Linux
+/// Archive, which keeps every build of the official repositories, the cache still counts.
 fn versions(cx: &mut Cx, args: &[String]) -> Result {
     let name = arg(args, 0)?;
     // The first place of each version.

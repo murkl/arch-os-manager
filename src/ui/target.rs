@@ -93,9 +93,8 @@ pub const PAGES: [Target; 12] = [
     Target::Features,
 ];
 
-/// The command line under its heading, each row a command and what it does. The help and the
-/// about page show it. An option of a command stands in what it does, so the command fits the
-/// label column of the page.
+/// The command line under its heading, each row a command and what it does. An option of a
+/// command stands in what it does, so the command fits the label column of the about page.
 pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
     let s = |text: &str| text.to_string();
     let rows = vec![
