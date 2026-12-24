@@ -83,12 +83,15 @@ pub fn unknown(names: &[String], found: &[Package]) -> Vec<String> {
 pub struct File {
     pub name: String,
     pub text: Option<String>,
+    /// Else the text is read as Latin-1, which has a character for every byte.
+    pub utf8: bool,
 }
 
 /// The commit of the files `packages pkgbuild` prints.
-pub fn commit(out: &str) -> &str {
-    out.lines()
-        .find_map(|l| l.strip_prefix("commit\t"))
+pub fn commit(out: &[u8]) -> &str {
+    out.split(|b| *b == b'\n')
+        .find_map(|l| l.strip_prefix(b"commit\t"))
+        .and_then(|l| std::str::from_utf8(l).ok())
         .unwrap_or_default()
 }
 
@@ -98,33 +101,52 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The files `packages pkgbuild` prints, the PKGBUILD first.
-pub fn files(out: &str) -> Vec<File> {
-    let mut files: Vec<File> = Vec::new();
-    for line in lines(out) {
-        if let Some(name) = line.strip_prefix("file\t") {
-            files.push(File {
-                name: name.to_string(),
-                text: Some(String::new()),
-            });
-        } else if let Some(file) = files.last_mut() {
-            match (line.strip_prefix('\t'), &mut file.text) {
-                (Some(line), Some(text)) => text.extend([line, "\n"]),
-                _ => file.text = None,
+pub fn files(out: &[u8]) -> Vec<File> {
+    let mut files: Vec<(&[u8], Option<Vec<u8>>)> = Vec::new();
+    for line in out.split_inclusive(|b| *b == b'\n') {
+        if let Some(name) = line.strip_prefix(b"file\t") {
+            files.push((name.strip_suffix(b"\n").unwrap_or(name), Some(Vec::new())));
+        } else if let Some((_, bytes)) = files.last_mut() {
+            match (line.strip_prefix(b"\t"), bytes) {
+                (Some(line), Some(bytes)) => bytes.extend(line),
+                (_, bytes) => *bytes = None,
             }
         }
     }
-    files
+    files.into_iter().map(file).collect()
+}
+
+fn file((name, bytes): (&[u8], Option<Vec<u8>>)) -> File {
+    let text = bytes.map(String::from_utf8);
+    File {
+        name: String::from_utf8_lossy(name).into_owned(),
+        utf8: !matches!(text, Some(Err(_))),
+        text: text.map(|text| {
+            text.unwrap_or_else(|e| e.as_bytes().iter().map(|b| char::from(*b)).collect())
+        }),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn reads_the_files_of_a_package() {
-        let out = "commit\t6a21\nfile\tPKGBUILD\n\tpkgname=foo\n\t\n\tfile\tx\nfile\tlogo.png\nbinary\nfile\tempty\n";
+        let out = b"commit\t6a21\nfile\tPKGBUILD\n\tpkgname=foo\n\t\n\tfile\tx\nfile\tlogo.png\nbinary\nfile\tempty\n";
         assert_eq!(super::commit(out), "6a21");
         let files = super::files(out);
         let texts: Vec<_> = files.iter().map(|f| f.text.as_deref()).collect();
         assert_eq!(texts, [Some("pkgname=foo\n\nfile\tx\n"), None, Some("")]);
         assert_eq!(files[1].name, "logo.png");
+    }
+
+    #[test]
+    fn a_file_in_latin_1_stays_readable_and_is_told_from_utf_8() {
+        let files =
+            super::files(b"file\tfix.patch\n\t+M\xfcller\nfile\tPKGBUILD\n\t# M\xc3\xbcller\n");
+        let read: Vec<_> = files.iter().map(|f| (f.text.as_deref(), f.utf8)).collect();
+        assert_eq!(
+            read,
+            [(Some("+Müller\n"), false), (Some("# Müller\n"), true)]
+        );
     }
 }

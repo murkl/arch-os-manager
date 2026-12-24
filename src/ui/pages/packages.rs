@@ -12,7 +12,7 @@ use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_s
 use crate::data::versions::{Version, parse as parse_versions, unreachable};
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
-use crate::script::{self, Failure, op, query};
+use crate::script::{self, Failure, op, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::{Fetch, Task};
 use crate::ui::icon;
@@ -988,7 +988,7 @@ impl PkgbuildPage {
     pub fn new(base: &str) -> PkgbuildPage {
         let b = base.to_string();
         PkgbuildPage {
-            fetch: Fetch::new(move || review::files(&query(op::PACKAGES_PKGBUILD, &[&b])?)),
+            fetch: Fetch::new(move || review::files(&query_bytes(op::PACKAGES_PKGBUILD, &[&b])?)),
             detail: Detail::default(),
             shown: false,
         }
@@ -1041,7 +1041,7 @@ mod tests {
     fn shown(out: &'static str) -> String {
         const AREA: Rect = Rect::new(0, 0, 40, 20);
         let mut page = PkgbuildPage {
-            fetch: Fetch::new(move || review::files(out)),
+            fetch: Fetch::new(move || review::files(out.as_bytes())),
             detail: Detail::default(),
             shown: false,
         };

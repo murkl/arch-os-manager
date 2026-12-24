@@ -4,9 +4,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
-use super::detail::{Span, visible};
+use super::detail::{Span, signs, visible};
 use super::draw::{put, scrollbar, width};
 use super::{Ctx, Key, Tone};
+
+/// The lines of a text in pieces of their own tone.
+type Colour = fn(&str) -> Vec<Vec<Span>>;
 
 pub struct Editor {
     lines: Vec<String>,
@@ -19,8 +22,8 @@ pub struct Editor {
     /// The lines in view, as last drawn.
     page: usize,
     changed: bool,
-    /// Each line in pieces of their own tone, else a comment muted.
-    colour: Option<fn(&str) -> Vec<Span>>,
+    /// None mutes the comments only.
+    colour: Option<Colour>,
 }
 
 impl Editor {
@@ -38,7 +41,7 @@ impl Editor {
         }
     }
 
-    pub fn coloured(mut self, colour: fn(&str) -> Vec<Span>) -> Editor {
+    pub fn coloured(mut self, colour: Colour) -> Editor {
         self.colour = Some(colour);
         self
     }
@@ -150,16 +153,14 @@ impl Editor {
         }
         self.page = rows;
         self.top = self.top.clamp(self.row.saturating_sub(rows - 1), self.row);
-        let before: String = self.lines[self.row].chars().take(self.col).collect();
-        let mut cursor = 0;
-        for (text, ..) in visible(&[(before, Tone::Normal, false)], s.glyphs) {
-            right_of(&text, &mut cursor, 0);
-        }
+        let signs = signs(&self.lines[self.row], s.glyphs);
+        let cursor: usize = signs.iter().take(self.col).map(|sign| sign.cells).sum();
         self.left = self.left.clamp(cursor.saturating_sub(cols - 1), cursor);
+        let coloured = self.colour.map(|colour| colour(&self.text()));
         for (i, line) in self.lines.iter().enumerate().skip(self.top).take(rows) {
             let y = area.y + (i - self.top) as u16;
-            let spans = match self.colour {
-                Some(colour) => colour(line),
+            let spans = match &coloured {
+                Some(lines) => lines[i].clone(),
                 None if line.trim_start().starts_with('#') => {
                     vec![(line.clone(), Tone::Muted, false)]
                 }
