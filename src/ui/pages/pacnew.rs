@@ -216,7 +216,10 @@ impl Page for FilePage {
         let features = &ctx.shared.features;
         let missing = features.lacking(|_| tool.is_some(), t("needs a diff tool"));
         let merge = match tool {
-            Some(tool) => tf("Merge in {tool}", &[("tool", &tool)]),
+            Some(tool) => {
+                let name = tool.rsplit('/').next().unwrap_or(tool);
+                tf("Merge in {tool}", &[("tool", &name)])
+            }
             None => t("Merge").into(),
         };
         acts.push(

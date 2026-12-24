@@ -192,7 +192,9 @@ impl Run {
                     } else if self.declined == Some(self.program) && prompt::answered(&line) {
                         self.declined = None;
                     }
-                    crate::log::write("OUT", &format!("{}| {line}", self.op));
+                    if !self.op.operation.private {
+                        crate::log::write("OUT", &format!("{}| {line}", self.op));
+                    }
                     self.progress.feed(&line);
                     if self.recent.len() == KEEP {
                         self.recent.pop_front();
@@ -595,27 +597,34 @@ mod tests {
         assert!(!run.recent.iter().any(|l| l.contains("counted")));
     }
 
+    /// One test, as the log is one for the process.
     #[test]
-    fn an_answer_the_terminal_hides_stays_out_of_the_log() {
-        let log = std::env::temp_dir().join(format!("sm-answer-{}.log", std::process::id()));
+    fn what_only_the_person_may_read_stays_out_of_the_log() {
+        let log = std::env::temp_dir().join(format!("sm-secret-{}.log", std::process::id()));
         crate::log::init(&log).unwrap();
-        let mut cmd = std::process::Command::new("/usr/bin/bash");
-        cmd.args(["-c", "read -rsp '==> ' word; echo; echo ${#word} letters"])
-            .env_clear();
-        let (tx, events) = std::sync::mpsc::channel();
-        let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
-        let mut run = Run::with(crate::ops::packages::INSTALL, session, (24, 80));
-        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
-            run.on_event(event);
-            if run.prompt.is_some() {
-                assert!(run.hides());
-                run.answer("open sesame");
+        let ran = |op, script: &str| {
+            let mut cmd = std::process::Command::new("/usr/bin/bash");
+            cmd.args(["-c", script]).env_clear();
+            let (tx, events) = std::sync::mpsc::channel();
+            let sink = move |event| drop(tx.send(event));
+            let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
+            let mut run = Run::with(op, session, (24, 80));
+            while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
+                run.on_event(event);
+                if run.prompt.is_some() {
+                    assert!(run.hides());
+                    run.answer("open sesame");
+                }
             }
-        }
+            run.screen().contents()
+        };
+        let asks = "read -rsp '==> ' word; echo; echo ${#word} letters";
+        ran(crate::ops::packages::INSTALL, asks);
+        assert!(ran(crate::ops::pacnew::MERGE, "echo root:hash").contains("root:hash"));
         let logged = std::fs::read_to_string(&log).unwrap();
         std::fs::remove_file(log).unwrap();
         assert!(logged.contains("answered") && logged.contains("11 letters"));
         assert!(!logged.contains("open sesame"), "{logged}");
+        assert!(!logged.contains("root:hash"), "{logged}");
     }
 }

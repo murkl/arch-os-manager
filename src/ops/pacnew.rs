@@ -33,6 +33,7 @@ pub static AREA: Area = Area {
             },
             Operation {
                 sudo: true,
+                private: true,
                 steps: &[("snapshot", "Taking a snapshot")],
                 ..Operation::new("merge", "Merging the configuration", merge)
             },
@@ -183,12 +184,16 @@ pub const DIFF_TOOLS: [DiffTool; 3] = [
     },
 ];
 
-/// The diff tool chosen in the settings.
+/// The diff tool given. One that is not declared gets both files and the terminal.
 fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
-    let chosen = DIFF_TOOLS.iter().find(|tool| tool.name == cx.given.diff);
-    match chosen {
+    let given = &*cx.given.diff;
+    match DIFF_TOOLS.iter().find(|tool| tool.name == given) {
         Some(tool) => (tool.merge)(cx, current, new),
-        None => exit(15),
+        None if given.is_empty() => exit(15),
+        None => {
+            let named = cx.cmd(given, [current, new]).localized();
+            named.on_terminal().run()
+        }
     }
 }
 

@@ -409,6 +409,34 @@ fn a_merge_goes_into_the_configuration_with_its_owner_and_mode() {
 }
 
 #[test]
+fn a_named_program_merges_both_files_on_the_terminal_of_the_run() {
+    let sandbox = Sandbox::new("pacnew-named");
+    let file = sandbox.path("etc/a.conf.pacnew");
+    sandbox.stand_in("sudo", AS_ROOT);
+    sandbox.stand_in("pacdiff", &format!("echo {file}"));
+    let merged_by = |tool: &str, body: &str| {
+        sandbox.file("etc/a.conf", "current\n");
+        sandbox.file("etc/a.conf.pacnew", "new\n");
+        diff_tool(&sandbox, "my tool", body);
+        sandbox.op_of("pacnew merge", &[&file], &[("diff", tool)])
+    };
+    let path = sandbox.path("bin/my tool");
+    for tool in ["my tool", &path] {
+        let merged = merged_by(tool, r#"[ $# = 2 ] && /usr/bin/cat "$2" >"$1""#);
+        assert_eq!(merged.code, Some(0), "{merged:?}");
+        assert_eq!(merged.events, ["terminal\ton", "terminal\toff"]);
+        assert!(merged.calls.iter().any(|call| call == "LC_ALL=unset"));
+        let new = ("etc/a.conf".to_string(), "new\n".to_string());
+        assert_eq!(sandbox.tree(), [new]);
+    }
+    // What a failed program saved is not taken.
+    let failed = merged_by("my tool", r#"echo half >"$1"; exit 3"#);
+    assert_eq!(failed.code, Some(1));
+    assert_eq!(sandbox.tree().len(), 2);
+    assert_eq!(sandbox.tree()[0].1, "current\n");
+}
+
+#[test]
 fn vim_merges_on_the_terminal_of_the_run() {
     let sandbox = Sandbox::new("pacnew-vim");
     let dir = sandbox.dir.display().to_string();
