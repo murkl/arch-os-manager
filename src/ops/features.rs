@@ -12,7 +12,11 @@ use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Query, Result, aur, exit};
 use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
 pub static AREA: Area = Area {
-    errors: &[(10, "AUR unreachable"), (11, OUTDATED)],
+    errors: &[
+        (10, "AUR unreachable"),
+        (11, OUTDATED),
+        (12, "AUR package not reviewed\nTry again.\n"),
+    ],
     hints: &[GONE],
     ..Area::new(
         "features",
@@ -24,6 +28,7 @@ pub static AREA: Area = Area {
             },
             Operation {
                 sudo: true,
+                confirm: Some("Remove the packages?\nRemoves with pacman -Rns.\n"),
                 ..Operation::new("remove", "Removing", remove)
             },
         ],
@@ -318,78 +323,42 @@ fn answers(cx: &Cx, command: &[&str]) -> Probed {
     }
 }
 
-/// What a probe is asked for.
-enum Asked {
-    Fact(&'static Fact),
-    Package(&'static Optional),
-}
-
-impl Asked {
-    /// A package by its name, a fact by its name after `@`.
-    fn named(name: &str) -> Option<Asked> {
-        let mut packages = OPTIONAL.iter().flat_map(|(_, packages)| packages.iter());
-        match name.strip_prefix('@') {
-            Some(fact) => FACTS.iter().find(|f| f.name == fact).map(Asked::Fact),
-            None => packages.find(|p| p.name == name).map(Asked::Package),
+/// How a package does, with the version where it works. pacman names the package that provides it,
+/// as paru-bin for paru.
+fn status(cx: &Cx, package: &Optional) -> Status {
+    match (package.probe)(cx) {
+        Probed::Works => {
+            let asked = ["-Q", "--", package.name];
+            let (version, known) = cx.cmd("pacman", asked).quiet().said();
+            let version = if known.is_ok() { &*version } else { "" };
+            let version = version
+                .split_once(' ')
+                .map_or(version, |(_, version)| version);
+            Status::Ok(version.to_string())
         }
-    }
-
-    /// Whether a fact holds, and how a package does, with the version where it works. pacman
-    /// names the package that provides it, as paru-bin for paru.
-    fn status(&self, cx: &Cx) -> Status {
-        let package = match self {
-            Asked::Fact(fact) if (fact.holds)() => return Status::Ok(String::new()),
-            Asked::Fact(_) => return Status::Missing,
-            Asked::Package(package) => package,
-        };
-        match (package.probe)(cx) {
-            Probed::Works => {
-                let asked = ["-Q", "--", package.name];
-                let (version, known) = cx.cmd("pacman", asked).quiet().said();
-                let version = if known.is_ok() { &*version } else { "" };
-                let version = version
-                    .split_once(' ')
-                    .map_or(version, |(_, version)| version);
-                Status::Ok(version.to_string())
-            }
-            Probed::Missing => Status::Missing,
-            Probed::Broken => Status::Broken,
-        }
+        Probed::Missing => Status::Missing,
+        Probed::Broken => Status::Broken,
     }
 }
 
-/// Each argument is a package or `@name` for the fact of that name. All are asked at once, as
-/// some take a while to answer, and the packages told in the order given.
-fn probe(cx: &mut Cx, args: &[String]) -> Result {
+/// The facts that hold, and every optional package. All are asked at once, as some take a while
+/// to answer.
+fn probe(cx: &mut Cx, _: &[String]) -> Result {
     let cx = &*cx;
-    // A name that is neither ends here, as it would read as missing.
-    let mut asked = Vec::new();
-    for name in args {
-        let known = Asked::named(name).ok_or("neither a package nor a fact");
-        asked.push(known.or_fail(name)?);
-    }
-    let found = std::thread::scope(|at_once| {
-        let asked: Vec<_> = asked
-            .iter()
-            .map(|asked| at_once.spawn(|| asked.status(cx)))
+    let list = std::thread::scope(|at_once| {
+        let asked: Vec<_> = packages()
+            .map(|(_, name, package)| (name, at_once.spawn(|| status(cx, package))))
             .collect();
-        let found = asked.into_iter().map(|asked| asked.join());
-        found.collect::<std::thread::Result<Vec<Status>>>()
+        let told = asked
+            .into_iter()
+            .map(|(name, asked)| Ok((name.to_string(), asked.join()?)));
+        told.collect::<std::thread::Result<Vec<_>>>()
     });
-    let mut features = Features::default();
-    for (asked, status) in asked
-        .iter()
-        .zip(found.map_err(|_| "panicked").or_fail("probe")?)
-    {
-        match asked {
-            Asked::Package(package) => features.list.push((package.name.to_string(), status)),
-            Asked::Fact(fact) if matches!(status, Status::Ok(_)) => {
-                features.facts.insert(fact.name.to_string());
-            }
-            Asked::Fact(_) => {}
-        }
-    }
-    PROBE.tell(&features)
+    let holding = FACTS.iter().filter(|fact| (fact.holds)());
+    PROBE.tell(&Features {
+        list: list.map_err(|_| "panicked").or_fail("probe")?,
+        facts: holding.map(|fact| fact.name.to_string()).collect(),
+    })
 }
 
 /// An optional package, set up as recommended.
@@ -400,6 +369,10 @@ fn install(cx: &mut Cx, args: &[String]) -> Result {
     }
     let known = self::package(package).map(|(_, known)| known);
     if AUR_HELPERS.contains(&package) {
+        // makepkg runs here itself and takes any package.
+        if !cx.given.unreviewed && aur::shown(cx, package).0.is_empty() {
+            return exit(12);
+        }
         build(cx, package)?;
     } else {
         cx.sudo("pacman", ["-S", "--needed", "--", package]).run()?;

@@ -3,32 +3,34 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
 pub struct Package {
+    #[serde(alias = "Name")]
     pub name: String,
+    #[serde(alias = "PackageBase")]
     pub package_base: String,
+    #[serde(alias = "Version")]
     pub version: String,
-    #[serde(default)]
+    #[serde(alias = "Description", default)]
     pub description: Option<String>,
-    #[serde(rename = "URL", default)]
+    #[serde(alias = "URL", default)]
     pub url: Option<String>,
-    #[serde(default)]
+    #[serde(alias = "NumVotes", default)]
     pub num_votes: u32,
-    #[serde(default)]
+    #[serde(alias = "Popularity", default)]
     pub popularity: f64,
     /// When it was flagged out of date, seconds since the epoch.
-    #[serde(default)]
+    #[serde(alias = "OutOfDate", default)]
     pub out_of_date: Option<i64>,
-    #[serde(default)]
+    #[serde(alias = "Maintainer", default)]
     pub maintainer: Option<String>,
-    #[serde(default)]
+    #[serde(alias = "LastModified", default)]
     pub last_modified: i64,
     /// Only in an answer to info, as the next three.
-    #[serde(default)]
+    #[serde(alias = "Depends", default)]
     pub depends: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(alias = "MakeDepends", default)]
     pub make_depends: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(alias = "CheckDepends", default)]
     pub check_depends: Option<Vec<String>>,
 }
 
@@ -80,6 +82,7 @@ pub fn unknown(names: &[String], found: &[Package]) -> Vec<String> {
 }
 
 /// A file of an AUR package, without text where it is binary.
+#[derive(Serialize)]
 pub struct File {
     pub name: String,
     pub text: Option<String>,

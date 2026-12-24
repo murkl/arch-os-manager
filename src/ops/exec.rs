@@ -457,13 +457,13 @@ impl Cmd<'_> {
 
     /// As `run`, with `text` on its stdin.
     #[track_caller]
-    pub fn fed(mut self, text: &str) -> Result {
+    pub fn fed(mut self, text: impl AsRef<[u8]>) -> Result {
         let at = Location::caller();
         let (code, ()) = self.start(|inner| {
             let mut child = inner.stdin(Stdio::piped()).spawn()?;
             // A program that ends before it read everything says so by its code.
             if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
+                let _ = stdin.write_all(text.as_ref());
             }
             child.wait().map(|status| (status, ()))
         });

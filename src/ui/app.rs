@@ -8,7 +8,7 @@ use ratatui::Frame;
 use super::target::Target;
 use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
 use crate::data;
-use crate::i18n::{self, Lang};
+use crate::i18n;
 use crate::ops;
 use crate::ops::features::Features;
 use crate::run::{self, Failure, query};
@@ -45,13 +45,7 @@ impl App {
         run::configure(&settings, None);
         // Read before the interface draws a time.
         crate::data::zone();
-        i18n::set(
-            settings
-                .language
-                .as_deref()
-                .and_then(Lang::from_code)
-                .unwrap_or_else(Lang::detect),
-        );
+        i18n::set(crate::cli::language(&settings));
         let (themes, theme_errors) = crate::theme::all();
         for e in &theme_errors {
             crate::warn!("theme skipped: {e}");

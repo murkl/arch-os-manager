@@ -8,7 +8,6 @@ fn unread() -> std::io::PipeWriter {
 #[test]
 fn a_failed_program_ends_the_operation_and_says_so() {
     let sandbox = Sandbox::new("mirrors-fail");
-    let dir = sandbox.dir.display().to_string();
     sandbox.stand_in("sudo", "exit 3");
     let list = sandbox.path("list");
     std::fs::write(&list, "Server = https://example.org/$repo\n").unwrap();
@@ -16,9 +15,7 @@ fn a_failed_program_ends_the_operation_and_says_so() {
     assert_eq!(failed.out, "");
     assert_eq!(
         failed.calls,
-        [&*format!(
-            "sudo install -m 644 -T -- {dir}/list /etc/pacman.d/mirrorlist.new"
-        )]
+        ["sudo install -m 644 -T -- /dev/stdin /etc/pacman.d/mirrorlist.new"]
     );
     assert_eq!(failed.code, Some(1));
     assert_eq!(failed.events, ["fail\t3"]);
@@ -27,7 +24,6 @@ fn a_failed_program_ends_the_operation_and_says_so() {
 #[test]
 fn an_interrupt_leaves_the_end_to_the_program_that_runs() {
     let sandbox = Sandbox::new("interrupt");
-    let dir = sandbox.dir.display().to_string();
     let list = sandbox.path("list");
     std::fs::write(&list, "Server = https://example.org/$repo\n").unwrap();
     // A program that takes the interrupt and ends well: the operation goes on.
@@ -39,7 +35,7 @@ fn an_interrupt_leaves_the_end_to_the_program_that_runs() {
     assert_eq!(
         finished.calls,
         [
-            &*format!("sudo install -m 644 -T -- {dir}/list /etc/pacman.d/mirrorlist.new"),
+            "sudo install -m 644 -T -- /dev/stdin /etc/pacman.d/mirrorlist.new",
             "sudo mv -f -- /etc/pacman.d/mirrorlist.new /etc/pacman.d/mirrorlist"
         ]
     );
@@ -54,9 +50,7 @@ fn an_interrupt_leaves_the_end_to_the_program_that_runs() {
     let interrupted = sandbox.op(&format!("mirrors save {list}"), &[]);
     assert_eq!(
         interrupted.calls,
-        [&*format!(
-            "sudo install -m 644 -T -- {dir}/list /etc/pacman.d/mirrorlist.new"
-        )]
+        ["sudo install -m 644 -T -- /dev/stdin /etc/pacman.d/mirrorlist.new"]
     );
     assert_eq!(interrupted.out, "");
     assert_eq!(interrupted.events, NONE);

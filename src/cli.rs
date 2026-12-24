@@ -1,4 +1,5 @@
-//! The command line: the interface, or one of three answers for installers, scripts and timers.
+//! The command line: the interface, or a command for installers, scripts, timers and other
+//! programs.
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -44,6 +45,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
             "-w" | "--window" => window = true,
             "--new" => only_new = true,
             "init" => command = Some("init"),
+            "connector" => command = Some("connector"),
             "check" => command = Some("check"),
             "notify" => command = Some("notify"),
             page => match PAGES.into_iter().find(|known| known.id() == page) {
@@ -134,11 +136,13 @@ pub fn main() -> ExitCode {
         crate::version(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
-    if command.is_some() {
+    // The connector sees its run to the end first.
+    if command.is_some_and(|command| command != "connector") {
         end_on_signals();
     }
     let code = match command {
         Some("init") => init(),
+        Some("connector") => crate::connector::run(),
         Some("check") => check(),
         Some("notify") => notify(only_new),
         _ => {
@@ -207,16 +211,19 @@ fn refuses_root(command: Option<&str>) -> bool {
     command != Some("check")
 }
 
+/// The language of the settings, else of the session.
+pub fn language(settings: &Settings) -> Lang {
+    settings
+        .language
+        .as_deref()
+        .and_then(Lang::from_code)
+        .unwrap_or_else(Lang::detect)
+}
+
 /// The settings in force and the optional packages there, as a start of the interface reads them.
 fn setup() -> Result<(Settings, Features), Failure> {
     let (settings, _) = Settings::load();
-    i18n::set(
-        settings
-            .language
-            .as_deref()
-            .and_then(Lang::from_code)
-            .unwrap_or_else(Lang::detect),
-    );
+    i18n::set(language(&settings));
     let features = run::features()?;
     run::configure(&settings, Some(&features));
     Ok((settings, features))

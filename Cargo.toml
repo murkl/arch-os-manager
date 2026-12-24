@@ -7,6 +7,8 @@ repository = "https://github.com/murkl/arch-os-manager"
 publish = false
 
 [dependencies]
+dbus = { version = "0.9.12", features = ["stdfd"] }
+dbus-crossroads = "0.5.3"
 fontdue = "0.9.4"
 jiff = "1"
 libc = "0.2"

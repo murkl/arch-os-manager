@@ -88,12 +88,12 @@ fn log(cx: &mut Cx, args: &[String]) -> Result {
 
 /// start, stop, restart, enable or disable, then the unit.
 fn system(cx: &mut Cx, args: &[String]) -> Result {
-    let (verb, unit) = (verb(args)?, arg(args, 1)?);
+    let (verb, unit) = (verb(args)?, unit(args)?);
     cx.sudo("systemctl", [verb, "--", unit]).run()
 }
 
 fn user(cx: &mut Cx, args: &[String]) -> Result {
-    let (verb, unit) = (verb(args)?, arg(args, 1)?);
+    let (verb, unit) = (verb(args)?, unit(args)?);
     cx.cmd("systemctl", ["--user", verb, "--", unit]).run()
 }
 
@@ -104,5 +104,15 @@ fn verb(args: &[String]) -> Result<&str> {
     match verb {
         "start" | "stop" | "restart" | "enable" | "disable" => Ok(verb),
         _ => unknown(verb),
+    }
+}
+
+/// A unit by its name, as enable takes a unit file from anywhere by its path.
+#[track_caller]
+fn unit(args: &[String]) -> Result<&str> {
+    let unit = arg(args, 1)?;
+    match unit.contains('/') {
+        true => unknown(unit),
+        false => Ok(unit),
     }
 }

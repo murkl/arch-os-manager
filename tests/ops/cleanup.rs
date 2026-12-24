@@ -80,15 +80,16 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     } else {
         15
     };
+    let item = |name: &str, bytes: u64| json!({"name": name, "bytes": bytes});
     // 1.50 MiB and 12.00 KiB as bytes.
     let sized = |cache: &str| {
         planned(json!({
-            "orphans": [["lib-a", 1572864], ["lib-b", 12288]],
+            "orphans": [item("lib-a", 1572864), item("lib-b", 12288)],
             "cache": [
-                [format!("{dir}/pkg/a-1.pkg.tar.zst"), 3],
-                [format!("{dir}/pkg/b-1.pkg.tar.zst"), 5],
+                item(&format!("{dir}/pkg/a-1.pkg.tar.zst"), 3),
+                item(&format!("{dir}/pkg/b-1.pkg.tar.zst"), 5),
             ],
-            "aur": [[format!("{cache}paru/clone/old"), old], [format!("{cache}yay/gone"), 0]],
+            "aur": [item(&format!("{cache}paru/clone/old"), old), item(&format!("{cache}yay/gone"), 0)],
         }))
     };
     assert_eq!(told(&plan.out), sized(&format!("{dir}/home/.cache/")));
@@ -243,7 +244,10 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     let stopped = sandbox.op("cleanup plan", &[]);
     assert_eq!(stopped.code, Some(0));
     assert_eq!(stopped.events, NONE);
-    assert_eq!(told(&stopped.out), planned(json!({"docker": "Stopped"})));
+    assert_eq!(
+        told(&stopped.out),
+        planned(json!({"docker": {"state": "stopped"}}))
+    );
     let active = "systemctl is-active --quiet docker.service";
     assert_eq!(
         stopped.calls,
@@ -265,7 +269,10 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     );
     assert_eq!(denied.code, Some(0));
     assert_eq!(denied.events, NONE);
-    assert_eq!(told(&denied.out), planned(json!({"docker": "Denied"})));
+    assert_eq!(
+        told(&denied.out),
+        planned(json!({"docker": {"state": "denied"}}))
+    );
     let listens = "systemctl show --property=Listen --value docker.socket";
     assert_eq!(denied.calls[5], listens, "{:?}", denied.calls);
 
@@ -307,11 +314,8 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
         ]
     );
     // The images no container uses, and what the images and the build cache free.
-    let unused = json!({"unused": ["a:b", "0123456789ab", "untagged"], "bytes": 2000000000});
-    assert_eq!(
-        told(&ready.out),
-        planned(json!({"docker": {"Ready": unused}}))
-    );
+    let unused = json!({"state": "ready", "unused": ["a:b", "0123456789ab", "untagged"], "bytes": 2000000000});
+    assert_eq!(told(&ready.out), planned(json!({"docker": unused})));
     let df = format!("docker --host unix://{socket} system df");
     assert_eq!(
         ready.calls[..3],
@@ -346,7 +350,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
         );
         assert_eq!(
             (failed.code, told(&failed.out)),
-            (Some(0), planned(json!({"docker": "Failed"})))
+            (Some(0), planned(json!({"docker": {"state": "failed"}})))
         );
     }
 }
@@ -389,8 +393,9 @@ fn the_plan_lists_the_unused_images_of_podman() {
             "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
         ]
     );
-    let found =
-        |unused: Value| planned(json!({"podman": {"Ready": {"unused": unused, "bytes": 100}}}));
+    let found = |unused: Value| {
+        planned(json!({"podman": {"state": "ready", "unused": unused, "bytes": 100}}))
+    };
     assert_eq!(told(&ready.out), found(json!(["a:b", "456"])));
     let (images, each) = (
         "podman images --filter containers=false --format",
@@ -442,7 +447,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
             "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
         ]
     );
-    let unasked = planned(json!({"podman": "Failed"}));
+    let unasked = planned(json!({"podman": {"state": "failed"}}));
     assert_eq!((failed.code, told(&failed.out)), (Some(0), unasked.clone()));
     sandbox.stand_in("podman", r#"if [ "$1" = system ]; then exit 125; fi"#);
     let failed = sandbox.op("cleanup plan", &[]);

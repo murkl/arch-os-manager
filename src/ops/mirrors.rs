@@ -14,6 +14,10 @@ pub static AREA: Area = Area {
             12,
             "Mirror list without a server\nThe list stays as it was.\n",
         ),
+        (
+            13,
+            "Mirror list with other settings\nOnly Server and CacheServer are allowed.\n",
+        ),
     ],
     ..Area::new(
         "mirrors",
@@ -49,6 +53,20 @@ fn server(line: &str) -> Option<&str> {
             .strip_prefix('=')?
             .trim_start_matches(space),
     )
+}
+
+/// Whether a mirror list may hold the line: a server, a comment or nothing. What goes past 4095
+/// bytes pacman reads as a line of its own, whatever it says.
+fn lists(line: &str) -> bool {
+    if line.len() >= 4095 {
+        return false;
+    }
+    let line = line.trim_start();
+    let server = |line| server(line).is_some();
+    line.is_empty()
+        || line.starts_with('#')
+        || server(line)
+        || line.strip_prefix("Cache").is_some_and(server)
 }
 
 fn list(cx: &mut Cx, _: &[String]) -> Result {
@@ -96,21 +114,22 @@ fn read(_: &mut Cx, _: &[String]) -> Result {
     Ok(())
 }
 
-/// Takes the file with the new list in one rename from beside the old one. A list without a
-/// server would stop every update, so it is not written.
+/// Puts the new list in place with one rename from beside the old one. A list without a server
+/// would stop every update, so it is not written. Root gets what was checked, as the file could
+/// change after that.
 fn save(cx: &mut Cx, args: &[String]) -> Result {
-    let new = arg(args, 0)?;
-    let serves = |text: Vec<u8>| {
-        String::from_utf8_lossy(&text)
-            .lines()
-            .any(|l| server(l).is_some())
-    };
-    if !std::fs::read(new).is_ok_and(serves) {
+    let new = std::fs::read(arg(args, 0)?).unwrap_or_default();
+    let text = String::from_utf8_lossy(&new);
+    if !text.lines().any(|line| server(line).is_some()) {
         return exit(12);
     }
+    // Any other line is a setting of pacman, such as a program it runs as root.
+    if !text.lines().all(lists) {
+        return exit(13);
+    }
     let beside = format!("{MIRRORLIST}.new");
-    cx.sudo("install", ["-m", "644", "-T", "--", new, &beside])
-        .run()?;
+    let install = ["-m", "644", "-T", "--", "/dev/stdin", &beside];
+    cx.sudo("install", install).fed(&new)?;
     cx.sudo("mv", ["-f", "--", &beside, MIRRORLIST]).run()
 }
 

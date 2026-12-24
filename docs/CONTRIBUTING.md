@@ -31,7 +31,8 @@ sudo pacman -S --needed git make
 | `src/run/` | Runs an operation as a query or on a terminal |
 | `src/data/` | Types of the answers, parsers of program output |
 | `src/ui/` | Interface |
-| `tests/ops/` | Operations against stand-ins for what they start, a file per area |
+| `src/connector/` | Interface for other programs on the session bus, its service file is in `assets/` |
+| `tests/ops/` | Operations against stand-ins for what they start, a file per area, the connector on a bus of its own |
 | `locales/de.po` | German, English is in the code |
 | `themes/`, `assets/`, `aur/PKGBUILD` | Themes, fonts and icons, AUR package |
 
@@ -41,6 +42,7 @@ sudo pacman -S --needed git make
 2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
 3. Its texts in `locales/de.po`
 4. Its test in `tests/ops/<area>.rs`
+5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, and its row in the **[➜ Reference](REFERENCE.md#connector)**
 
 `make test` fails until every text is translated. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 

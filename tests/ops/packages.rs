@@ -143,19 +143,19 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
     sandbox.stand_in("curl", answers);
     let package = |name: &str| {
         json!({
-            "Name": name,
-            "PackageBase": "base",
-            "Version": "1-1",
-            "Description": null,
-            "URL": null,
-            "NumVotes": 0,
-            "Popularity": 0.0,
-            "OutOfDate": null,
-            "Maintainer": null,
-            "LastModified": 0,
-            "Depends": null,
-            "MakeDepends": null,
-            "CheckDepends": null,
+            "name": name,
+            "package_base": "base",
+            "version": "1-1",
+            "description": null,
+            "url": null,
+            "num_votes": 0,
+            "popularity": 0.0,
+            "out_of_date": null,
+            "maintainer": null,
+            "last_modified": 0,
+            "depends": null,
+            "make_depends": null,
+            "check_depends": null,
         })
     };
     let found = sandbox.op_of("packages aur-search", &["foo bar"], TRACED);
@@ -1144,7 +1144,17 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
     std::fs::set_permissions(&edited, std::fs::Permissions::from_mode(0o600)).unwrap();
     let edited = edited.display().to_string();
     let reviewed = [
-        "--pin", "foo", "c0ffee", &edited, "--pin", "bar", "1234", &edited, "--pin", "foo", "beef",
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        &edited,
+        "--pin",
+        "bar",
+        "1234000000000000000000000000000000000000",
+        &edited,
+        "--pin",
+        "foo",
+        "beef000000000000000000000000000000000000",
         "",
     ];
     let install = |packages: &[&str], env: &[(&str, &str)]| {
@@ -1168,9 +1178,9 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
             &format!("pins {work}/pins"),
             "./bar/",
             "./bar/PKGBUILD mine",
-            "./bar/commit 1234",
+            "./bar/commit 1234000000000000000000000000000000000000",
             "./foo/",
-            "./foo/commit beef",
+            "./foo/commit beef000000000000000000000000000000000000",
             "mode 644",
             "makepkg beside",
         ]
@@ -1285,7 +1295,14 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
         " --validate",
     ];
     // A file that is not there ends the run before its first program.
-    let missing = ["--pin", "foo", "c0ffee", "/nowhere/PKGBUILD", "aur", "foo"];
+    let missing = [
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        "/nowhere/PKGBUILD",
+        "aur",
+        "foo",
+    ];
     let unlaid = sandbox.op_of("packages install", &missing, &env);
     assert_eq!(unlaid.out, "");
     assert_eq!(unlaid.code, Some(1));
@@ -1296,18 +1313,33 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     let lacking: [&[&str]; 4] = [
         &["--pin"],
         &["--pin", "foo"],
-        &["--pin", "foo", "c0ffee"],
-        &["--pin", "foo", "c0ffee", "", "--pin", "bar", "1234"],
+        &["--pin", "foo", "c0ffee0000000000000000000000000000000000"],
+        &[
+            "--pin",
+            "foo",
+            "c0ffee0000000000000000000000000000000000",
+            "",
+            "--pin",
+            "bar",
+            "1234000000000000000000000000000000000000",
+        ],
     ];
     // A package without a name is none.
-    let nameless = ["--pin", "", "c0ffee", "", "aur", "foo"];
+    let nameless = [
+        "--pin",
+        "",
+        "c0ffee0000000000000000000000000000000000",
+        "",
+        "aur",
+        "foo",
+    ];
     let refused = sandbox.op_of("packages install", &nameless, &env);
     assert_eq!(refused.out, "");
     assert_eq!(refused.events, NONE);
     assert_eq!(refused.calls, NONE);
     assert_eq!(
         (refused.code, refused.calls.len(), refused.events.len()),
-        (Some(1), 0, 0),
+        (Some(2), 0, 0),
         "{}",
         refused.err
     );
@@ -1333,7 +1365,14 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     assert_eq!(unknown.code, Some(2));
     assert!(unknown.err.contains("no operation"), "{}", unknown.err);
 
-    let pinned = ["--pin", "foo", "c0ffee", "", "aur", "foo"];
+    let pinned = [
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        "",
+        "aur",
+        "foo",
+    ];
     let built = sandbox.op_of("packages install", &pinned, &env);
     assert_eq!(
         built.events,
@@ -1471,4 +1510,77 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     assert_eq!(beside.calls[4], sync("aur/foo aur/bar"));
     assert_eq!(beside.calls[5..9], checked_out);
     assert_eq!(sandbox.tree(), []);
+}
+
+#[test]
+fn nothing_of_the_aur_is_built_without_a_review_unless_told() {
+    let sandbox = Sandbox::new("packages-unreviewed");
+    up_to_date(&sandbox, "exit 1");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("paru", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let pin = ["--pin", "foo", commit, ""];
+    let wanted = [("aur", "paru"), ("unreviewed", "off")];
+    let built = |ran: &Outcome| ran.calls.iter().any(|call| call.starts_with("paru --"));
+    let builds: [(&str, &[&str], i32); 3] = [
+        ("packages install", &["aur", "foo"], 15),
+        ("packages change", &["aur:foo"], 15),
+        ("upgrade run", &[], 16),
+    ];
+    for (op, args, code) in builds {
+        let refused = sandbox.op_of(op, args, &wanted);
+        assert_eq!(refused.code, Some(code), "{op} {args:?} {refused:?}");
+        assert!(!built(&refused), "{op} {args:?}: {:?}", refused.calls);
+        let reviewed = sandbox.op_of(op, &[&pin, args].concat(), &wanted);
+        assert!(built(&reviewed), "{op} {args:?}: {:?}", reviewed.calls);
+        let unasked = sandbox.op_of(op, args, &wanted[..1]);
+        assert!(built(&unasked), "{op} {args:?}: {:?}", unasked.calls);
+    }
+    // The review of another package is none of this one.
+    for args in [&["paru"][..], &[&pin[..], &["paru"]].concat()] {
+        let helper = sandbox.op_of("features install", args, &wanted);
+        assert_eq!(helper.code, Some(12), "{:?}", helper.calls);
+        assert!(!helper.calls.iter().any(|call| call.contains("base-devel")));
+    }
+    // Only the repositories, as where nothing of the AUR was reviewed.
+    let without = sandbox.op_of("upgrade run", &["--reviewed"], &wanted);
+    assert!(without.calls.iter().any(|call| call == "sudo pacman -Syu"));
+    assert_eq!((without.code, built(&without)), (Some(0), false));
+}
+
+#[test]
+fn a_pin_names_a_package_and_a_whole_commit() {
+    let sandbox = Sandbox::new("packages-pin-names");
+    sandbox.stand_in("sudo", "exit 0");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let remove = |base: &str, commit: &str| {
+        let args = ["--pin", base, commit, "", "foo"];
+        sandbox.op_of("packages remove", &args, &[])
+    };
+    let past = format!("{commit}\n");
+    for (base, commit) in [
+        ("../foo", commit),
+        ("..", commit),
+        ("-foo", commit),
+        ("foo/bar", commit),
+        ("foo", "--hard"),
+        ("foo", "HEAD"),
+        ("foo", &commit[1..]),
+        ("foo", &past),
+    ] {
+        let refused = remove(base, commit);
+        assert_eq!(
+            (refused.code, &*refused.calls),
+            (Some(2), &[][..]),
+            "{base} {commit}"
+        );
+    }
+    let taken = remove("foo@2.0_a+b-c", commit);
+    assert_eq!(
+        (taken.code, taken.calls.len()),
+        (Some(0), 1),
+        "{}",
+        taken.err
+    );
 }

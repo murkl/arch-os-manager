@@ -47,6 +47,9 @@ fn as_stored(empty: &str) -> [String; 3] {
 /// this user's git config hides or changes one, as they would in cgit's archive or a plain
 /// clone.
 pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String> {
+    if !names(base) {
+        return None;
+    }
     let dir = work.dir();
     let empty = ["-C", &dir, "hash-object", "-t", "tree", "/dev/null"];
     let (empty, _) = cx.cmd("git", empty).said();
@@ -87,6 +90,12 @@ pub struct Pin<'a> {
     pkgbuild: &'a str,
 }
 
+/// Whether a package base may have the name.
+fn names(base: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || "@._+-".contains(c);
+    !base.is_empty() && !base.starts_with(['.', '-']) && base.chars().all(known)
+}
+
 /// The pins of an operation and the arguments after them, else the code to end with and why.
 type Pinned<'a> = std::result::Result<(Vec<Pin<'a>>, &'a [String]), (u8, &'static str)>;
 
@@ -97,9 +106,9 @@ pub fn pins(mut args: &[String]) -> Pinned<'_> {
         let [_, base, commit, pkgbuild, rest @ ..] = args else {
             return Err((2, "--pin needs a base, a commit and a file"));
         };
-        // Without a name, the commit would lie where a package of that name is looked up.
-        if base.is_empty() {
-            return Err((1, "--pin needs a base"));
+        // The base names a folder, and git would read an option in place of the commit.
+        if !names(base) || commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err((2, "--pin needs a base, a commit and a file"));
         }
         pins.push(Pin {
             base,
@@ -151,6 +160,12 @@ pub fn shown(cx: &Cx, base: &str) -> (String, Option<PathBuf>) {
     let commit = std::fs::read_to_string(folder.join("commit")).unwrap_or_default();
     let edited = folder.join("PKGBUILD");
     (commit, edited.exists().then_some(edited))
+}
+
+/// Whether the settings want a review and none came with the operation. Then nothing of the AUR
+/// is built. The helper refuses each package none came for.
+pub fn barred(cx: &Cx) -> bool {
+    !cx.given.unreviewed && cx.pinned.is_none()
 }
 
 /// Whether the helper came to a package nobody reviewed.

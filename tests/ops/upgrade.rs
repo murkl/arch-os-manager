@@ -4,20 +4,14 @@ use super::*;
 /// and new version and for Flatpak its title and branch between tabs, and a line `failed` with
 /// the source for each that could not be asked.
 fn checked(lines: &str) -> Vec<Value> {
-    let source = |name: &str| match name {
-        "repo" => "Repo",
-        "aur" => "Aur",
-        "flatpak" => "Flatpak",
-        _ => panic!("{name}"),
-    };
     let (mut updates, mut failed) = (Vec::new(), Vec::new());
     for line in lines.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
         let field = |at: usize| fields.get(at).copied().unwrap_or_default();
         match fields[..] {
-            ["failed", from] => failed.push(source(from)),
+            ["failed", from] => failed.push(from),
             _ => updates.push(json!({
-                "source": source(field(0)),
+                "source": field(0),
                 "name": field(1),
                 "old": field(2),
                 "new": field(3),
@@ -938,7 +932,14 @@ fn an_update_builds_no_package_named_without_its_review() {
     assert_eq!(unseen.events, noted(&[REPO, BUILDING, &sync("aur/foo")]));
     assert_eq!(sandbox.tree(), []);
 
-    let seen = update(&["--pin", "foo", "c0ffee", "", "--reviewed", "foo"]);
+    let seen = update(&[
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        "",
+        "--reviewed",
+        "foo",
+    ]);
     assert_eq!(
         (seen.code, &*seen.out),
         (Some(0), "built foo\n"),
@@ -947,7 +948,7 @@ fn an_update_builds_no_package_named_without_its_review() {
     );
     assert_eq!(seen.calls[..4], unseen.calls);
     let built = [
-        "git reset --quiet --hard c0ffee",
+        "git reset --quiet --hard c0ffee0000000000000000000000000000000000",
         "git read-tree --empty",
         "git hash-object -t tree /dev/null",
         "git --attr-source= -c core.attributesFile=/dev/null reset --quiet --hard",
@@ -959,7 +960,15 @@ fn an_update_builds_no_package_named_without_its_review() {
     assert_eq!(seen.events, unseen.events);
     assert_eq!(sandbox.tree(), []);
 
-    let beside = update(&["--pin", "foo", "c0ffee", "", "--reviewed", "foo", "bar"]);
+    let beside = update(&[
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        "",
+        "--reviewed",
+        "foo",
+        "bar",
+    ]);
     assert_eq!((beside.code, &*beside.out), (Some(16), "built foo\n"));
     assert!(
         beside.err.ends_with("bar: not reviewed\n"),
@@ -979,7 +988,14 @@ fn an_update_builds_no_package_named_without_its_review() {
     for ended in ["exit 0", "exit 5"] {
         let unreviewed = format!(r#"/usr/bin/touch "$SM_PINS/.unreviewed"; {ended}"#);
         sandbox.stand_in("paru", &unreviewed);
-        let refused = update(&["--pin", "foo", "c0ffee", "", "--reviewed", "foo"]);
+        let refused = update(&[
+            "--pin",
+            "foo",
+            "c0ffee0000000000000000000000000000000000",
+            "",
+            "--reviewed",
+            "foo",
+        ]);
         assert_eq!((refused.code, &*refused.out), (Some(16), ""), "{ended}");
         assert_eq!(
             (&refused.calls, &refused.events),

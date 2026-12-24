@@ -12,6 +12,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
+| `system-manager connector` | Serves other programs on the session bus, which starts it by itself |
 | `system-manager --help` | Lists the commands, also `-h` |
 | `system-manager --version` | Prints the version, also `-V` |
 
@@ -211,6 +212,214 @@ colors:
 | `success`, `warning`, `error` | States |
 
 The built-in themes in [`themes/`](../themes) meet WCAG AA. Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
+
+## Connector
+
+Any program of the session reads and runs what the interface does through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
+
+| Part | Value |
+|---|---|
+| Name, interface | `io.github.murkl.SystemManager1` |
+| Path | `/io/github/murkl/SystemManager1` |
+
+Texts come in the language of the settings. A record is `a{sv}` without the keys that have no value, a list `av`, a whole number `x`.
+
+### Methods
+
+| Method | Does |
+|---|---|
+| `Check() → a{sv}` | Reads what needs attention |
+| `Operations() → aa{sv}` | Lists the operations |
+| `Read(s operation, as arguments) → v` | Runs an operation that only reads |
+| `Start(s operation, as arguments) → u` | Starts a run and returns its number |
+| `Answer(u question, s text)` | Answers a question |
+| `Password(u question) → h` | Returns a socket for the password |
+| `Stop(u run)` | Stops a run, as `ctrl+c` does. One that has not begun goes away, and `Run` is empty |
+| `Output() → as` | Returns the last 300 lines of the run |
+| `Dismiss(u run)` | Puts away a run that ended |
+
+A source answers within 120 s or fails. `Read` asks two and `Check` eight, one after another. Set the time limit of the call to 5 minutes for `Read` and to 20 minutes for `Check`. 16 of them run at once.
+
+| Property | Holds |
+|---|---|
+| `Version` `s` | Version of the program |
+| `Run` `a{sv}` | The run, empty without one, `PropertiesChanged` tells of it at most every 200 ms |
+
+### Records
+
+| Key of `Check` | Holds |
+|---|---|
+| `updates` | Pending updates as in `upgrade list`, absent during a run or when not read |
+| `failed` | Sources that could not be asked: `aur`, `flatpak` |
+| `running` | Area of a run going on, also of the interface |
+| `review` | Whether AUR packages need a review |
+| `notices` | Records of `page`, which is `reboot` where the system needs one, `title`, `text`, `level`: `info`, `warning`, `error` |
+| `unknown` | Record of what could not be read, each operation with its reason |
+
+| Key of `Operations` | Holds |
+|---|---|
+| `operation`, `title` | Name for `Read` or `Start`, text for people |
+| `run` | `true` for `Start`, `false` for `Read` |
+| `confirm` | Question to ask before the start, then its effect on the next line |
+| `needs` | Optional packages it needs |
+
+| Key of `Run` | Holds |
+|---|---|
+| `id`, `operation`, `title` | Number, name and text of the run |
+| `state` | `starting`, `running`, `stopping`, `done`, `stopped`, `failed` |
+| `step`, `phase`, `item` | What it does and the package it is at |
+| `done`, `total` | Progress of the phase |
+| `question` | Open question |
+| `headline`, `explanation` | Why it stopped or failed |
+| `page` | Page of the interface that fixes the failure |
+| `found` | Packages `repair files` found, for `repair reinstall` |
+
+| Key of `question` | Holds |
+|---|---|
+| `id`, `text` | Number, new for every question, and text |
+| `kind` | `password`, `confirm`, `choice`, `text` |
+| `rejected` | The last password was refused, only with `password` |
+| `default` | Preselected answer, with `confirm` and `choice` |
+| `options` | Records with `value` and `label`, with `choice` |
+
+`confirm` takes `y` or `n`, `choice` a `value` or the default, `text` one line or nothing for the default of the program that asks. A question left open for 10 minutes ends the run.
+
+### Password
+
+1. Wait for a question of the kind `password`
+2. Ask the person, then call `Password` with its number
+3. Write the password and a line feed to the socket within 10 s and close it
+
+A refused password comes back as a new question with `rejected`. The service forgets it with the end of the run.
+
+### Reading
+
+| Operation | Arguments | Answer |
+|---|---|---|
+| `cleanup plan` | | `orphans`, `cache`, `aur` as records of `name`, `bytes`, and `docker`, `podman` with `state`: `ready`, `stopped`, `denied`, `failed`. `ready` has `unused` and `bytes` |
+| `features probe` | | `packages` as records of `name`, `state` (`ok`, `missing`, `broken`), `version`, and `facts`, of `desktop`, `gnome`, `wayland` those that hold |
+| `firmware list` | | Records of `device`, `current`, `new`, `summary` |
+| `mirrors list` | | `changed` in seconds, `timer` for a weekly ranking, `servers` by host name |
+| `mirrors read` | | The mirror list as text |
+| `packages installed` | | Records of `name`, `version`, `explicit`, `foreign` |
+| `packages search` | regular expression | Records of `repo`, `name`, `version`, `description`, `installed` |
+| `packages info` | `sync` and `repo/name`, or `local` and name | Fields as pacman names them |
+| `packages versions` | name | `versions` as records of `version`, `location`, `cached`, and `unreachable` for the archive |
+| `packages aur-search` | words as one argument | Records of `name`, `version`, `description`, `package_base` and other fields of the AUR |
+| `packages aur-info` | names | As `packages aur-search`, with dependencies |
+| `packages unmet` | dependencies | Those neither installed nor in a repository |
+| `packages pkgbuild` | package base | `commit`, and `files` as records of `name`, `text`, `utf8`. A binary file has no `text`. Mark invisible and look-alike characters before showing it |
+| `pacnew list` | | Paths of `.pacnew` and `.pacsave` files |
+| `pacnew diff` | path | Difference as text |
+| `services list` | `system` or `user` | Records of `unit`, `description`, `active`, `enabled`, `session`, `user`. The desktop session ends without a unit of `session` |
+| `services log` | `system` or `user`, unit | Last 30 records of `time` in microseconds, `ident`, `message` |
+| `system errors` | | As `services log`, the last 500 |
+| `system state` | | `hostname`, `kernel`, `booted` in seconds, `pacman`, `desktop`, `session`, `reboot` |
+| `upgrade list` | | `updates` as records of `source`, `name`, `old`, `new`, `title`, `branch`, and `failed` |
+| `upgrade aur` | | As `upgrade list`, only the AUR |
+| `upgrade news` | | Records of `title`, `link`, `date`, `html` |
+
+### Runs
+
+| Operation | Arguments |
+|---|---|
+| `upgrade run` | none, or `--reviewed` and the AUR packages to build. Without them, and while `review` is `true`, pending updates from the AUR are left out and the run ends as `failed` |
+| `packages install` | `repo` or `aur`, then packages |
+| `packages remove` | packages |
+| `packages change` | `repo:name`, `aur:name`, `remove:name` |
+| `packages downgrade` | `location` of `packages versions`. A file only where root alone can change it |
+| `features install`, `features remove` | name, except `gnome-arch-update` |
+| `cleanup run` | parts of **[➜ Clean-Up](#clean-up)** |
+| `pacnew take`, `pacnew keep` | path. `take` refuses accounts and `sudoers`, which `system-manager pacnew` merges |
+| `mirrors rank` | |
+| `mirrors save` | the mirror list as text |
+| `services system`, `services user` | `start`, `stop`, `restart`, `enable` or `disable`, then the unit |
+| `firmware update` | |
+| `repair run`, `repair keyring`, `repair files` | |
+| `repair reinstall` | packages |
+| `desktop extension-install`, `desktop extension-remove` | none, installs or removes `gnome-arch-update` |
+| `system reboot` | |
+
+Show `confirm` before the start, and ask before `stop`, `restart` or `disable` of a unit with `session`. An argument too many, a `--pin` that is malformed or of no use to the run, and a package file others could change fail the call, any other wrong argument fails the run.
+
+While `review` is `true`, a run builds an AUR package only as it was shown, an AUR helper from `features install` too. Pass `--pin`, package base, `commit` of `packages pkgbuild` and an empty argument for each package base, dependencies included, before the other arguments. `packages aur-info` names the base of a package. `busctl` needs `--` before `call` for such arguments.
+
+### Errors
+
+| Error | When |
+|---|---|
+| `io.github.murkl.SystemManager1.Error.Failed` | Reading failed: headline, then the explanation on the next line |
+| `io.github.murkl.SystemManager1.Error.Busy` | A run is going on |
+| `io.github.murkl.SystemManager1.Error.Stale` | The run or the question is over |
+| `org.freedesktop.DBus.Error.InvalidArgs` | No such operation or answer, or arguments the operation does not take |
+| `org.freedesktop.DBus.Error.LimitsExceeded` | 16 readings are under way, or the arguments take more than 128 KiB |
+
+### Examples
+
+Search the repositories:
+
+```sh
+busctl --user call io.github.murkl.SystemManager1 /io/github/murkl/SystemManager1 io.github.murkl.SystemManager1 Read sas "packages search" 1 firefox
+```
+
+Update the system with GJS, the password read from the input:
+
+```js
+import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
+import GLib from 'gi://GLib';
+
+const NAME = 'io.github.murkl.SystemManager1';
+const manager = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, null,
+    NAME, '/io/github/murkl/SystemManager1', NAME, null);
+const input = new Gio.DataInputStream({base_stream: new GioUnix.InputStream({fd: 0})});
+const loop = new GLib.MainLoop(null, false);
+let answered = 0;
+
+function call(method, args) {
+    return manager.call_sync(method, args, Gio.DBusCallFlags.NONE, -1, null);
+}
+
+function answer(run, {id, kind, text, default: preset}) {
+    print(text);
+    const [line] = input.read_line_utf8(null);
+    if (line === null) {
+        call('Stop', new GLib.Variant('(u)', [run]));
+        return;
+    }
+    if (kind !== 'password') {
+        call('Answer', new GLib.Variant('(us)', [id, line || (preset ?? '')]));
+        return;
+    }
+    const [, fds] = manager.call_with_unix_fd_list_sync('Password', new GLib.Variant('(u)', [id]),
+        Gio.DBusCallFlags.NONE, -1, null, null);
+    const socket = new GioUnix.OutputStream({fd: fds.get(0), close_fd: true});
+    socket.write_all(`${line}\n`, null);
+    socket.close(null);
+}
+
+manager.connect('g-properties-changed', () => {
+    const run = manager.get_cached_property('Run')?.recursiveUnpack();
+    if (!run?.id) {
+        loop.quit();
+        return;
+    }
+    if (run.question && run.question.id !== answered) {
+        answered = run.question.id;
+        answer(run.id, run.question);
+    }
+    if (['done', 'stopped', 'failed'].includes(run.state)) {
+        print(run.headline ?? run.state);
+        call('Dismiss', new GLib.Variant('(u)', [run.id]));
+        loop.quit();
+    }
+});
+call('Start', new GLib.Variant('(sas)', ['upgrade run', []]));
+loop.run();
+```
+
+> [!CAUTION]
+> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. A question names what the password is for.
 
 ## Files
 

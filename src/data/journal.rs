@@ -6,13 +6,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Told")]
 pub struct Entry {
     /// Microseconds since the epoch.
     pub time: i64,
     pub ident: String,
     pub message: String,
     /// The message as `pattern` makes it, made once rather than at every look.
+    #[serde(skip_serializing)]
     kind: String,
+}
+
+/// An entry as an operation tells it.
+#[derive(Deserialize)]
+struct Told {
+    time: i64,
+    ident: String,
+    message: String,
+}
+
+impl From<Told> for Entry {
+    fn from(told: Told) -> Entry {
+        Entry::new(told.time, &told.ident, &told.message)
+    }
 }
 
 impl Entry {

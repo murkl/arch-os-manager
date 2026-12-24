@@ -3,7 +3,7 @@
 use super::list::Row;
 use super::pages;
 use super::{Ctx, Page, Tone};
-use crate::i18n::t;
+use crate::i18n::{t, tf, tn};
 use crate::ops;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -177,6 +177,17 @@ impl Target {
             Target::Desktop => t("App menu entry"),
             Target::Features => t("Optional packages"),
             Target::About => t("About"),
+        }
+    }
+
+    /// What a number of things to see to there reads as, and how much it matters.
+    pub fn attention(self, n: usize) -> (String, Tone) {
+        match self {
+            Target::Reboot => (t("required").into(), Tone::Warn),
+            Target::News => (tf("{n} unread", &[("n", &n)]), Tone::Warn),
+            Target::Services => (tf("{n} failed", &[("n", &n)]), Tone::Error),
+            Target::Pacnew => (tf("{n} open", &[("n", &n)]), Tone::Warn),
+            _ => (tn("{n} update", "{n} updates", n, &[]), Tone::Accent),
         }
     }
 

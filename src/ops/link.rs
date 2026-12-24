@@ -14,6 +14,8 @@ pub struct Given {
     pub diff: String,
     /// Whether the settings have Flatpak updated and it is there.
     pub flatpak: bool,
+    /// The settings let the AUR be built without a review.
+    pub unreviewed: bool,
     /// Verbose output: tools prompt, and programs are named on the terminal.
     pub verbose: bool,
     /// A page shows it on a terminal, as a run and not as a query.

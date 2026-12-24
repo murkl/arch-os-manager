@@ -140,11 +140,14 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
                 // Up to date only where every source said so.
                 0 if !p.failed.is_empty() => (t("unknown").into(), Tone::Muted),
                 0 => (t("up to date").into(), Tone::Ok),
-                n => (tn("{n} update", "{n} updates", n, &[]), Tone::Accent),
+                n => target.attention(n),
             },
             ctx,
         ),
-        Target::Reboot => (t("required").into(), Tone::Warn, false),
+        Target::Reboot => {
+            let (text, tone) = target.attention(1);
+            (text, tone, false)
+        }
         Target::News => match &s.news {
             Loaded::Ready((items, offline)) => {
                 let read = ctx.state.news_read.as_deref().unwrap_or_default();
@@ -152,7 +155,10 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
                 match (unread, offline) {
                     (0, true) => (t("offline").into(), Tone::Muted, false),
                     (0, false) => (String::new(), Tone::Muted, false),
-                    (n, _) => (tf("{n} unread", &[("n", &n)]), Tone::Warn, false),
+                    (n, _) => {
+                        let (text, tone) = target.attention(n);
+                        (text, tone, false)
+                    }
                 }
             }
             Loaded::Loading => ctx.loading(),
@@ -163,7 +169,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             &s.services,
             |all| match all.iter().filter(|x| x.failed()).count() {
                 0 => (all.len().to_string(), Tone::Muted),
-                n => (tf("{n} failed", &[("n", &n)]), Tone::Error),
+                n => target.attention(n),
             },
             ctx,
         ),
@@ -182,7 +188,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
         ),
         Target::Pacnew => count(
             &s.pacnew,
-            |n| (tf("{n} open", &[("n", &n)]), Tone::Warn),
+            |n| target.attention(n),
             (t("up to date").into(), Tone::Ok),
             ctx,
         ),
@@ -192,7 +198,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
         },
         Target::Firmware => count(
             &s.firmware,
-            |n| (tn("{n} update", "{n} updates", n, &[]), Tone::Accent),
+            |n| target.attention(n),
             (t("up to date").into(), Tone::Ok),
             ctx,
         ),

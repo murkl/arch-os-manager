@@ -145,7 +145,6 @@ fn the_log_and_the_restart_go_to_systemd() {
         "time": 1700000000000000i64,
         "ident": "sshd",
         "message": "pid 42 broke",
-        "kind": "pid # broke",
     });
     assert_eq!(told(&errors.out), [json!([entry])]);
     let listed = "journalctl --boot --priority=3 --lines=500 --output=json --all --no-pager";

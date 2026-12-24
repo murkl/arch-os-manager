@@ -41,6 +41,7 @@ pub static AREA: Area = Area {
             },
             Operation {
                 sudo: true,
+                confirm: Some("Reinstall the packages?\nChanges to their files are lost.\n"),
                 ..Operation::new("reinstall", "Reinstalling the altered packages", reinstall)
             },
         ],
