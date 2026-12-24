@@ -184,7 +184,7 @@ fn a_terminal_that_is_gone_stops_no_operation() {
 }
 
 #[test]
-fn an_interrupt_does_not_reach_the_inhibitor() {
+fn the_inhibitor_asks_nothing_and_gets_no_interrupt() {
     let sandbox = Sandbox::new("inhibitor-group");
     let group = r#"if [ "$1" = --list ]; then exit 0; fi
 read -r _ _ _ _ group _ <"/proc/$$/stat"
@@ -195,6 +195,8 @@ echo looked >>"${0%/bin/*}/calls""#;
     let ran = sandbox.op("system validate", RUN);
     assert!(ran.calls.iter().any(|call| call == "looked"));
     assert!(ran.calls.iter().any(|call| call == "apart"));
+    let quiet = "systemd-inhibit --no-ask-password ";
+    assert!(ran.calls.iter().any(|call| call.starts_with(quiet)));
 }
 
 /// Waits for the inhibitor, for which nobody else waits, to have looked.

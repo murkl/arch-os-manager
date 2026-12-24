@@ -854,6 +854,8 @@ fn inhibit(why: &str) {
     }
     let _ = Command::new("systemd-inhibit")
         .args([
+            // polkit would ask on the terminal over SSH, and the person knows nothing of it.
+            "--no-ask-password",
             "--what=shutdown:sleep",
             "--mode=block",
             "--who=System Manager",
