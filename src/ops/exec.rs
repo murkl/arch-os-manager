@@ -91,6 +91,9 @@ pub struct Cx {
     trace: Trace,
     /// sudo took the password, so makepkg asks it the same way.
     elevated: bool,
+    /// Whether tools prompt, as with verbose output. Else an operation spares each prompt with
+    /// the tool's flag.
+    pub asks: bool,
     /// Kept while the operation lives, and by no program it starts.
     _lock: Option<File>,
 }
@@ -108,6 +111,7 @@ impl Cx {
             events: owned(3).map(File::from),
             trace: Trace::Off,
             elevated: false,
+            asks: env("SM_TERMINAL") == "on",
             _lock: None,
         };
         let run = env("SM_RUN");
@@ -186,7 +190,11 @@ impl Cx {
             // makepkg else runs pacman through `sudo -k`, which asks each time.
             inner.env("PACMAN_AUTH", "sudo");
         }
-        Cmd { cx: self, inner }
+        Cmd {
+            cx: self,
+            inner,
+            allowed: &[],
+        }
     }
 
     /// A program as root.
@@ -197,6 +205,11 @@ impl Cx {
     ) -> Cmd<'_> {
         let args = args.into_iter().map(|a| a.as_ref().to_os_string());
         self.cmd("sudo", std::iter::once(program.into()).chain(args))
+    }
+
+    /// The phase a run is in. The sentence for it is in the operation's steps.
+    pub fn step(&self, key: &str) {
+        self.event(&format!("step\t{key}"));
     }
 
     fn event(&self, line: &str) {
@@ -224,27 +237,46 @@ impl Cx {
 pub struct Cmd<'a> {
     cx: &'a Cx,
     inner: Command,
+    allowed: &'static [i32],
 }
 
 impl Cmd<'_> {
+    /// Codes by which the program says that nothing went wrong.
+    pub fn allow(mut self, codes: &'static [i32]) -> Self {
+        self.allowed = codes;
+        self
+    }
+
     /// Without what it says on stderr.
     pub fn quiet(mut self) -> Self {
         self.inner.stderr(Stdio::null());
         self
     }
 
-    /// Runs it on the terminal or the pipes of the operation. Any code but 0 fails.
+    /// Runs it on the terminal or the pipes of the operation. Any code not allowed fails.
     #[track_caller]
     pub fn run(mut self) -> Result {
         let at = Location::caller();
-        let code = self.start(|inner| inner.status().map(|s| (s, ())))?.0;
+        let (code, ()) = self.start(|inner| inner.status().map(|s| (s, ())));
         self.checked(code, at)
+    }
+
+    /// Runs it and returns what it printed, without the line breaks at the end.
+    #[track_caller]
+    pub fn out(mut self) -> Result<String> {
+        let at = Location::caller();
+        let (code, out) = self.start(|inner| {
+            let out = inner.stdout(Stdio::piped()).spawn()?.wait_with_output()?;
+            Ok((out.status, out.stdout))
+        });
+        self.checked(code, at)?;
+        let text = String::from_utf8_lossy(&out);
+        Ok(text.trim_end_matches('\n').to_string())
     }
 
     /// The code it ends with, for a condition.
     pub fn status(mut self) -> i32 {
-        self.start(|inner| inner.status().map(|s| (s, ())))
-            .map_or(127, |(code, ())| code)
+        self.start(|inner| inner.status().map(|s| (s, ()))).0
     }
 
     /// Whether it ends with 0.
@@ -252,20 +284,27 @@ impl Cmd<'_> {
         self.status() == 0
     }
 
-    fn start<T>(
+    /// The code it ended with and what `wait` took from it. A program that is not there ends
+    /// with 127, as in a shell.
+    fn start<T: Default>(
         &mut self,
         wait: impl FnOnce(&mut Command) -> std::io::Result<(std::process::ExitStatus, T)>,
-    ) -> Result<(i32, T)> {
-        let shown = shown(&self.inner);
-        self.cx.traced(&shown);
-        let program = self.inner.get_program().to_string_lossy().into_owned();
-        let (status, value) = wait(&mut self.inner).or_fail(program)?;
-        let code = status.code().or(status.signal().map(|s| 128 + s));
-        Ok((code.unwrap_or(1), value))
+    ) -> (i32, T) {
+        self.cx.traced(&shown(&self.inner));
+        match wait(&mut self.inner) {
+            Ok((status, value)) => {
+                let code = status.code().or(status.signal().map(|s| 128 + s));
+                (code.unwrap_or(1), value)
+            }
+            Err(e) => {
+                eprintln!("{}: {e}", self.inner.get_program().to_string_lossy());
+                (127, T::default())
+            }
+        }
     }
 
     fn checked(&self, code: i32, at: &'static Location<'static>) -> Result {
-        if code == 0 {
+        if code == 0 || self.allowed.contains(&code) {
             return Ok(());
         }
         Err(Fail::Failed {
@@ -291,6 +330,22 @@ fn quoted(word: &str) -> String {
         return word.to_string();
     }
     format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// Where a program lies on the PATH.
+pub fn which(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|folder| folder.join(program))
+        .find(|file| std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
+}
+
+/// The text of a file, which the operation cannot go on without.
+#[track_caller]
+pub fn read(path: &str) -> Result<String> {
+    std::fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .or_fail(path)
 }
 
 /// The fd the program got at `number`, kept from every program started here. None where it got

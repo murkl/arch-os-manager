@@ -11,7 +11,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_system-manager");
 /// Programs of the system that only read, or write where they are told, which a script calls.
 const TOOLS: &[&str] = &[
     "awk", "cat", "cmp", "date", "find", "flock", "grep", "install", "mkdir", "mktemp", "rm",
-    "sed", "sort", "stat", "tail", "tr",
+    "sed", "sort", "stat", "tail", "tr", "uname",
 ];
 
 struct Sandbox {
@@ -89,9 +89,12 @@ impl Sandbox {
             let text = std::fs::read_to_string(file).unwrap();
             text.lines().map(str::to_string).collect()
         };
+        let mut failed = false;
         let events = lines(&events)
             .into_iter()
             .filter(|line| !line.is_empty())
+            // Nested shells each report a failure, and the runtime reads the first.
+            .filter(|line| !(line.starts_with("fail\t") && std::mem::replace(&mut failed, true)))
             // A script names every program, the tools included.
             .filter(|line| {
                 line.strip_prefix("cmd\t").is_none_or(|command| {
@@ -303,4 +306,156 @@ fn no_program_of_an_operation_holds_its_events_or_its_lock() {
             .join("runtime/system-manager-mirrors.lock")
             .exists()
     );
+}
+
+#[test]
+fn the_state_of_the_system_names_the_desktop_of_the_session() {
+    let sandbox = Sandbox::new("system-state");
+    sandbox.stand_in("pacman", "echo 'pacman 7.1.0-2'");
+    let plain = sandbox.both("system state", &[]);
+    assert_eq!(plain.code, Some(0));
+    assert!(
+        plain.out.contains("\npacman\t7.1.0-2\nreboot\t"),
+        "{}",
+        plain.out
+    );
+    assert!(plain.out.starts_with("hostname\t"), "{}", plain.out);
+
+    let gnome = [
+        ("XDG_CURRENT_DESKTOP", "GNOME"),
+        ("XDG_SESSION_TYPE", "wayland"),
+    ];
+    let without = sandbox.both("system state", &gnome);
+    assert!(
+        without.out.contains("\ndesktop\tGNOME\nsession\twayland\n"),
+        "{}",
+        without.out
+    );
+    sandbox.stand_in("gnome-shell", "echo 'GNOME Shell 49.2'");
+    let with = sandbox.both("system state", &gnome);
+    assert!(with.out.contains("\ndesktop\tGNOME 49.2\n"), "{}", with.out);
+    let other = sandbox.both("system state", &[("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")]);
+    assert!(
+        other.out.contains("\ndesktop\tubuntu, GNOME\n"),
+        "{}",
+        other.out
+    );
+
+    sandbox.stand_in("pacman", "exit 1");
+    assert_eq!(sandbox.both("system state", &[]).events, ["fail\t1"]);
+}
+
+#[test]
+fn sudo_is_checked_without_a_question() {
+    let sandbox = Sandbox::new("system-validate");
+    sandbox.stand_in("sudo", "exit 1");
+    let asked = sandbox.both("system validate", &[]);
+    assert_eq!(asked.code, Some(10));
+    assert_eq!(asked.calls, ["sudo --non-interactive --validate"]);
+    sandbox.stand_in("sudo", "exit 0");
+    assert_eq!(sandbox.both("system validate", &[]).code, Some(0));
+}
+
+#[test]
+fn the_log_and_the_restart_go_to_systemd() {
+    let sandbox = Sandbox::new("system-log");
+    sandbox.stand_in("journalctl", r#"echo '{"MESSAGE":"it broke"}'"#);
+    sandbox.stand_in("systemctl", "exit 0");
+    let errors = sandbox.both("system errors", &[]);
+    assert_eq!(errors.out, "{\"MESSAGE\":\"it broke\"}\n");
+    let listed = "journalctl --boot --priority=3 --lines=500 --output=json --all --no-pager";
+    assert_eq!(errors.calls, [listed]);
+    assert_eq!(
+        sandbox.both("system reboot", &[]).calls,
+        ["systemctl reboot"]
+    );
+}
+
+#[test]
+fn firmware_with_nothing_to_update_is_no_failure() {
+    let sandbox = Sandbox::new("firmware");
+    sandbox.stand_in("fwupdmgr", "echo '{}'; exit 2");
+    let none = sandbox.both("firmware list", &[]);
+    assert_eq!((none.code, &*none.out), (Some(0), "{}\n"));
+    sandbox.stand_in("fwupdmgr", "exit 1");
+    assert_eq!(sandbox.both("firmware list", &[]).events, ["fail\t1"]);
+
+    sandbox.stand_in("sudo", r#"if [ "$2" = update ]; then exit 2; fi"#);
+    let quiet = sandbox.both("firmware update", RUN);
+    assert_eq!(quiet.code, Some(0));
+    let update = "sudo fwupdmgr update --assume-yes --no-reboot-check --no-unreported-check";
+    assert_eq!(
+        quiet.events,
+        [
+            "step\trefresh",
+            "cmd\tsudo fwupdmgr refresh --force",
+            "step\tupdate",
+            &format!("cmd\t{update}"),
+        ]
+    );
+    let asking = sandbox.both("firmware update", &[("SM_TERMINAL", "on")]);
+    assert_eq!(
+        asking.calls[1],
+        "sudo fwupdmgr update --no-reboot-check --no-unreported-check"
+    );
+
+    sandbox.stand_in("sudo", "exit 1");
+    assert_eq!(sandbox.both("firmware update", &[]).code, Some(10));
+}
+
+#[test]
+fn services_are_listed_per_scope_and_changed_only_as_offered() {
+    let sandbox = Sandbox::new("services");
+    let answers = r#"case "$*" in
+        *show*) printf 'gdm.service\n\n  dbus-broker.service\n' ;;
+        *) echo "[\"$*\"]" ;;
+    esac"#;
+    sandbox.stand_in("systemctl", answers);
+    sandbox.stand_in("journalctl", "echo \"$*\"");
+    sandbox.stand_in("sudo", "exit 0");
+    let system = sandbox.both("services list system", &[]);
+    assert_eq!(system.code, Some(0));
+    assert!(
+        system
+            .out
+            .ends_with("session\tgdm.service\nsession\tdbus-broker.service\n")
+    );
+    let user = sandbox.both("services list user", &[]);
+    assert_eq!(
+        user.out,
+        "units\t[\"--user list-units --type=service --all --output=json --no-pager\"]\n\
+         files\t[\"--user list-unit-files --type=service --output=json --no-pager\"]\n"
+    );
+    // A script ends at a missing argument without saying where.
+    assert_eq!(sandbox.rust("services list", &[], "").events, ["fail\t1"]);
+
+    let log = sandbox.both("services log user pipewire.service", &[]);
+    assert_eq!(
+        log.out,
+        "--user-unit pipewire.service -n 30 --output=json --all --no-pager\n"
+    );
+    let log = sandbox.both("services log system sshd.service", &[]);
+    assert_eq!(
+        log.out,
+        "--unit sshd.service -n 30 --output=json --all --no-pager\n"
+    );
+
+    let stopped = sandbox.both("services system stop sshd.service", RUN);
+    assert_eq!(stopped.calls[1], "sudo systemctl stop -- sshd.service");
+    let started = sandbox.both("services user start pipewire.service", &[]);
+    assert_eq!(
+        started.calls,
+        ["systemctl --user start -- pipewire.service"]
+    );
+    for refused in [
+        "services system mask sshd.service",
+        "services user edit a.service",
+    ] {
+        let refused = sandbox.both(refused, &[]);
+        assert_eq!(
+            (refused.code, &refused.events[..]),
+            (Some(1), &["fail\t1".to_string()][..])
+        );
+        assert!(refused.calls.is_empty(), "{:?}", refused.calls);
+    }
 }

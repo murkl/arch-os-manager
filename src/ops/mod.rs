@@ -3,7 +3,10 @@
 //! a time limit, an interrupt and a terminal reach it alone.
 
 pub mod exec;
+mod firmware;
 mod mirrors;
+mod services;
+mod system;
 
 pub use exec::{Cx, Fail, Result, exit};
 
@@ -74,7 +77,12 @@ impl Area {
     }
 }
 
-pub static AREAS: &[&Area] = &[&mirrors::AREA];
+pub static AREAS: &[&Area] = &[
+    &firmware::AREA,
+    &mirrors::AREA,
+    &services::AREA,
+    &system::AREA,
+];
 
 pub fn find(area: &str, name: &str) -> Option<(&'static Area, &'static Operation)> {
     let area = AREAS.iter().find(|a| a.name == area)?;
