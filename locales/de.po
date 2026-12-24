@@ -1199,6 +1199,9 @@ msgstr ""
 msgid "reload"
 msgstr "neu laden"
 
+msgid "Copied"
+msgstr "Kopiert"
+
 msgid "save"
 msgstr "speichern"
 

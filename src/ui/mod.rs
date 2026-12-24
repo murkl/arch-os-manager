@@ -226,6 +226,8 @@ pub enum Msg {
     Usage(Usage),
     /// Text pasted into the terminal as one, typed where a text box has the keys.
     Paste(String),
+    /// The window copied the marked text.
+    Copied,
     /// The process is asked to end, or its terminal is gone.
     Quit,
 }
@@ -393,6 +395,11 @@ pub trait Page {
     fn typing(&self) -> bool {
         false
     }
+    /// Tells the wheel from the arrow keys. A terminal then hands over the mouse, and marks text
+    /// only with shift held.
+    fn wheel(&self) -> bool {
+        false
+    }
     /// Moves by itself, so the driver wakes on every beat.
     fn animating(&self, _ctx: &Ctx) -> bool {
         false
@@ -484,6 +491,8 @@ pub struct Shared {
 pub const GRACE: Duration = Duration::from_millis(300);
 /// How long a check the person asked for shows, so a quick one is seen as well.
 pub const CHECK: Duration = Duration::from_millis(800);
+/// How long the footer tells that text was copied.
+const NOTICE: Duration = Duration::from_millis(1500);
 
 /// A job reading a shared value or writing settings, until its value is in.
 struct Load {
@@ -542,6 +551,8 @@ pub struct Ctx {
     pub cursor: std::cell::Cell<Option<(u16, u16)>>,
     /// The page on top and since when it shows.
     shown: (PageId, Instant),
+    /// When text was last copied.
+    copied: Option<Instant>,
 }
 
 impl Ctx {
@@ -580,7 +591,13 @@ impl Ctx {
             action: None,
             cursor: Default::default(),
             shown: (0, Instant::now()),
+            copied: None,
         }
+    }
+
+    /// Whether text was copied just now.
+    pub fn copied(&self) -> bool {
+        self.copied.is_some_and(|at| at.elapsed() < NOTICE)
     }
 
     /// Runs a job off the drawing thread and tells the page that started it once it is done.

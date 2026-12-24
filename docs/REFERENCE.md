@@ -31,11 +31,14 @@ Each page names its keys in the footer.
 | `e` | Edits a PKGBUILD |
 | `x` | Hides a log message |
 | `r` | Reloads the main menu |
+| `ctrl+shift+c` | Copies the marked text in the window, also `ctrl+insert` |
 | `ctrl+shift+v` | Pastes in the window, also `shift+insert` |
 | `q` | Quits |
 | `ctrl+c` | Quits, in a run stops it |
 
 In the details of a run, every key but `ctrl+c` goes to the program.
+
+The mouse marks text. In a terminal, copy with the terminal's own shortcut, and hold `shift` to mark in the details of a live run.
 
 ## Main Menu
 
