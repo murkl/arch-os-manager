@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Installed {
     pub name: String,
     pub version: String,
@@ -11,35 +13,28 @@ pub struct Installed {
     pub foreign: bool,
 }
 
-pub fn parse_installed(out: &str) -> Vec<Installed> {
-    let mut all: Vec<Installed> = Vec::new();
-    let (mut explicit, mut foreign) = (Vec::new(), Vec::new());
-    for line in out.lines() {
-        let mut f = line.split('\t');
-        match (f.next(), f.next(), f.next()) {
-            (Some("pkg"), Some(name), Some(version)) => all.push(Installed {
+impl Installed {
+    /// From what `pacman -Q` lists, `name version` a line, and the names `-Qqe` and `-Qqm` list
+    /// of the explicit and the foreign ones, by name.
+    pub fn list(all: &str, explicit: &str, foreign: &str) -> Vec<Installed> {
+        let explicit: HashSet<&str> = explicit.lines().collect();
+        let foreign: HashSet<&str> = foreign.lines().collect();
+        let installed = |line: &str| {
+            let (name, version) = line.split_once(' ')?;
+            Some(Installed {
                 name: name.into(),
                 version: version.into(),
-                ..Installed::default()
-            }),
-            (Some("explicit"), Some(name), _) => explicit.push(name),
-            (Some("foreign"), Some(name), _) => foreign.push(name),
-            _ => {}
-        }
+                explicit: explicit.contains(name),
+                foreign: foreign.contains(name),
+            })
+        };
+        let mut all: Vec<Installed> = all.lines().filter_map(installed).collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all
     }
-    let (explicit, foreign): (HashSet<&str>, HashSet<&str>) = (
-        explicit.into_iter().collect(),
-        foreign.into_iter().collect(),
-    );
-    for p in &mut all {
-        p.explicit = explicit.contains(p.name.as_str());
-        p.foreign = foreign.contains(p.name.as_str());
-    }
-    all.sort_by(|a, b| a.name.cmp(&b.name));
-    all
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub repo: String,
     pub name: String,

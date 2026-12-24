@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Service {
     pub user: bool,
     pub unit: String,
@@ -44,22 +44,16 @@ struct File {
     state: String,
 }
 
-/// services.sh output: loaded units and unit files, joined, failed first, then running.
-pub fn parse(out: &str, user: bool) -> Result<Vec<Service>, String> {
-    let (mut units, mut files): (Vec<Unit>, Vec<File>) = (Vec::new(), Vec::new());
-    let mut session = Vec::new();
-    for line in out.lines() {
-        match line.split_once('\t') {
-            Some(("session", unit)) => session.push(unit),
-            Some(("units", json)) => {
-                units = serde_json::from_str(json).map_err(|e| e.to_string())?
-            }
-            Some(("files", json)) => {
-                files = serde_json::from_str(json).map_err(|e| e.to_string())?
-            }
-            _ => {}
-        }
-    }
+/// What `systemctl list-units` and `list-unit-files` answer as JSON, joined, failed first, then
+/// running. `session` names the units the graphical session cannot do without.
+pub fn parse(
+    units: &str,
+    files: &str,
+    session: &[&str],
+    user: bool,
+) -> Result<Vec<Service>, String> {
+    let units: Vec<Unit> = serde_json::from_str(units).map_err(|e| e.to_string())?;
+    let files: Vec<File> = serde_json::from_str(files).map_err(|e| e.to_string())?;
     let state: HashMap<&str, &str> = files
         .iter()
         .map(|f| (f.unit_file.as_str(), f.state.as_str()))

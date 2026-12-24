@@ -1,4 +1,5 @@
-//! A script run: asked first where it says so, the password once, then shown as it works.
+//! The run of an operation: asked first where it says so, the password once, then shown as it
+//! works.
 
 use std::cell::Cell as Flag;
 use std::rc::Rc;
@@ -10,7 +11,8 @@ use ratatui::style::{Color, Modifier, Style as Cell};
 
 use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
-use crate::script::{self, Failure, Op, Phase, Prompt, Run, op};
+use crate::ops::{self, Op};
+use crate::run::{self, Failure, Phase, Prompt, Run};
 use crate::ui::detail::{Act, Block, Detail, done, failure, show};
 use crate::ui::draw::{CARD, card, center, cut, cut_front, put, scrollbar, waiting, width, wrap};
 use crate::ui::icon;
@@ -31,7 +33,7 @@ const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 pub struct Job {
     pub op: Op,
     pub args: Vec<String>,
-    /// Asked before the run, replacing the yaml's confirm: question, then the irreversible effect.
+    /// Asked in place of what the operation declares: the question, then the irreversible effect.
     pub confirm: Option<String>,
     /// The action as the person chose it, which the header names.
     name: Option<String>,
@@ -97,7 +99,7 @@ pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
     let text = job
         .confirm
         .clone()
-        .or_else(|| job.op.meta().confirm.as_ref().map(|c| t(c).to_string()));
+        .or_else(|| job.op.operation.confirm.map(|c| t(c).to_string()));
     match text {
         Some(text) => Box::new(ConfirmPage::new(job, text)),
         None => authorize(job, ctx),
@@ -105,7 +107,7 @@ pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
 }
 
 fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
-    if job.op.meta().sudo && !ctx.authorized {
+    if job.op.operation.sudo && !ctx.authorized {
         Box::new(PasswordPage::new(job))
     } else {
         Box::new(RunPage::new(job))
@@ -306,7 +308,7 @@ impl Page for PasswordPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         if !self.needed && self.probe.is_none() && self.failed.is_none() {
-            match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
+            match Run::start(ops::system::VALIDATE, &[], (24, 80), ctx.run_sink()) {
                 Ok(run) => self.probe = Some(run),
                 Err(f) => self.failed = Some(f),
             }
@@ -371,11 +373,11 @@ impl Page for PasswordPage {
                     return Flow::Stay;
                 }
                 // Held for the run, which hands it to sudo through a socket.
-                script::sudo::set(password);
-                match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
+                run::sudo::set(password);
+                match Run::start(ops::system::VALIDATE, &[], (24, 80), ctx.run_sink()) {
                     Ok(run) => self.auth = Some(run),
                     Err(f) => {
-                        script::sudo::forget();
+                        run::sudo::forget();
                         self.failed = Some(f);
                     }
                 }
@@ -386,7 +388,7 @@ impl Page for PasswordPage {
                     run.interrupt();
                 }
                 // Not proven, so no later run hands it to sudo.
-                script::sudo::forget();
+                run::sudo::forget();
                 if key == Key::Esc {
                     Flow::Pop
                 } else {
@@ -402,7 +404,7 @@ impl Page for PasswordPage {
         }
     }
 
-    fn run(&mut self, event: script::Event, _ctx: &mut Ctx) -> Flow {
+    fn run(&mut self, event: run::Event, _ctx: &mut Ctx) -> Flow {
         if let Some(run) = self.auth.as_mut().or(self.probe.as_mut()) {
             run.on_event(event);
         }
@@ -415,7 +417,7 @@ impl Page for PasswordPage {
                 Some(Ok(())) => return self.authorized(ctx),
                 Some(Err(f)) => {
                     self.probe = None;
-                    if f.code == Some(10) {
+                    if f.code == Some(ops::system::PASSWORD) {
                         self.needed = true;
                     } else {
                         self.failed = Some(f);
@@ -432,9 +434,9 @@ impl Page for PasswordPage {
         self.rejected |= run.refused();
         match run.result() {
             Some(Ok(())) => self.authorized(ctx),
-            // sudo refused it, which lib.sh tells as `refused`: the person types it anew.
-            Some(Err(f)) if f.code == Some(10) && refused => {
-                script::sudo::forget();
+            // sudo refused it, which the operation tells as `refused`: the person types it anew.
+            Some(Err(f)) if f.code == Some(ops::system::PASSWORD) && refused => {
+                run::sudo::forget();
                 self.auth = None;
                 // sudo also refuses a user it turns away, after taking the password: its words
                 // name that cause, the code of the check does not.
@@ -452,9 +454,9 @@ impl Page for PasswordPage {
                 Flow::Stay
             }
             // sudo took it and asks the next command again, as where it keeps no time stamp.
-            Some(Err(f)) if f.code == Some(10) => self.authorized(ctx),
+            Some(Err(f)) if f.code == Some(ops::system::PASSWORD) => self.authorized(ctx),
             Some(Err(f)) => {
-                script::sudo::forget();
+                run::sudo::forget();
                 self.auth = None;
                 self.failed = Some(f);
                 Flow::Stay
@@ -500,9 +502,9 @@ fn insist(run: &Run, stopping: &mut Option<(Instant, usize)>) {
     }
 }
 
-/// The outcome in a word. The header already names the job, only a recognised cause adds to it.
-/// A run that ended by the person: stopped, or canceled by a no, where the script declares
-/// nothing of its own for that end.
+/// The outcome in a word, as the header already names the job: only a recognised cause adds to
+/// it. A run the person ended is stopped, or canceled by a no, where the area declares nothing
+/// of its own for that end.
 fn halted(stopped: bool, declined: bool, failure: &Failure) -> Option<&'static str> {
     if stopped {
         return Some(t("Stopped"));
@@ -573,10 +575,10 @@ impl RunPage {
     /// Whether the terminal shows and takes the keys, but not a password for sudo, which waits for
     /// it elsewhere.
     fn terminal(&self) -> bool {
-        (self.details || script::terminal()) && !self.run.as_ref().is_some_and(Run::refused)
+        (self.details || run::terminal()) && !self.run.as_ref().is_some_and(Run::refused)
     }
 
-    /// The script gave the terminal to the person, who then gets every key, tab included.
+    /// The operation gave the terminal to the person, who then gets every key, tab included.
     fn handed(&self) -> bool {
         self.outcome.is_none() && self.run.as_ref().is_some_and(|r| r.handed)
     }
@@ -866,7 +868,7 @@ impl RunPage {
         };
         let (body, acts) = match outcome {
             // The machine goes down: nothing comes next here.
-            Ok(()) if self.job.op == op::SYSTEM_REBOOT => {
+            Ok(()) if self.job.op == ops::system::REBOOT => {
                 let line = format!("{}  {}", s.spinner(), t("Restarting"));
                 (
                     vec![Block::Row(
@@ -883,7 +885,7 @@ impl RunPage {
                 let altered = self
                     .run
                     .as_ref()
-                    .filter(|_| self.job.op == op::REPAIR_FILES)
+                    .filter(|_| self.job.op == ops::repair::FILES)
                     .map(|r| r.found.clone())
                     .unwrap_or_default();
                 if !altered.is_empty() {
@@ -1203,7 +1205,7 @@ impl Page for RunPage {
         Flow::Stay
     }
 
-    fn run(&mut self, event: script::Event, _ctx: &mut Ctx) -> Flow {
+    fn run(&mut self, event: run::Event, _ctx: &mut Ctx) -> Flow {
         if let Some(run) = self.run.as_mut() {
             run.on_event(event);
         }
@@ -1294,7 +1296,10 @@ impl Page for RunPage {
     }
 
     fn animating(&self, ctx: &Ctx) -> bool {
-        self.outcome.is_none() || !self.settled() || ctx.busy() || self.job.op == op::SYSTEM_REBOOT
+        self.outcome.is_none()
+            || !self.settled()
+            || ctx.busy()
+            || self.job.op == ops::system::REBOOT
     }
 
     /// Done, the page the action was chosen on has nothing left to show. After a failure it
@@ -1329,7 +1334,7 @@ fn reinstall(packages: Vec<String>) -> Act {
     // Above the check, so no leads back to what it found.
     Act::new(t("Reinstall"), move |ctx: &mut Ctx| {
         Flow::Push(start(
-            Job::new(op::REPAIR_REINSTALL, packages.clone()).confirm(text.clone()),
+            Job::new(ops::repair::REINSTALL, packages.clone()).confirm(text.clone()),
             ctx,
         ))
     })
@@ -1373,7 +1378,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             Tone::Error,
         );
     }
-    if done != op::CLEANUP_RUN
+    if done != ops::cleanup::RUN
         && let Some(plan) = s.cleanup.ready()
         && let frees = super::cleanup::frees(plan, ctx)
         && (frees >= CLEANUP_WORTH
@@ -1386,7 +1391,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
         );
     }
     // The list is read anew behind the result: after a run that updated it is the one before.
-    if ![op::UPGRADE_RUN, op::REPAIR_RUN].contains(&done)
+    if ![ops::upgrade::RUN, ops::repair::RUN].contains(&done)
         && let Some(list) = s
             .updates
             .ready()
@@ -1455,7 +1460,7 @@ mod tests {
     fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {
         let mut ctx = Ctx::detached();
         let (run, events) = Run::asked_again();
-        let mut page = RunPage::new(Job::new(op::SYSTEM_VALIDATE, Vec::new()));
+        let mut page = RunPage::new(Job::new(ops::system::VALIDATE, Vec::new()));
         page.run = Some(run);
         assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Stay));
         let shown = ctx.shown(&mut page);
@@ -1463,7 +1468,7 @@ mod tests {
             run.interrupt();
         }
         events.iter().for_each(drop);
-        script::sudo::forget();
+        run::sudo::forget();
         assert!(shown.contains("Ends it immediately."), "{shown}");
     }
 }

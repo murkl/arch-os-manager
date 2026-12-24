@@ -4,9 +4,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Builds, Job, ask};
-use crate::data::{aur, updates};
+use crate::data::aur;
 use crate::i18n::{t, tf};
-use crate::script::{self, Failure, op, query, query_bytes};
+use crate::ops::{self, upgrade::REVIEWED};
+use crate::run::{self, Failure, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
@@ -79,26 +80,23 @@ pub fn others(files: &[aur::File]) -> Vec<Block> {
 fn plan(builds: &Builds) -> Result<Plan, Failure> {
     let names: Vec<String> = match builds {
         Builds::Named(names) => names.clone(),
-        Builds::Pending => updates::parse(&query(op::UPGRADE_AUR, &[])?)
+        Builds::Pending => query(ops::upgrade::AUR, &[])?
             .updates
             .into_iter()
             .map(|u| u.name)
             .collect(),
     };
-    let info = |names: &[&str]| {
-        aur::parse(&query(op::PACKAGES_AUR_INFO, names)?)
-            .map_err(|e| Failure::new(op::PACKAGES_AUR_INFO, e))
-    };
+    let info = |names: &[&str]| query(ops::packages::AUR_INFO, names);
     let mut unmet = Vec::new();
     let (found, unknown) = resolve(&names, info, |needs| {
-        let out = query(op::PACKAGES_UNMET, needs)?;
-        unmet.extend(out.lines().map(str::to_string));
-        Ok(out)
+        let found = query(ops::packages::UNMET, needs)?;
+        unmet.extend(found.iter().cloned());
+        Ok(found)
     })?;
     let mut bases = Vec::new();
     let mut unreadable = Vec::new();
     for (name, version) in bases_of(&found) {
-        let out = query_bytes(op::PACKAGES_PKGBUILD, &[&name])?;
+        let out = query_bytes(ops::packages::PKGBUILD, &[&name])?;
         match base(name.clone(), version, &out)? {
             Ok(base) => bases.push(base),
             Err(file) => unreadable.push((name, file)),
@@ -124,14 +122,14 @@ fn reviewable(
 ) -> Result<Plan, Failure> {
     let refused = |(base, file): &(String, String)| {
         let detail = format!("{base}: {file} is not a UTF-8 text file");
-        Failure::refused(op::PACKAGES_PKGBUILD, detail)
+        Failure::refused(ops::packages::PKGBUILD, detail)
     };
     if let (Builds::Named(_), Some(first)) = (builds, unreadable.first()) {
         return Err(refused(first));
     }
     if !plan.names.is_empty() && found.is_empty() {
         let detail = format!("Not in the AUR: {}", plan.unknown.join(", "));
-        return Err(Failure::refused(op::PACKAGES_AUR_INFO, detail));
+        return Err(Failure::refused(ops::packages::AUR_INFO.op, detail));
     }
     let needed = |p: &aur::Package| -> Vec<String> {
         let needs = p.needs().filter(|need| unmet.contains(need));
@@ -192,7 +190,7 @@ pub fn files(out: &[u8]) -> Result<(aur::File, Vec<aur::File>), Failure> {
     let mut files = aur::files(out).into_iter();
     match files.next() {
         Some(pkgbuild) => Ok((pkgbuild, files.collect())),
-        None => Err(Failure::new(op::PACKAGES_PKGBUILD, "no PKGBUILD")),
+        None => Err(Failure::new(ops::packages::PKGBUILD, "no PKGBUILD")),
     }
 }
 
@@ -221,7 +219,7 @@ fn base(name: String, version: String, out: &[u8]) -> Result<Result<Base, String
 fn resolve(
     names: &[String],
     mut info: impl FnMut(&[&str]) -> Result<Vec<aur::Package>, Failure>,
-    mut unmet: impl FnMut(&[&str]) -> Result<String, Failure>,
+    mut unmet: impl FnMut(&[&str]) -> Result<Vec<String>, Failure>,
 ) -> Result<(Vec<aur::Package>, Vec<String>), Failure> {
     let mut found: Vec<aur::Package> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
@@ -240,7 +238,7 @@ fn resolve(
         }
         let mut next: Vec<String> = Vec::new();
         if !needs.is_empty() {
-            for name in unmet(&needs)?.lines().map(aur::bare) {
+            for name in unmet(&needs)?.iter().map(|need| aur::bare(need)) {
                 let known = found.iter().any(|p| p.name == name)
                     || unknown.iter().chain(&next).any(|n| n == name);
                 if !known {
@@ -316,12 +314,12 @@ impl ReviewPage {
             return Ok(job);
         };
         if matches!(self.builds, Builds::Pending) {
-            job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
+            job.args = [vec![REVIEWED.to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
         for (at, base) in plan.bases.iter().enumerate() {
             let file = match self.edit(at) {
-                Some(text) => script::handed(job.op, text)?,
+                Some(text) => run::handed(job.op, text)?,
                 None => String::new(),
             };
             args.extend([
@@ -350,7 +348,7 @@ impl ReviewPage {
     /// The update of everything else, as where the AUR has nothing to build.
     fn without_aur(&self) -> Job {
         let mut job = self.job.clone();
-        job.args = vec!["--reviewed".to_string()];
+        job.args = vec![REVIEWED.to_string()];
         job
     }
 
@@ -416,7 +414,7 @@ impl ReviewPage {
 
     fn draw_reading(&mut self, plan: &Plan, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
         let names: [(&str, &dyn std::fmt::Display); 1] = [("names", &plan.names.join(", "))];
-        let question = match self.job.op == op::UPGRADE_RUN {
+        let question = match self.job.op == ops::upgrade::RUN {
             true => tf("Update {names}?", &names),
             false => tf("Install {names}?", &names),
         };
@@ -669,7 +667,10 @@ mod tests {
     /// A page that has read one package with these files. Read anew, there would be nothing to
     /// build.
     fn page_of(pkgbuild: &str, others: Vec<aur::File>) -> ReviewPage {
-        let job = Job::new(op::PACKAGES_INSTALL, vec!["aur".into(), "foo".into()]);
+        let job = Job::new(
+            ops::packages::INSTALL,
+            vec![ops::packages::AUR.into(), "foo".into()],
+        );
         let mut page = ReviewPage::new(job, Builds::Named(Vec::new()));
         let plan = Plan {
             names: vec!["foo".into()],
@@ -697,9 +698,9 @@ mod tests {
 
     /// A page that could not read what it builds.
     fn failed(builds: Builds) -> ReviewPage {
-        let mut page = ReviewPage::new(Job::new(op::UPGRADE_RUN, Vec::new()), builds);
+        let mut page = ReviewPage::new(Job::new(ops::upgrade::RUN, Vec::new()), builds);
         let (tx, read) = sync_channel(9);
-        let failure = Failure::new(op::PACKAGES_AUR_INFO, "offline");
+        let failure = Failure::new(ops::packages::AUR_INFO.op, "offline");
         page.read = Some(Task::start(&context(tx, 1), || Err(failure)));
         read.iter().for_each(drop);
         page
@@ -718,7 +719,7 @@ mod tests {
         };
         let mut update = failed(Builds::Pending);
         assert_eq!(offers(&mut update), (true, true));
-        assert_eq!(update.without_aur().args, ["--reviewed"]);
+        assert_eq!(update.without_aur().args, [REVIEWED]);
         let mut install = failed(Builds::Named(vec!["foo".into()]));
         assert_eq!(offers(&mut install), (false, false));
     }
@@ -965,6 +966,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&args[3]).unwrap(), "#pkgver=1\n");
         assert_eq!(args[..3], ["--pin", "foo", "6a21"]);
         assert_eq!(args[4..], ["aur", "foo"]);
-        script::cleanup();
+        run::cleanup();
     }
 }

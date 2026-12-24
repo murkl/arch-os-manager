@@ -4,10 +4,11 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Job, start};
-use crate::data::journal::{self, Entry};
+use crate::data::journal::Entry;
 use crate::data::services::Service;
 use crate::i18n::{t, tf};
-use crate::script::{op, query};
+use crate::ops;
+use crate::run::query;
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::Fetch;
 use crate::ui::icon;
@@ -149,13 +150,8 @@ pub struct ServicePage {
 
 impl ServicePage {
     fn new(service: Service) -> ServicePage {
-        let (scope, unit) = (
-            if service.user { "user" } else { "system" },
-            service.unit.clone(),
-        );
-        let log = Fetch::new(move || {
-            query(op::SERVICES_LOG, &[scope, &unit]).map(|o| journal::parse(&o))
-        });
+        let (scope, unit) = (ops::services::scope(service.user), service.unit.clone());
+        let log = Fetch::new(move || query(ops::services::LOG, &[scope, &unit]));
         ServicePage {
             service,
             log,
@@ -215,18 +211,18 @@ impl ServicePage {
             Loaded::Failed(f) => body.push(Block::Text(f.headline(), Tone::Error)),
             Loaded::Loading | Loaded::Missing(_) => {}
         }
-        let (script, unit) = (
+        let (op, unit) = (
             if s.user {
-                op::SERVICES_USER
+                ops::services::USER
             } else {
-                op::SERVICES_SYSTEM
+                ops::services::SYSTEM
             },
             s.unit.clone(),
         );
         let mut acts = Vec::new();
         let mut verb = |name: &str, verb: &'static str, glyph: &'static str| {
             let unit = unit.clone();
-            let mut job = Job::new(script, vec![verb.into(), unit]);
+            let mut job = Job::new(op, vec![verb.into(), unit]);
             if s.session
                 && let Some(text) = warning(verb, label(&s))
             {

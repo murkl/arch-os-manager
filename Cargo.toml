@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 fontdue = "0.9.4"
 jiff = "1"
+libc = "0.2"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 roxmltree = "0.21"
 rustix = { version = "1.1.5", features = ["event", "fs", "pipe", "process", "pty", "stdio", "termios"] }
@@ -24,10 +25,6 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 unicode-segmentation = "1"
 vt100 = "0.18.1"
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }
-
-[build-dependencies]
-serde = { version = "1", features = ["derive"] }
-serde-saphyr = "2.0.0"
 
 [profile.release]
 lto = true

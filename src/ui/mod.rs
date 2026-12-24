@@ -20,14 +20,13 @@ pub use app::App;
 pub use draw::card;
 pub use fetch::settle;
 pub use style::Style;
-pub use target::Target;
+pub use target::{PAGES, Target, commands};
 
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::data::cleanup::Plan;
-use crate::data::features::Features;
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
 use crate::data::mirrors::Mirrors;
@@ -37,7 +36,9 @@ use crate::data::services::Service;
 use crate::data::system::System;
 use crate::data::updates::Pending;
 use crate::data::usage::Usage;
-use crate::script::{self, Failure, Op};
+use crate::ops::features::Features;
+use crate::ops::{self, Op};
+use crate::run::{self, Failure};
 use crate::settings::Settings;
 use crate::state::State;
 use crate::theme::Theme;
@@ -218,7 +219,7 @@ pub enum Msg {
     Resize,
     /// A job a page started is done: its result waits in the page's own channel.
     Done(PageId),
-    Run(PageId, script::Event),
+    Run(PageId, run::Event),
     Fresh(Fresh),
     /// A reading job sent its value: its load ends.
     Loaded(u64),
@@ -376,7 +377,7 @@ pub trait Page {
     fn done(&mut self, _ctx: &mut Ctx) -> Flow {
         Flow::Stay
     }
-    fn run(&mut self, _event: script::Event, _ctx: &mut Ctx) -> Flow {
+    fn run(&mut self, _event: run::Event, _ctx: &mut Ctx) -> Flow {
         Flow::Stay
     }
     /// Takes pasted text as a whole, else it is typed where a text box has the keys.
@@ -417,7 +418,7 @@ pub enum Loaded<T> {
     Loading,
     Ready(T),
     Failed(Failure),
-    /// The script needs this optional package, which is not installed.
+    /// The operation needs this optional package, which is not installed.
     Missing(String),
 }
 
@@ -594,7 +595,7 @@ impl Ctx {
     }
 
     /// Where the events of a run go: to the page that started it.
-    pub fn run_sink(&self) -> impl Fn(script::Event) + Send + Sync + 'static {
+    pub fn run_sink(&self) -> impl Fn(run::Event) + Send + Sync + 'static {
         let (tx, wake, page) = (self.tx.clone(), self.wake.clone(), self.page);
         move |e| {
             let _ = tx.send(Msg::Run(page, e));
@@ -684,7 +685,7 @@ impl Ctx {
     /// is read anew.
     pub fn checking(&self) -> bool {
         self.checking.is_some_and(|(since, value)| {
-            let reads = |l: &Load| l.op == Some(value) || l.op == Some(script::op::FEATURES_PROBE);
+            let reads = |l: &Load| l.op == Some(value) || l.op == Some(ops::features::PROBE.op);
             self.reload || self.loads.iter().any(reads) || since.elapsed() < CHECK
         })
     }
@@ -758,9 +759,9 @@ impl Ctx {
             .diff_tool(self.settings.diff_tool.as_deref())
     }
 
-    /// Whether a script can run here, unknown while the packages are still being checked.
-    pub fn available(&self, op: script::Op) -> bool {
-        self.features().is_some_and(|f| script::available(op, f))
+    /// Whether an operation can run here, unknown while the packages are still being checked.
+    pub fn available(&self, op: Op) -> bool {
+        self.features().is_some_and(|f| run::available(op, f))
     }
 }
 
@@ -789,7 +790,7 @@ mod tests {
 
     #[test]
     fn a_missing_package_is_told_only_once_it_is_known() {
-        let failed = Loaded::Failed(Failure::new(script::op::FEATURES_PROBE, "offline"));
+        let failed = Loaded::Failed(Failure::new(ops::features::PROBE.op, "offline"));
         let ready = Loaded::Ready(Features::default());
         let lacking = |features: &Loaded<Features>, there| {
             let reason = features.lacking(|_| there, "needs reflector");

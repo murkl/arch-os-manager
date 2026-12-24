@@ -62,7 +62,7 @@ A run shows its step and pacman's progress, `tab` the running command and its te
 | Text input of a helper | Text box, empty keeps the default |
 | sudo | Password |
 
-Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep. A closed terminal does not stop it, a question only the person can answer then does.
+Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep, except over SSH. A closed terminal does not stop it, a question only the person can answer then does.
 
 ## After a Run
 
@@ -174,7 +174,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `status` | `all`, `important`, `none` | `all` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
-| `diff-tool` | `meld`, `kdiff3`, `vim` | first installed |
+| `diff-tool` | `meld`, `kdiff3`, `vim` | first that works |
 | `output` | `compact`, `verbose` | `compact` |
 | `app-menu` | `true`, `false` | `true` |
 | `notify` | `hourly`, `daily`, `weekly`, `off` | `hourly` |

@@ -7,7 +7,8 @@ use ratatui::layout::Rect;
 
 use super::features::FeaturesPage;
 use crate::i18n::{self, Lang, t, tf};
-use crate::script::{self, Failure, op};
+use crate::ops;
+use crate::run::{self, Failure};
 use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS, Settings, flipped};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
@@ -21,7 +22,7 @@ pub struct SettingsPage {
     list: List<Target>,
     focus: Option<Target>,
     /// The app menu entry is being put in place. Its row waits and takes no press.
-    applying: Option<(Instant, Task<Result<crate::integration::Applied, Failure>>)>,
+    applying: Option<(Instant, Task<Result<crate::ops::desktop::Applied, Failure>>)>,
     /// Why the last switch could not be put in place.
     failed: Option<String>,
 }
@@ -56,7 +57,7 @@ impl SettingsPage {
             ),
             Target::AurHelper | Target::DiffTool => {
                 let (value, chosen) = match target {
-                    Target::AurHelper => (script::aur(), &ctx.settings.aur_helper),
+                    Target::AurHelper => (run::aur(), &ctx.settings.aur_helper),
                     _ => (ctx.diff_tool().map(str::to_string), &ctx.settings.diff_tool),
                 };
                 let automatic = chosen.is_none() || (value.is_some() && value != *chosen);
@@ -82,7 +83,7 @@ impl SettingsPage {
                 (text.into(), tone, false)
             }
             Target::Notifications => {
-                let missing = ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY);
+                let missing = ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY.op);
                 if missing {
                     (
                         tf("needs {package}", &[("package", &"libnotify")]),
@@ -185,7 +186,7 @@ impl Page for SettingsPage {
         // Flatpak's row only once Flatpak is known to be installed, the review's only with an AUR
         // helper.
         let flatpak = ctx.features().is_some_and(|f| f.ok("flatpak"));
-        let aur = script::aur().is_some();
+        let aur = run::aur().is_some();
         let shown = |t: Target| match t {
             Target::Flatpak => flatpak,
             Target::AurReview => aur,
@@ -256,7 +257,7 @@ impl Page for SettingsPage {
             | Target::Status) => Flow::Push(choice(t, ctx)),
             Target::Notifications | Target::Desktop if target.lacks(ctx).is_some() => Flow::Stay,
             Target::Notifications
-                if ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY) =>
+                if ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY.op) =>
             {
                 Flow::Push(Box::new(FeaturesPage::new(Some("libnotify".into()))))
             }
@@ -274,14 +275,14 @@ impl Page for SettingsPage {
             Target::Flatpak => {
                 let on = flipped(ctx.settings.flatpak);
                 ctx.set(move |s| s.flatpak = on);
-                script::configure(&ctx.settings, ctx.features());
+                run::configure(&ctx.settings, ctx.features());
                 ctx.reload();
                 Flow::Stay
             }
             Target::AurReview => {
                 let on = flipped(ctx.settings.aur_review);
                 ctx.set(move |s| s.aur_review = on);
-                script::configure(&ctx.settings, ctx.features());
+                run::configure(&ctx.settings, ctx.features());
                 Flow::Stay
             }
             Target::Features => Flow::Push(Box::new(FeaturesPage::new(None))),
@@ -444,7 +445,7 @@ impl ChoicePage {
             Target::Notifications | Target::AurHelper => ctx.reload(),
             _ => {}
         }
-        script::configure(&ctx.settings, ctx.features());
+        run::configure(&ctx.settings, ctx.features());
     }
 
     fn preview(&self, ctx: &mut Ctx) {
@@ -538,7 +539,7 @@ impl Page for AboutPage {
                 ));
             }
             body.push(fact(icon::PACKAGE, "Pacman", sys.pacman.clone()));
-            if let Some(booted) = sys.booted {
+            if let Some(booted) = sys.booted() {
                 let local = booted.to_zoned_datetime(crate::data::zone().clone());
                 body.push(fact(
                     icon::BOOT,
@@ -558,7 +559,7 @@ impl Page for AboutPage {
             .map(|(icon, p)| Block::Note(lead(icon), paths::shown(&p), Tone::Normal)),
         );
         // The command line as --help prints it.
-        let (title, rows) = crate::cli::commands();
+        let (title, rows) = crate::ui::commands();
         body.extend([Block::Blank, Block::Heading(title.into())]);
         body.extend(
             rows.into_iter()
@@ -605,12 +606,15 @@ impl Page for AboutPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::features::Features;
+    use crate::ops::features::{Features, Status};
 
     #[test]
     fn a_diff_tool_other_than_the_chosen_shows_as_automatic() {
         let mut ctx = Ctx::detached();
-        ctx.shared.features = Loaded::Ready(Features::parse("vim\tok"));
+        ctx.shared.features = Loaded::Ready(Features {
+            list: vec![("vim".into(), Status::Ok(String::new()))],
+            ..Features::default()
+        });
         let mut shown = |chosen: &str| {
             ctx.settings.diff_tool = Some(chosen.into());
             SettingsPage::new(None).value(Target::DiffTool, &ctx).0

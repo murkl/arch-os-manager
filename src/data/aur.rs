@@ -1,8 +1,8 @@
 //! Answers of the AUR's RPC interface.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Package {
     pub name: String,
@@ -57,7 +57,7 @@ struct Response {
     results: Vec<Package>,
 }
 
-/// One JSON answer per line, as aur.sh prints them.
+/// The packages of the answers of the RPC interface, one JSON answer per line.
 pub fn parse(out: &str) -> Result<Vec<Package>, String> {
     let mut all = Vec::new();
     for line in out.lines().filter(|l| !l.trim().is_empty()) {

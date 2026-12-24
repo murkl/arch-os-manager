@@ -18,9 +18,6 @@ jobs:
     container: archlinux:base-devel
     permissions:
       contents: read
-    # The checkout has no tags to derive a version from.
-    env:
-      SM_VERSION: 0.0.0-dev
     steps:
       # The keyring first, since the image may lack a key newer packages are
       # signed with.

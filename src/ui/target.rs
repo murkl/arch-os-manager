@@ -4,7 +4,7 @@ use super::list::Row;
 use super::pages;
 use super::{Ctx, Page, Tone};
 use crate::i18n::t;
-use crate::script::op;
+use crate::ops;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
@@ -75,6 +75,43 @@ pub fn all() -> impl Iterator<Item = Target> {
     HOME.iter()
         .chain(SETTINGS)
         .flat_map(|group| group.iter().copied())
+}
+
+/// The pages the command line opens, as the help names them.
+pub const PAGES: [Target; 12] = [
+    Target::Upgrade,
+    Target::News,
+    Target::Packages,
+    Target::Services,
+    Target::Log,
+    Target::Cleanup,
+    Target::Pacnew,
+    Target::Mirrors,
+    Target::Firmware,
+    Target::Repair,
+    Target::Settings,
+    Target::Features,
+];
+
+/// The command line under its heading, each row a command and what it does. An option of a
+/// command stands in what it does, so the command fits the label column of the about page.
+pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
+    let s = |text: &str| text.to_string();
+    let rows = vec![
+        ("system-manager", s("[--window] [<page>]")),
+        ("<page>", PAGES.map(Target::id).join(", ")),
+        (
+            "system-manager check",
+            s(t("Lists pending updates. Exits with 2 if there are none.")),
+        ),
+        (
+            "system-manager notify",
+            s(t(
+                "Notifies about pending updates. With --new, only about new ones.",
+            )),
+        ),
+    ];
+    (t("Commands"), rows)
 }
 
 impl Target {
@@ -178,13 +215,13 @@ impl Target {
         SETTINGS.iter().any(|group| group.contains(&self))
     }
 
-    /// The script whose optional packages decide whether this can open.
-    pub fn script(self) -> Option<crate::script::Op> {
+    /// The operation whose optional packages decide whether this can open.
+    pub fn op(self) -> Option<ops::Op> {
         match self {
-            Target::Pacnew => Some(op::PACNEW_LIST),
-            Target::Cleanup => Some(op::CLEANUP_PLAN),
-            Target::Firmware => Some(op::FIRMWARE_LIST),
-            Target::Notifications => Some(op::DESKTOP_NOTIFY),
+            Target::Pacnew => Some(ops::pacnew::LIST.op),
+            Target::Cleanup => Some(ops::cleanup::PLAN.op),
+            Target::Firmware => Some(ops::firmware::LIST.op),
+            Target::Notifications => Some(ops::desktop::NOTIFY.op),
             _ => None,
         }
     }
@@ -194,10 +231,10 @@ impl Target {
         let features = ctx.features()?;
         match self {
             Target::Flatpak => (!features.ok("flatpak")).then_some("flatpak"),
-            Target::AurReview => crate::script::aur()
+            Target::AurReview => crate::run::aur()
                 .is_none()
                 .then_some(crate::settings::AUR_HELPERS[0]),
-            _ => crate::script::missing(self.script()?, features),
+            _ => crate::run::missing(self.op()?, features),
         }
     }
 
@@ -225,7 +262,7 @@ impl Target {
         let page: Box<dyn Page> = match self {
             Target::Upgrade => Box::new(pages::upgrade::UpgradePage::new()),
             Target::Reboot => pages::run::start(
-                pages::run::Job::new(op::SYSTEM_REBOOT, Vec::new()).named(self.label()),
+                pages::run::Job::new(ops::system::REBOOT, Vec::new()).named(self.label()),
                 ctx,
             ),
             Target::News => Box::new(pages::news::NewsPage::new()),

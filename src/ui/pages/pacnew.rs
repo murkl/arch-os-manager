@@ -5,7 +5,8 @@ use ratatui::layout::Rect;
 
 use super::run::{Job, start};
 use crate::i18n::{t, tf};
-use crate::script::{op, query};
+use crate::ops;
+use crate::run::query_bytes;
 use crate::ui::detail::{Act, Block, Detail, done, failure, loaded, recheck, show};
 use crate::ui::fetch::Fetch;
 use crate::ui::list::{List, Picked, Row};
@@ -38,7 +39,7 @@ impl Page for PacnewPage {
         if files.is_empty() {
             self.none.set(
                 vec![done(t("Every configuration is up to date."))],
-                vec![recheck(ctx, op::PACNEW_LIST)],
+                vec![recheck(ctx, ops::pacnew::LIST.op)],
             );
             self.none.draw(area, buf, ctx);
             return;
@@ -92,9 +93,6 @@ impl PacnewPage {
     }
 }
 
-/// What pacnew.sh merges only and never replaces. The reason stands there.
-const MERGE_ONLY: &str = include_str!("../../../scripts/data/pacnew-merge-only");
-
 struct FilePage {
     file: String,
     diff: Fetch<String>,
@@ -106,7 +104,10 @@ impl FilePage {
         let f = file.clone();
         FilePage {
             file,
-            diff: Fetch::new(move || query(op::PACNEW_DIFF, &[&f])),
+            diff: Fetch::new(move || {
+                let diff = query_bytes(ops::pacnew::DIFF, &[&f])?;
+                Ok(String::from_utf8_lossy(&diff).into_owned())
+            }),
             detail: Detail::default(),
         }
     }
@@ -159,26 +160,23 @@ impl Page for FilePage {
         let target = target.to_string();
         // A .pacsave or .pacorig is the configuration as it was, which pacman saved.
         let saved = kind != "new";
-        let apply = |verb: crate::script::Op,
-                     label: &str,
-                     name: &'static str,
-                     question: String,
-                     file: String| {
-            let glyph = if verb == op::PACNEW_TAKE {
-                crate::ui::icon::TAKE
-            } else {
-                crate::ui::icon::KEEP
+        let apply =
+            |verb: ops::Op, label: &str, name: &'static str, question: String, file: String| {
+                let glyph = if verb == ops::pacnew::TAKE {
+                    crate::ui::icon::TAKE
+                } else {
+                    crate::ui::icon::KEEP
+                };
+                Act::new(label, move |ctx: &mut Ctx| {
+                    Flow::Push(start(
+                        Job::new(verb, vec![file.clone()])
+                            .confirm(question.clone())
+                            .named(name),
+                        ctx,
+                    ))
+                })
+                .icon(glyph)
             };
-            Act::new(label, move |ctx: &mut Ctx| {
-                Flow::Push(start(
-                    Job::new(verb, vec![file.clone()])
-                        .confirm(question.clone())
-                        .named(name),
-                    ctx,
-                ))
-            })
-            .icon(glyph)
-        };
         let (take, took, taken, kept) = match saved {
             true => (
                 t("Restore the saved version"),
@@ -200,14 +198,13 @@ impl Page for FilePage {
             ),
         };
         let mut acts = vec![
-            apply(op::PACNEW_TAKE, take, took, taken, self.file.clone()).unless(
-                MERGE_ONLY
-                    .lines()
-                    .any(|file| file == target)
+            apply(ops::pacnew::TAKE, take, took, taken, self.file.clone()).unless(
+                crate::ops::pacnew::MERGE_ONLY
+                    .contains(&&*target)
                     .then(|| t("merge required").to_string()),
             ),
             apply(
-                op::PACNEW_KEEP,
+                ops::pacnew::KEEP,
                 t("Keep the current version"),
                 t("Keep"),
                 kept.to_string(),
@@ -225,7 +222,7 @@ impl Page for FilePage {
         acts.push(
             Act::new(merge, move |ctx: &mut Ctx| {
                 Flow::Push(start(
-                    Job::new(op::PACNEW_MERGE, vec![file.clone()]).named(t("Merge")),
+                    Job::new(ops::pacnew::MERGE, vec![file.clone()]).named(t("Merge")),
                     ctx,
                 ))
             })
@@ -253,7 +250,7 @@ impl Page for FilePage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::features::{Features, Status};
+    use crate::ops::features::{Features, Status};
     use crate::settings::DIFF_TOOLS;
 
     #[test]

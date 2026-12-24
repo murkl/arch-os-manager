@@ -1,7 +1,7 @@
 //! A PKGBUILD in colour: what it sets, what it runs, and above all what reaches the network,
-//! elevates or deletes, so a reader sees at once what installing it does. A command written out is
-//! not shown as a comment or string: where Bash may read a script in more than one way, only risky
-//! words are marked. What a script puts together as it runs, as for `eval`, is not followed.
+//! elevates or deletes. A command written out is not shown as a comment or string: where Bash
+//! may read a script in more than one way, only risky words are marked, and what a script puts
+//! together as it runs is not followed.
 
 use super::Tone;
 use super::detail::Span;
