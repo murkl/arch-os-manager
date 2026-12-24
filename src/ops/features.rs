@@ -587,9 +587,14 @@ mod tests {
             ..all
         };
         assert_eq!(named.diff_tool(Some("vim")), Some("dplex"));
+        let declared = Features {
+            named_tool: Some("vim".into()),
+            ..named
+        };
+        assert_eq!(declared.diff_tool(Some("kdiff3")), Some("vim"));
         let broken = Features {
             named_tool: Some("meld".into()),
-            ..named
+            ..declared
         };
         assert_eq!(broken.diff_tool(Some("vim")), Some("vim"));
     }

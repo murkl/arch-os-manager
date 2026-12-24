@@ -637,8 +637,9 @@ mod tests {
         };
         let asks = "read -rsp '==> ' word; echo; echo ${#word} letters";
         ran(crate::ops::packages::INSTALL, asks);
-        // The last line has no end and stands like a question.
-        let merges = "echo root:hash; printf 'root:hash:'; read -r";
+        // A whole line, a question answered by itself and one the person answers.
+        let merges = "echo root:hash; printf 'Proceed with installation? root:hash [Y/n] '; \
+                      read -r; printf 'root:hash:'; read -r";
         assert!(ran(crate::ops::pacnew::MERGE, merges).contains("root:hash"));
         let logged = std::fs::read_to_string(&log).unwrap();
         std::fs::remove_file(log).unwrap();
