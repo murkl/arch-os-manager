@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use super::exec::{OrFail, say, tell};
-use super::{Area, Cx, Hint, Op, Operation, Result, exit};
+use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -14,13 +14,9 @@ pub static AREA: Area = Area {
             "Unexpected keyring location\nGPGDir in pacman.conf does not end in gnupg.\n",
         ),
         (12, "Files not checked"),
-        (13, "System not up to date\nUpdate first.\n"),
+        (13, OUTDATED),
     ],
-    hints: &[Hint {
-        patterns: &["The requested URL returned error: 404"],
-        text: "Package no longer on the server",
-        page: Some("upgrade"),
-    }],
+    hints: &[GONE],
     ..Area::new(
         "repair",
         &[

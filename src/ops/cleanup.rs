@@ -7,15 +7,12 @@ use std::path::{Path, PathBuf};
 
 use super::aur::{HELPERS, Helper};
 use super::exec::{OrFail, base};
-use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use super::{Area, BUILDING, Cx, Op, Operation, Query, Result, exit};
 use crate::data::cleanup::{Engine, Plan};
 use crate::data::parse_size;
 
 pub static AREA: Area = Area {
-    errors: &[(
-        14,
-        "Another package build running\nWait until it finishes.\n",
-    )],
+    errors: &[(14, BUILDING)],
     ..Area::new(
         "cleanup",
         &[

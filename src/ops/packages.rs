@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, pass, tell, unknown};
-use super::{Area, Cx, Hint, Op, Operation, Query, Result, aur, exit};
+use super::{Area, BUILDING, Cx, GONE, Hint, OUTDATED, Op, Operation, Query, Result, aur, exit};
 use crate::data::aur::Package;
 use crate::data::packages::{Found, Installed, parse_info, parse_search};
 use crate::data::versions::{Version, Versions};
@@ -26,11 +26,8 @@ pub static AREA: Area = Area {
     errors: &[
         (10, "AUR unreachable"),
         (NOT_FOUND, "Package not found\nRefresh the package list.\n"),
-        (13, "System not up to date\nUpdate first.\n"),
-        (
-            14,
-            "Another package build running\nWait until it finishes.\n",
-        ),
+        (13, OUTDATED),
+        (14, BUILDING),
         (15, "AUR package not reviewed\nTry again.\n"),
     ],
     hints: &[
@@ -44,11 +41,7 @@ pub static AREA: Area = Area {
             text: "Package not found\nRefresh the package list.\n",
             page: None,
         },
-        Hint {
-            patterns: &["The requested URL returned error: 404"],
-            text: "Package no longer on the server",
-            page: Some("upgrade"),
-        },
+        GONE,
     ],
     ..Area::new(
         "packages",

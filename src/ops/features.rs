@@ -8,19 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use super::desktop::arch_update_dir;
 use super::exec::{OrFail, Scratch, arg, read, say, which};
-use super::{Area, Cx, Hint, Op, Operation, Query, Result, aur, exit};
+use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Query, Result, aur, exit};
 use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
 pub static AREA: Area = Area {
-    errors: &[
-        (10, "AUR unreachable"),
-        (11, "System not up to date\nUpdate first.\n"),
-    ],
-    hints: &[Hint {
-        patterns: &["The requested URL returned error: 404"],
-        text: "Package no longer on the server",
-        page: Some("upgrade"),
-    }],
+    errors: &[(10, "AUR unreachable"), (11, OUTDATED)],
+    hints: &[GONE],
     ..Area::new(
         "features",
         &[

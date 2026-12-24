@@ -27,18 +27,20 @@ sudo pacman -S --needed git make
 |---|---|
 | `src/ops/<area>.rs` | Operations that read or change the system, and their declaration |
 | `src/ops/exec.rs` | Starts the programs of an operation |
+| `src/ops/link.rs` | What the interface and an operation tell each other |
 | `src/run/` | Runs an operation as a query or on a terminal |
-| `src/ui/`, `src/data/` | Interface, parsers. Neither starts a program |
-| `tests/ops.rs` | Operations against stand-ins for what they start |
+| `src/data/` | Types of the answers, parsers of program output |
+| `src/ui/` | Interface |
+| `tests/ops/` | Operations against stand-ins for what they start, a file per area |
 | `locales/de.po` | German, English is in the code |
 | `themes/`, `assets/`, `aur/PKGBUILD` | Themes, fonts and icons, AUR package |
 
 ### A New Operation
 
 1. A function in `src/ops/<area>.rs` and its `Operation` in `AREA`, at least name and title. A new area is a module with an `AREA`, listed in `AREAS` of `src/ops/mod.rs`
-2. A constant for its callers: `pub const LIST: Op = AREA.op("list");`
+2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
 3. Its texts in `locales/de.po`
-4. Its test in `tests/ops.rs`
+4. Its test in `tests/ops/<area>.rs`
 
 `make test` fails until every text is translated. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 

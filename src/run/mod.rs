@@ -124,7 +124,7 @@ pub fn cleanup() {
 
 /// The operation as this program runs it, also after an update replaced its file.
 fn command(op: Op, args: &[String], given: &Given) -> Result<Command, String> {
-    // A unit test is no program that runs operations: those are tested in tests/ops.rs.
+    // A unit test is no program that runs operations: those are tested in tests/ops/.
     if cfg!(test) {
         return Err(format!("{op} runs in the built program only"));
     }

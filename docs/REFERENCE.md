@@ -174,7 +174,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `status` | `all`, `important`, `none` | `all` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
-| `diff-tool` | `meld`, `kdiff3`, `vim` | first installed |
+| `diff-tool` | `meld`, `kdiff3`, `vim` | first that works |
 | `output` | `compact`, `verbose` | `compact` |
 | `app-menu` | `true`, `false` | `true` |
 | `notify` | `hourly`, `daily`, `weekly`, `off` | `hourly` |

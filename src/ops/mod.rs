@@ -70,6 +70,15 @@ pub struct Hint {
     pub page: Option<&'static str>,
 }
 
+/// What several areas end with.
+const OUTDATED: &str = "System not up to date\nUpdate first.\n";
+const BUILDING: &str = "Another package build running\nWait until it finishes.\n";
+const GONE: Hint = Hint {
+    patterns: &["The requested URL returned error: 404"],
+    text: "Package no longer on the server",
+    page: Some("upgrade"),
+};
+
 pub struct Area {
     pub name: &'static str,
     pub ops: &'static [Operation],

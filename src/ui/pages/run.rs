@@ -33,7 +33,7 @@ const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 pub struct Job {
     pub op: Op,
     pub args: Vec<String>,
-    /// Asked before the run, replacing the yaml's confirm: question, then the irreversible effect.
+    /// Asked in place of what the operation declares: the question, then the irreversible effect.
     pub confirm: Option<String>,
     /// The action as the person chose it, which the header names.
     name: Option<String>,

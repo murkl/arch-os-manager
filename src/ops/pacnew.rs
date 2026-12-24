@@ -195,7 +195,10 @@ fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
 /// Where snapper keeps the root, a snapshot holds the configuration before it changes, pruned
 /// by snapper's own number limit, so nothing is left beside it.
 fn snapshot(cx: &Cx, target: &str) -> Result {
-    if which("snapper").is_none() || !Path::new("/etc/snapper/configs/root").exists() {
+    if !keeps_root(
+        which("snapper").is_some(),
+        Path::new("/etc/snapper/configs"),
+    ) {
         return Ok(());
     }
     cx.step("snapshot");
@@ -204,6 +207,11 @@ fn snapshot(cx: &Cx, target: &str) -> Result {
     let described = ["--description", &description];
     cx.sudo("snapper", create.into_iter().chain(described))
         .run()
+}
+
+/// Whether snapper is there and keeps the root, by the folder of its configurations.
+fn keeps_root(installed: bool, configs: &Path) -> bool {
+    installed && configs.join("root").exists()
 }
 
 /// Nothing but what pacdiff lists right now is ever moved or removed.
@@ -226,5 +234,16 @@ mod tests {
         assert_eq!(configuration("/etc/a.pacsave.1"), "/etc/a");
         assert_eq!(configuration("/etc/a.pacnew.pacsave"), "/etc/a.pacnew");
         assert_eq!(configuration("/etc/hosts"), "/etc/hosts");
+    }
+
+    #[test]
+    fn a_snapshot_is_taken_only_where_snapper_keeps_the_root() {
+        let configs = std::env::temp_dir().join(format!("sm-snapper-{}", std::process::id()));
+        std::fs::create_dir_all(&configs).unwrap();
+        assert!(!super::keeps_root(true, &configs));
+        std::fs::write(configs.join("root"), "").unwrap();
+        assert!(super::keeps_root(true, &configs));
+        assert!(!super::keeps_root(false, &configs));
+        std::fs::remove_dir_all(&configs).unwrap();
     }
 }

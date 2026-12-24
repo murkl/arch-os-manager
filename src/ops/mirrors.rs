@@ -75,10 +75,16 @@ fn rank(cx: &mut Cx, _: &[String]) -> Result {
             .map(|m| (m.mtime(), m.mtime_nsec()))
     };
     let before = written();
-    if !cx.sudo("systemctl", ["start", "reflector.service"]).ok() {
+    let started = cx.sudo("systemctl", ["start", "reflector.service"]).ok();
+    ranked(started, written() != before)
+}
+
+/// How a ranking ends, by whether the service ran and whether it wrote the list.
+fn ranked(started: bool, changed: bool) -> Result {
+    if !started {
         return exit(11);
     }
-    if written() == before {
+    if !changed {
         return exit(10);
     }
     Ok(())
@@ -119,5 +125,14 @@ mod tests {
         assert_eq!(super::server("\t Server=https://b"), Some("https://b"));
         assert_eq!(super::server("#Server = https://c"), None);
         assert_eq!(super::server("Servers = https://d"), None);
+    }
+
+    #[test]
+    fn a_ranking_succeeds_only_where_the_service_ran_and_the_list_changed() {
+        use crate::ops::Fail;
+        assert!(super::ranked(true, true).is_ok());
+        assert!(matches!(super::ranked(true, false), Err(Fail::Exit(10))));
+        assert!(matches!(super::ranked(false, false), Err(Fail::Exit(11))));
+        assert!(matches!(super::ranked(false, true), Err(Fail::Exit(11))));
     }
 }
