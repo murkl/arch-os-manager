@@ -284,14 +284,21 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
     )
 }
 
-/// The keys of the page, dimmed under it, with the version on the right. Drawn after the page,
-/// which knows its keys only once it has drawn.
+/// The keys of the page, dimmed under it, with the version on the right, for a moment that text
+/// was copied. Drawn after the page, which knows its keys only once it has drawn.
 pub fn footer(area: Rect, buf: &mut Buffer, ctx: &Ctx, hints: &[(&'static str, Does)]) {
     let s = &ctx.style;
     let Some((x, width, _, bottom)) = geometry(area) else {
         return;
     };
-    let version = crate::version();
+    let copied = ctx.copied();
+    let (side, style) = match copied {
+        true => {
+            let told = format!("{}  {}", s.glyphs.mark, crate::i18n::t("Copied"));
+            (told, s.tone(Tone::Ok))
+        }
+        false => (crate::version().to_string(), s.tone(Tone::Muted)),
+    };
     // The pages name their keys in the glyphs of the window. The console gets them as words.
     let keys: Vec<String> = hints
         .iter()
@@ -307,20 +314,16 @@ pub fn footer(area: Rect, buf: &mut Buffer, ctx: &Ctx, hints: &[(&'static str, D
         })
         .collect();
     let sep = format!(" {} ", s.glyphs.separator);
-    let line = keys.join(&sep);
-    let room = (width as usize).saturating_sub(version.width() + 3);
+    let room = (width as usize).saturating_sub(side.width() + 3);
     // Short of room the version goes first, then whole keys from the end.
-    let shown = fit(&keys, &sep, width as usize, s.glyphs.ellipsis);
+    let beside = copied || keys.join(&sep).width() <= room;
+    let max = if beside { room } else { width as usize };
+    let shown = fit(&keys, &sep, max, s.glyphs.ellipsis);
     put(buf, x, bottom, &shown, width, s.tone(Tone::Muted));
-    if line.width() <= room {
-        put(
-            buf,
-            x + width - version.width() as u16,
-            bottom,
-            version,
-            version.width() as u16,
-            s.tone(Tone::Muted),
-        );
+    if beside {
+        let columns = side.width() as u16;
+        let from = (x + width).saturating_sub(columns);
+        put(buf, from, bottom, &side, columns, style);
     }
 }
 
@@ -467,6 +470,28 @@ mod tests {
         buf.set_string(0, 0, text, Cell::default());
         let cells = buf.content().iter();
         cells.map(|cell| cell.symbol().to_string()).collect()
+    }
+
+    #[test]
+    fn a_copy_shows_beside_the_keys_for_a_moment() {
+        let mut ctx = Ctx::detached();
+        let area = Rect::new(0, 0, 40, 12);
+        let footer = |ctx: &Ctx| {
+            let mut buf = Buffer::empty(area);
+            let hints = [("↑↓", Does::Choose), ("⏎", Does::Open), ("esc", Does::Menu)];
+            footer(area, &mut buf, ctx, &hints);
+            let cells = buf.content().iter();
+            cells.map(|cell| cell.symbol()).collect::<String>()
+        };
+        assert!(!footer(&ctx).contains("Copied"));
+        ctx.copied = Some(std::time::Instant::now());
+        let shown = footer(&ctx);
+        assert!(
+            shown.contains("choose") && shown.contains("Copied"),
+            "{shown}"
+        );
+        ctx.copied = std::time::Instant::now().checked_sub(crate::ui::NOTICE);
+        assert!(!footer(&ctx).contains("Copied"));
     }
 
     #[test]

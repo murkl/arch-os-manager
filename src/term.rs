@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use ratatui::crossterm::Command;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
@@ -46,16 +47,24 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     crate::ui::end_on_signals(tx.clone(), Arc::new(|| {}));
     let mut app = App::new(tx, Arc::new(|| {}), console, start);
     let mut terminal = ratatui::init();
-    mouse(true);
+    send(EnableBracketedPaste);
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        mouse(false);
+        release();
         restore(info);
     }));
     let result = (|| {
         let mut started = false;
+        let mut wheel = false;
         loop {
             terminal.draw(|f| app.draw(f))?;
+            if app.wheel() != wheel {
+                wheel = !wheel;
+                match wheel {
+                    true => send(EnableMouseCapture),
+                    false => send(DisableMouseCapture),
+                }
+            }
             if !started {
                 app.start();
                 started = true;
@@ -95,22 +104,21 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     {
         let _ = rustix::stdio::dup2_stderr(null);
     }
-    mouse(false);
+    release();
     ratatui::restore();
     app.attend(&rx);
     result
 }
 
-/// The wheel as scrolling, else a terminal sends arrow keys, and text is then selected with shift
-/// held. Pasted text comes as one, not as keys.
-fn mouse(capture: bool) {
-    let mut out = std::io::stdout();
-    let done = match capture {
-        true => ratatui::crossterm::execute!(out, EnableMouseCapture, EnableBracketedPaste),
-        false => ratatui::crossterm::execute!(out, DisableMouseCapture, DisableBracketedPaste),
-    };
-    if let Err(e) = done {
-        crate::warn!("mouse capture {capture}: {e}");
+/// Gives the terminal back what the interface took of it.
+fn release() {
+    send(DisableMouseCapture);
+    send(DisableBracketedPaste);
+}
+
+fn send(command: impl Command) {
+    if let Err(e) = ratatui::crossterm::execute!(std::io::stdout(), command) {
+        crate::warn!("terminal mode: {e}");
     }
 }
 

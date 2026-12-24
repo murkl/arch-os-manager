@@ -1226,6 +1226,11 @@ impl Page for RunPage {
                 || matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. })))
     }
 
+    /// Sent as an arrow, the wheel would type into the program.
+    fn wheel(&self) -> bool {
+        self.outcome.is_none() && (self.terminal() || self.handed())
+    }
+
     fn animating(&self, ctx: &Ctx) -> bool {
         self.outcome.is_none()
             || !self.settled()
@@ -1373,6 +1378,16 @@ fn slot(color: vt100::Color, s: &crate::ui::Style) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_program_takes_the_mouse_from_the_terminal() {
+        let mut page = RunPage::new(Job::new(ops::system::VALIDATE, Vec::new()));
+        assert!(!page.wheel());
+        page.details = true;
+        assert!(page.wheel());
+        page.outcome = Some((Ok(()), Instant::now()));
+        assert!(!page.wheel());
+    }
 
     #[test]
     fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {

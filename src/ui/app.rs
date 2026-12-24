@@ -125,6 +125,11 @@ impl App {
         super::next_beat(now, pace)
     }
 
+    /// Whether the page on top tells the wheel from the arrow keys.
+    pub fn wheel(&self) -> bool {
+        self.pages.last().is_some_and(|(_, p)| p.wheel())
+    }
+
     pub fn handle(&mut self, msg: Msg) {
         let top = self.pages.last().map(|(id, _)| *id).unwrap_or(0);
         let typing = self.pages.last().is_some_and(|(_, p)| p.typing());
@@ -165,6 +170,7 @@ impl App {
             Msg::Fresh(fresh) => self.fresh(fresh),
             Msg::Loaded(id) => self.ctx.loaded(id),
             Msg::Usage(usage) => self.ctx.usage = Some(usage),
+            Msg::Copied => self.ctx.copied = Some(std::time::Instant::now()),
             Msg::Quit => self.quit = true,
             Msg::Paste(text) => {
                 self.ctx.page = top;
