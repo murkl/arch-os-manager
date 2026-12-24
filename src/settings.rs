@@ -1,10 +1,25 @@
 //! `~/.arch-os/settings.yaml`: only what someone chose. An absent key is the default.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::data::cleanup::Part;
+use crate::ops::{aur, pacnew};
+
+/// The names of a table, as a constant.
+macro_rules! names {
+    ($table:expr) => {{
+        let mut names = [""; $table.len()];
+        let mut at = 0;
+        while at < names.len() {
+            names[at] = $table[at].name;
+            at += 1;
+        }
+        names
+    }};
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -56,9 +71,9 @@ pub struct Settings {
     pub hidden_log: Vec<String>,
 }
 
-pub const AUR_HELPERS: [&str; 2] = ["paru", "yay"];
-/// The optional packages of the group `diff`, the one taken first when none is chosen first.
-pub const DIFF_TOOLS: [&str; 3] = ["meld", "kdiff3", "vim"];
+/// The first that works is the default, of the helpers and of the diff tools.
+pub const AUR_HELPERS: [&str; aur::HELPERS.len()] = names!(aur::HELPERS);
+pub const DIFF_TOOLS: [&str; pacnew::DIFF_TOOLS.len()] = names!(pacnew::DIFF_TOOLS);
 /// How often updates are announced, `off` for never. The first is the default.
 pub const NOTIFY: [&str; 4] = ["hourly", "daily", "weekly", "off"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the
@@ -73,9 +88,9 @@ pub fn switch(on: bool) -> Option<bool> {
     (!on).then_some(false)
 }
 
-/// Turns a switch that defaults to on the other way.
-pub fn flip(value: &mut Option<bool>) {
-    *value = switch(!value.unwrap_or(true));
+/// A switch that defaults to on, turned the other way.
+pub fn flipped(value: Option<bool>) -> Option<bool> {
+    switch(!value.unwrap_or(true))
 }
 
 /// A key written as a switch or as a word.
@@ -210,24 +225,37 @@ impl Settings {
 
     /// The settings, or the defaults plus why the file was not usable.
     pub fn load() -> (Settings, Option<String>) {
-        match std::fs::read_to_string(crate::paths::settings()) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), None),
-            Err(e) => (Settings::default(), Some(e.to_string())),
-            Ok(src) => match Settings::parse(&src) {
-                Ok(s) => (s, None),
-                Err(e) => (Settings::default(), Some(e)),
-            },
+        match Settings::load_from(&crate::paths::settings()) {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(e)),
         }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
-        let yaml = serde_saphyr::to_string(self).map_err(std::io::Error::other)?;
+    fn load_from(path: &Path) -> Result<Settings, String> {
+        match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(e.to_string()),
+            Ok(src) => Settings::parse(&src),
+        }
+    }
+
+    /// Changes the file as it is now, so what two windows each chose stays. One that does not
+    /// parse is left as it is, with all it holds besides the error.
+    pub fn update(change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        Settings::update_at(&crate::paths::settings(), change)
+    }
+
+    fn update_at(path: &Path, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let _held = crate::paths::hold(path);
+        let mut settings = Settings::load_from(path)?;
+        change(&mut settings);
+        let yaml = serde_saphyr::to_string(&settings).map_err(|e| e.to_string())?;
         let yaml = if yaml.trim() == "{}" {
             String::new()
         } else {
             yaml
         };
-        crate::paths::write_atomic(&crate::paths::settings(), yaml.as_bytes())
+        crate::paths::write_atomic(path, yaml.as_bytes()).map_err(|e| e.to_string())
     }
 }
 
@@ -254,6 +282,33 @@ mod tests {
         };
         let yaml = serde_saphyr::to_string(&s).unwrap();
         assert_eq!(Settings::parse(&yaml).unwrap(), s);
+    }
+
+    #[test]
+    fn a_change_keeps_what_another_window_chose() {
+        let dir = std::env::temp_dir().join(format!("sm-settings-{}", std::process::id()));
+        let path = dir.join("settings.yaml");
+        Settings::update_at(&path, |s| s.theme = Some("nord".into())).unwrap();
+        Settings::update_at(&path, |s| s.set_cleans(Part::Docker, true)).unwrap();
+        Settings::update_at(&path, |s| s.language = Some("de".into())).unwrap();
+        let s = Settings::load_from(&path).unwrap();
+        assert_eq!(s.theme.as_deref(), Some("nord"));
+        assert_eq!(s.language.as_deref(), Some("de"));
+        assert!(s.cleans(Part::Docker));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_never_written() {
+        let dir = std::env::temp_dir().join(format!("sm-settings-bad-{}", std::process::id()));
+        let path = dir.join("settings.yaml");
+        std::fs::create_dir_all(&dir).unwrap();
+        for text in [&b"theme: nord\ncolour: red\n"[..], b"theme: \xff\n"] {
+            std::fs::write(&path, text).unwrap();
+            assert!(Settings::update_at(&path, |s| s.usage = Some(false)).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), text);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

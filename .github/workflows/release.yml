@@ -20,6 +20,7 @@ jobs:
       contents: write  # the release and its program
     env:
       VERSION: ${{ github.ref_name }}
+      SM_VERSION: ${{ github.ref_name }}
     steps:
       # The keyring first, since the image may lack a key newer packages are
       # signed with.
@@ -31,7 +32,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - run: tools/aur.sh build "$VERSION" package
+      - run: make deps
+
+      - run: make lint
+
+      - run: make test
+
+      - run: aur/release.sh build "$VERSION" package
 
       - run: |
           gh release view "$VERSION" >/dev/null 2>&1 ||
@@ -41,6 +48,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
 
-      - run: tools/aur.sh push package
+      - run: aur/release.sh push package
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}

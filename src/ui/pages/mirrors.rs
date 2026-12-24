@@ -6,7 +6,8 @@ use ratatui::layout::Rect;
 use super::run::{Job, start};
 use crate::data::{ago, date};
 use crate::i18n::t;
-use crate::script::{Failure, op, query};
+use crate::ops;
+use crate::run::{self, Failure, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
@@ -36,7 +37,7 @@ impl Page for MirrorsPage {
             return;
         };
         let mut body = Vec::new();
-        if let Some(changed) = m.changed {
+        if let Some(changed) = m.changed() {
             body.push(Block::Field(
                 t("Ranked").into(),
                 format!("{}  ({})", date(changed), ago(changed)),
@@ -57,11 +58,12 @@ impl Page for MirrorsPage {
                 Vec::new(),
             ));
         }
-        let missing = (!ctx.available(op::MIRRORS_RANK)).then(|| t("needs reflector").to_string());
+        let ranks = |features: &_| run::available(ops::mirrors::RANK, features);
+        let missing = ctx.shared.features.lacking(ranks, t("needs reflector"));
         let acts = vec![
             Act::new(t("Refresh now"), |ctx: &mut Ctx| {
                 Flow::Push(start(
-                    Job::new(op::MIRRORS_RANK, Vec::new()).named(t("Refresh")),
+                    Job::new(ops::mirrors::RANK, Vec::new()).named(t("Refresh")),
                     ctx,
                 ))
             })
@@ -115,7 +117,9 @@ impl Page for EditPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         if self.read.is_none() {
-            self.read = Some(Task::start(ctx, || query(op::MIRRORS_READ, &[])));
+            let read = || query_bytes(ops::mirrors::READ, &[]);
+            let text = |list: Vec<u8>| String::from_utf8_lossy(&list).into_owned();
+            self.read = Some(Task::start(ctx, move || read().map(text)));
         }
         if loaded(&self.editor, area, buf, ctx).is_none() {
             return;
@@ -164,10 +168,18 @@ impl Page for EditPage {
                 self.discard = Some(NoYes::default());
                 Flow::Stay
             }
-            Key::Ctrl('s') if editor.changed() => Flow::Push(start(
-                Job::new(op::MIRRORS_SAVE, vec![editor.text()]).named(t("Save")),
-                ctx,
-            )),
+            Key::Ctrl('s') if editor.changed() => {
+                match run::handed(ops::mirrors::SAVE, &editor.text()) {
+                    Ok(file) => Flow::Push(start(
+                        Job::new(ops::mirrors::SAVE, vec![file]).named(t("Save")),
+                        ctx,
+                    )),
+                    Err(f) => {
+                        self.editor = Loaded::Failed(f);
+                        Flow::Stay
+                    }
+                }
+            }
             _ if editor.key(key) => Flow::Stay,
             _ => Flow::Ignored,
         }
@@ -192,5 +204,28 @@ impl Page for EditPage {
 
     fn typing(&self) -> bool {
         matches!(self.editor, Loaded::Ready(_)) && self.discard.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::features::{Features, Status};
+
+    #[test]
+    fn a_missing_reflector_is_told_only_once_it_is_known() {
+        let (mut ctx, mut page) = (Ctx::detached(), MirrorsPage::new());
+        ctx.shared.mirrors = Loaded::Ready(Default::default());
+        assert!(ctx.shown(&mut page).contains("checking"));
+        let mut features = Features::default();
+        ctx.shared.features = Loaded::Ready(features.clone());
+        assert!(ctx.shown(&mut page).contains("needs reflector"));
+        features.list = vec![("reflector".into(), Status::Ok(String::new()))];
+        ctx.shared.features = Loaded::Ready(features);
+        let shown = ctx.shown(&mut page);
+        assert!(
+            !shown.contains("needs") && !shown.contains("checking"),
+            "{shown}"
+        );
     }
 }

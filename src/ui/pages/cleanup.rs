@@ -8,7 +8,7 @@ use super::run::{Job, start};
 use crate::data::cleanup::{Engine, Part, Plan};
 use crate::data::format_size;
 use crate::i18n::{t, tf, tn};
-use crate::script::op;
+use crate::ops;
 use crate::ui::detail::loaded;
 use crate::ui::draw::{put, wrap};
 use crate::ui::icon;
@@ -220,8 +220,7 @@ impl Page for CleanupPage {
         match picked {
             Picked::Open(Item::Part(part)) => {
                 let marked = ctx.settings.cleans(part);
-                ctx.settings.set_cleans(part, !marked);
-                ctx.save_settings();
+                ctx.set(move |s| s.set_cleans(part, !marked));
                 Flow::Stay
             }
             Picked::Open(Item::Remove) => {
@@ -239,7 +238,7 @@ impl Page for CleanupPage {
                 );
                 let args = removes.iter().map(|p| p.id().to_string()).collect();
                 Flow::Push(start(
-                    Job::new(op::CLEANUP_RUN, args)
+                    Job::new(ops::cleanup::RUN, args)
                         .confirm(text)
                         .named(t("Remove")),
                     ctx,

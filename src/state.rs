@@ -42,7 +42,7 @@ impl State {
     /// Under a lock beside the file, held by the window and the timer alike: one reads,
     /// changes and writes before the other reads, or the later write drops the earlier change.
     fn update_at(path: &Path, change: impl FnOnce(&mut State)) -> State {
-        let held = hold(&path.with_extension("lock"));
+        let held = crate::paths::hold(path);
         let mut state = State::load_from(path);
         change(&mut state);
         let result = serde_saphyr::to_string(&state)
@@ -54,25 +54,6 @@ impl State {
         drop(held);
         state
     }
-}
-
-/// The lock file, held exclusively until it is dropped. Without one, as on a folder that cannot
-/// be written, the update goes ahead unguarded.
-fn hold(lock: &Path) -> Option<std::fs::File> {
-    if let Some(dir) = lock.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock)
-        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
-        .ok()?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
-        .ok()?;
-    Some(file)
 }
 
 #[cfg(test)]

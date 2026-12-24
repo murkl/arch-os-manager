@@ -1,8 +1,8 @@
 //! Updates the firmware of the device as `fwupdmgr get-updates --json` lists them.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Firmware {
     pub device: String,
     pub current: String,

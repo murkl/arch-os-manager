@@ -127,9 +127,6 @@ msgstr "Optionale Pakete werden geprüft"
 msgid "Checking the packages"
 msgstr "Pakete werden geprüft"
 
-msgid "Renewing the sudo time stamp"
-msgstr "sudo-Zeitstempel wird erneuert"
-
 msgid "Checking sudo"
 msgstr "sudo wird geprüft"
 
@@ -215,6 +212,9 @@ msgstr "Flatpak-Updates"
 
 msgid "Install now"
 msgstr "Jetzt installieren"
+
+msgid "Update without the AUR"
+msgstr "Ohne AUR aktualisieren"
 
 msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
 msgstr "Wird von extensions.gnome.org installiert. GNOME Shell fragt nach einer Bestätigung."
@@ -396,6 +396,9 @@ msgstr "sudo-Passwort eingeben."
 
 msgid "Sends Ctrl+C."
 msgstr "Sendet Strg+C."
+
+msgid "Ends it immediately."
+msgstr "Beendet ihn sofort."
 
 msgid "Keep the current version"
 msgstr "Aktuelle Version behalten"
@@ -872,6 +875,13 @@ msgid "Wrong password three times"
 msgstr "Dreimal falsches Passwort"
 
 msgid ""
+"Account locked\n"
+"Try again later.\n"
+msgstr ""
+"Konto gesperrt\n"
+"Später erneut versuchen.\n"
+
+msgid ""
 "Program path unusable in a menu entry\n"
 "Move the program to a path without \" \\ ` $ %.\n"
 msgstr ""
@@ -894,6 +904,33 @@ msgid ""
 msgstr ""
 "AUR-Paket nicht geprüft\n"
 "Erneut versuchen.\n"
+
+msgid ""
+"Script not readable\n"
+"Report it to the maintainer in the AUR.\n"
+msgstr ""
+"Skript nicht lesbar\n"
+"Dem Maintainer im AUR melden.\n"
+
+msgid "{name} left out: {why}."
+msgstr "{name} ausgelassen: {why}."
+
+msgid "{file} not readable"
+msgstr "{file} nicht lesbar"
+
+msgid ""
+"AUR updates left out\n"
+"Everything else is up to date.\n"
+msgstr ""
+"AUR-Updates ausgelassen\n"
+"Alles andere ist aktuell.\n"
+
+msgid ""
+"Another update running\n"
+"Wait until it finishes.\n"
+msgstr ""
+"Anderes Update läuft\n"
+"Warten, bis es fertig ist.\n"
 
 msgid ""
 "Another package build running\n"
@@ -1085,9 +1122,6 @@ msgstr "Zusammenführen erforderlich"
 
 msgid "needs a diff tool"
 msgstr "braucht ein Diff-Werkzeug"
-
-msgid "needs the configured diff tool"
-msgstr "benötigt das eingestellte Diff-Werkzeug"
 
 msgid "needs paru or yay"
 msgstr "braucht paru oder yay"

@@ -1,14 +1,47 @@
 //! The frame every page is drawn in, and the few primitives the pages share.
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Ctx, Does, Tone};
 
+/// The symbols of a text with their columns, as the buffer lays them out: none for a symbol it
+/// leaves out.
+fn symbols(s: &str) -> impl DoubleEndedIterator<Item = (&str, usize)> {
+    s.graphemes(true).map(|symbol| {
+        let shown = !symbol.contains(char::is_control);
+        (symbol, if shown { symbol.cell_width().into() } else { 0 })
+    })
+}
+
 pub fn width(s: &str) -> usize {
-    s.width()
+    symbols(s).map(|(_, columns)| columns).sum()
+}
+
+/// `width` on a text itself.
+trait Columns {
+    fn width(&self) -> usize;
+}
+
+impl Columns for str {
+    fn width(&self) -> usize {
+        width(self)
+    }
+}
+
+/// The bytes of the symbols that fit in `room` columns, one after the other.
+fn fitting<'a>(symbols: impl Iterator<Item = (&'a str, usize)>, room: usize) -> usize {
+    let mut used = 0;
+    let fits = |(_, columns): &(&str, usize)| {
+        used += columns;
+        used <= room
+    };
+    symbols
+        .take_while(fits)
+        .map(|(symbol, _)| symbol.len())
+        .sum()
 }
 
 /// Cut to `max` columns at the end, marked.
@@ -16,22 +49,8 @@ pub fn cut(s: &str, max: usize, mark: &str) -> String {
     if s.width() <= max {
         return s.to_string();
     }
-    let room = max.saturating_sub(mark.width());
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > room {
-            break;
-        }
-        used += w;
-        out.push(c);
-    }
-    // A sequence, as an emoji with its variation selector, is wider than its characters.
-    while out.width() > room {
-        out.pop();
-    }
-    out + if max >= mark.width() { mark } else { "" }
+    let kept = fitting(symbols(s), max.saturating_sub(mark.width()));
+    s[..kept].to_string() + if max >= mark.width() { mark } else { "" }
 }
 
 /// Cut at the front, where a path says least.
@@ -39,23 +58,9 @@ pub fn cut_front(s: &str, max: usize, mark: &str) -> String {
     if s.width() <= max {
         return s.to_string();
     }
-    let room = max.saturating_sub(mark.width());
-    let mut kept: Vec<char> = Vec::new();
-    let mut used = 0;
-    for c in s.chars().rev() {
-        let w = c.width().unwrap_or(0);
-        if used + w > room {
-            break;
-        }
-        used += w;
-        kept.push(c);
-    }
-    let mut kept: String = kept.into_iter().rev().collect();
-    while kept.width() > room {
-        kept.remove(0);
-    }
+    let kept = fitting(symbols(s).rev(), max.saturating_sub(mark.width()));
     let mark = if max >= mark.width() { mark } else { "" };
-    mark.to_string() + &kept
+    mark.to_string() + &s[s.len() - kept..]
 }
 
 /// As many whole `pieces` as fit in `max` columns, joined by `sep`, those left out as `mark`.
@@ -81,12 +86,21 @@ pub fn fit(pieces: &[String], sep: &str, max: usize, mark: &str) -> String {
     }
 }
 
-/// Writes up to `max` columns and returns where it ended.
+/// Writes up to `max` columns and returns where it ended. A wide symbol that reaches under the
+/// text goes, as ratatui shows no cell after one.
 pub fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, max: u16, style: Cell) -> u16 {
     if max == 0 || y >= buf.area.bottom() {
         return x;
     }
-    buf.set_stringn(x, y, s, max as usize, style).0
+    let end = buf.set_stringn(x, y, s, max as usize, style).0;
+    let reaching = (buf.area.x..x)
+        .rev()
+        .filter(|_| end > x)
+        .find(|&at| buf[(at, y)].symbol() != " ");
+    if let Some(at) = reaching.filter(|&at| buf[(at, y)].cell_width() > x - at) {
+        buf[(at, y)].set_symbol(" ");
+    }
+    end
 }
 
 /// Word wrap. A word wider than the line is broken after its last `/` that fits, else its last
@@ -441,4 +455,62 @@ pub fn waiting(
         bar(buf, x, top + 5, w, fraction, Tone::Accent, ctx);
     }
     top + 6
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The row a text takes in a buffer of so many columns, cell by cell.
+    fn row(text: &str, columns: u16) -> Vec<String> {
+        let mut buf = Buffer::empty(Rect::new(0, 0, columns, 1));
+        buf.set_string(0, 0, text, Cell::default());
+        let cells = buf.content().iter();
+        cells.map(|cell| cell.symbol().to_string()).collect()
+    }
+
+    #[test]
+    fn a_cut_text_keeps_all_that_fits() {
+        assert_eq!(cut("abcdef", 4, "…"), "abc…");
+        assert_eq!(cut_front("abcdef", 4, "…"), "…def");
+        assert_eq!(cut("日本語", 5, "…"), "日本…");
+        assert_eq!(cut("abcd", 4, "…"), "abcd");
+    }
+
+    #[test]
+    fn a_cut_text_shows_its_mark_within_the_columns() {
+        let texts = [
+            "ｶﾞｷﾞｸﾞｹﾞｺﾞ",
+            "ﾊﾟﾋﾟﾌﾟﾍﾟﾎﾟ",
+            "日本語のテキスト",
+            "e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}",
+        ];
+        for text in texts {
+            for max in 1..=6 {
+                let cells = row(&cut(text, max, "…"), max as u16);
+                let last = cells.iter().rfind(|cell| *cell != " ");
+                assert_eq!(last.unwrap(), "…", "{text} in {max}: {cells:?}");
+                let cells = row(&cut_front(text, max, "…"), max as u16);
+                assert_eq!(cells[0], "…", "{text} from the front in {max}: {cells:?}");
+                let kept = width(&cut_front(text, max, "…"));
+                assert!(kept <= max, "{text} from the front in {max}: {kept}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_with_a_symbol_the_buffer_leaves_out_wraps_whole() {
+        let word = "\u{1b}日本語のテキスト";
+        assert_eq!(wrap(word, 4).concat(), word);
+    }
+
+    #[test]
+    fn a_text_is_as_wide_as_the_buffer_lays_it_out() {
+        for text in ["plain", "ｶﾞ", "ﾊﾟﾊﾟ", "日本", "e\u{301}", "a\tb", "👍🏽", "لا"]
+        {
+            let cells = row(&format!("{text}|"), 12);
+            let end = cells.iter().position(|cell| cell == "|").unwrap();
+            assert_eq!(width(text), end, "{text}: {cells:?}");
+        }
+    }
 }

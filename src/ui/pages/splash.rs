@@ -7,10 +7,9 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use unicode_width::UnicodeWidthStr;
 
 use crate::i18n::t;
-use crate::ui::draw::{cut, geometry, put};
+use crate::ui::draw::{cut, geometry, put, width};
 use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 
 const NAME: &str = "System Manager";
@@ -130,7 +129,7 @@ impl Page for SplashPage {
             put(buf, sx, y, s.spinner(), area.width, accent);
             let centred = |buf: &mut Buffer, y, text: &str| {
                 let text = cut(text, area.width.into(), s.glyphs.ellipsis);
-                let x = area.x + area.width.saturating_sub(text.width() as u16) / 2;
+                let x = area.x + area.width.saturating_sub(width(&text) as u16) / 2;
                 put(buf, x, y, &text, area.width, muted);
             };
             if let Some(doing) = ctx.doing() {

@@ -1,66 +1,57 @@
 # Contributing
 
-`main` is the only long-lived branch. Every change returns as one squashed commit, a release is a version tag.
+`main` is the only long-lived branch. Every change returns to it as one squash commit. A release is a version tag.
 
-## Doing the Work
+## Development
 
-Install the dependencies:
-
-```sh
-sudo pacman -S --needed rust pacman-contrib shellcheck shfmt
-```
-
-Run, test and build with make:
+Install git and make:
 
 ```sh
-make run    # interface against a throwaway target/home
-make test   # scripts against their declaration, texts against the translation
-make lint   # clippy and shellcheck
-make fmt    # cargo fmt and shfmt
-make build  # release binary
+sudo pacman -S --needed git make
 ```
 
-`tools/aur.sh` releases the AUR package, `tools/icons.sh` cuts the icon font, `tools/logo.sh` rasters the splash logo.
+| Command | Does |
+| --- | --- |
+| `make deps` | Installs the packages of the targets below |
+| `make run` | Starts the interface against a throwaway `target/home` |
+| `make lint` | Checks formatting, clippy and shellcheck |
+| `make test` | Checks the operations against stand-ins, the texts against the translation |
+| `make build` | Builds the release binary |
+| `make clean` | Removes every build output |
 
-**Note:** _Nothing is tested automatically. Run an update in a virtual machine before a merge._
+**Note:** _Pull requests run `make lint` and `make test`. Run an update in a virtual machine before a merge._
 
-## Where a Change Belongs
+### Layout
 
 | Path | Holds |
 |---|---|
-| `scripts/<area>.sh`, `<area>.yaml` | Script that reads or changes the system, and its declaration |
-| `scripts/lib.sh`, `lib.yaml` | Functions and hints more than one script needs |
-| `scripts/data/` | Files a script puts in place, `<area>-<name>` |
-| `src/ui/`, `src/data/` | Interface, parsers. Nothing in `src/` runs a command |
+| `src/ops/<area>.rs` | Operations that read or change the system, and their declaration |
+| `src/ops/exec.rs` | Starts the programs of an operation |
+| `src/ops/link.rs` | What the interface and an operation tell each other |
+| `src/run/` | Runs an operation as a query or on a terminal |
+| `src/data/` | Types of the answers, parsers of program output |
+| `src/ui/` | Interface |
+| `tests/ops/` | Operations against stand-ins for what they start, a file per area |
 | `locales/de.po` | German, English is in the code |
-| `themes/`, `aur/PKGBUILD` | Themes, AUR package |
+| `themes/`, `assets/`, `aur/PKGBUILD` | Themes, fonts and icons, AUR package |
 
-## A New Operation
+### A New Operation
 
-1. `op_<name>` in `scripts/<area>.sh`. A new area is a script that sources `lib.sh` first and ends with `operation "$@"`
-2. Its entry under `ops` in `<area>.yaml`, at least `title`
+1. A function in `src/ops/<area>.rs` and its `Operation` in `AREA`, at least name and title. A new area is a module with an `AREA`, listed in `AREAS` of `src/ops/mod.rs`
+2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
 3. Its texts in `locales/de.po`
+4. Its test in `tests/ops/<area>.rs`
 
-`make test` fails until all three agree. A query runs without terminal and sudo within 120 s, a run on its own pseudo terminal. A script exits 0, 1 through the trap of `lib.sh`, or a code from 10 under `errors`.
+`make test` fails until every text is translated. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 
-| Key | Meaning |
-|---|---|
-| `title` | What it does, as a gerund |
-| `confirm` | Asked before the run: question, then the irreversible effect |
-| `sudo` | Calls `sudo`. The password is asked first |
-| `needs` | Optional packages it needs |
-| `steps` | Text shown for `step <key>` |
-| `errors`, `declined` | Per exit code: headline, then the next step if any |
-| `hints` | A line of the output holding one of `match`: `text`, and the `page` that fixes it |
-| `optional` | `features.yaml` only, per group and package: `adds`, the `fact` it is offered on. `probe_<name>` tells whether it works |
-| `facts` | `features.yaml` only: why a package is not offered without. `fact_<name>` tells whether it holds |
+**Note:** _The fields of `Operation` and `Area` in `src/ops/mod.rs` name what else it declares. Optional packages are `OPTIONAL` in `src/ops/features.rs`._
 
 ## Workflow
 
 1. **Branch off `main`**, named after the change: `feat/mirror-countries`
 2. **Open a pull request against `main`** and squash merge
 
-## The Title
+### Title
 
 The title is the one line `main` keeps, per **[Conventional Commits](https://www.conventionalcommits.org)**. The release notes list it.
 
@@ -74,7 +65,7 @@ The title is the one line `main` keeps, per **[Conventional Commits](https://www
 
 Write it for users, as a short phrase. Leave the merge description empty.
 
-## Releasing
+## Release
 
 Push a version tag on an up-to-date `main` to release:
 

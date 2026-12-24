@@ -4,22 +4,31 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Builds, Job, ask};
-use crate::data::{aur, updates};
+use crate::data::aur;
 use crate::i18n::{t, tf};
-use crate::script::{Failure, op, query};
-use crate::ui::detail::{Block, Detail, loaded};
+use crate::ops::{self, upgrade::REVIEWED};
+use crate::run::{self, Failure, query, query_bytes};
+use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
-use crate::ui::fetch::Fetch;
+use crate::ui::fetch::Task;
 use crate::ui::list::{List, NoYes, Picked, Row};
-use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight};
+use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight, icon};
 
-/// What a build takes: the packages asked for, every base it builds, and the dependencies
-/// neither a repository nor the AUR has.
+/// What a build takes: the packages asked for, every base it builds, the dependencies neither a
+/// repository nor the AUR has, and what an update leaves out, with the reason.
 pub struct Plan {
     names: Vec<String>,
     bases: Vec<Base>,
     unknown: Vec<String>,
+    left_out: Vec<(String, Why)>,
+}
+
+/// Why an update leaves a package out: a script of it cannot be shown, or it needs one left out.
+#[derive(Debug, PartialEq)]
+enum Why {
+    Unreadable(String),
+    Needs(String),
 }
 
 struct Base {
@@ -31,22 +40,39 @@ struct Base {
     others: Vec<aur::File>,
 }
 
+/// Whether Bash runs a file of this name.
+fn script(name: &str) -> bool {
+    name == "PKGBUILD" || name.ends_with(".install") || name.ends_with(".sh")
+}
+
+/// Lines without a sign in their margin.
+fn plain(lines: Vec<Vec<Span>>) -> Block {
+    let bare = lines.into_iter().map(|line| (Span::default(), line));
+    Block::File(bare.collect())
+}
+
+/// A file of a package in full, a script in the colours of Bash, and a note for what is no text.
+pub fn file(file: &aur::File) -> Block {
+    match &file.text {
+        Some(text) if script(&file.name) => plain(highlight::bash(text)),
+        Some(text) => plain(
+            aur::lines(text)
+                .map(|l| vec![(l.to_string(), Tone::Normal, false)])
+                .collect(),
+        ),
+        None => Block::Text(t("Not a text file.").into(), Tone::Muted),
+    }
+}
+
 /// The files beside a PKGBUILD, each under its name.
 pub fn others(files: &[aur::File]) -> Vec<Block> {
     let mut body = Vec::new();
-    for file in files {
-        body.extend([Block::Blank, Block::Heading(file.name.clone())]);
-        body.push(match &file.text {
-            Some(text) if file.name.ends_with(".install") || file.name.ends_with(".sh") => {
-                Block::Styled(highlight::bash(text))
-            }
-            Some(text) => Block::Code(
-                text.lines()
-                    .map(|l| (l.to_string(), Tone::Normal))
-                    .collect(),
-            ),
-            None => Block::Text(t("Not a text file.").into(), Tone::Muted),
-        });
+    for other in files {
+        body.extend([
+            Block::Blank,
+            Block::Heading(other.name.clone()),
+            file(other),
+        ]);
     }
     body
 }
@@ -54,34 +80,138 @@ pub fn others(files: &[aur::File]) -> Vec<Block> {
 fn plan(builds: &Builds) -> Result<Plan, Failure> {
     let names: Vec<String> = match builds {
         Builds::Named(names) => names.clone(),
-        Builds::Pending => updates::parse(&query(op::UPGRADE_AUR, &[])?)
+        Builds::Pending => query(ops::upgrade::AUR, &[])?
             .updates
             .into_iter()
             .map(|u| u.name)
             .collect(),
     };
-    let info = |names: &[&str]| {
-        aur::parse(&query(op::PACKAGES_AUR_INFO, names)?)
-            .map_err(|e| Failure::new(op::PACKAGES_AUR_INFO, e))
-    };
-    let (found, unknown) = resolve(&names, info, |needs| query(op::PACKAGES_UNMET, needs))?;
+    let info = |names: &[&str]| query(ops::packages::AUR_INFO, names);
+    let mut unmet = Vec::new();
+    let (found, unknown) = resolve(&names, info, |needs| {
+        let found = query(ops::packages::UNMET, needs)?;
+        unmet.extend(found.iter().cloned());
+        Ok(found)
+    })?;
     let mut bases = Vec::new();
+    let mut unreadable = Vec::new();
     for (name, version) in bases_of(&found) {
-        let out = query(op::PACKAGES_PKGBUILD, &[&name])?;
-        let mut others = aur::files(&out);
-        bases.push(Base {
-            commit: aur::commit(&out).to_string(),
-            pkgbuild: others.remove(0).text.unwrap_or_default(),
-            name,
-            version,
-            others,
-        });
+        let out = query_bytes(ops::packages::PKGBUILD, &[&name])?;
+        match base(name.clone(), version, &out)? {
+            Ok(base) => bases.push(base),
+            Err(file) => unreadable.push((name, file)),
+        }
     }
-    Ok(Plan {
+    let all = Plan {
         names,
         bases,
         unknown,
-    })
+        left_out: Vec::new(),
+    };
+    reviewable(all, builds, &found, &unmet, &unreadable)
+}
+
+/// The plan without what cannot be shown. An update leaves out such a package and those that need
+/// it, anything else asked for by name is refused as a whole, as is a plan with nothing left.
+fn reviewable(
+    mut plan: Plan,
+    builds: &Builds,
+    found: &[aur::Package],
+    unmet: &[String],
+    unreadable: &[(String, String)],
+) -> Result<Plan, Failure> {
+    let refused = |(base, file): &(String, String)| {
+        let detail = format!("{base}: {file} is not a UTF-8 text file");
+        Failure::refused(ops::packages::PKGBUILD, detail)
+    };
+    if let (Builds::Named(_), Some(first)) = (builds, unreadable.first()) {
+        return Err(refused(first));
+    }
+    if !plan.names.is_empty() && found.is_empty() {
+        let detail = format!("Not in the AUR: {}", plan.unknown.join(", "));
+        return Err(Failure::refused(ops::packages::AUR_INFO.op, detail));
+    }
+    let needed = |p: &aur::Package| -> Vec<String> {
+        let needs = p.needs().filter(|need| unmet.contains(need));
+        needs.map(|need| aur::bare(need).to_string()).collect()
+    };
+    // Once around for each package at most, as every round leaves one out.
+    let mut out: Vec<(String, Why)> = Vec::new();
+    while let Some(next) = found.iter().find_map(|p| {
+        if out.iter().any(|(name, _)| *name == p.name) {
+            return None;
+        }
+        let file = unreadable.iter().find(|(base, _)| *base == p.package_base);
+        let why = match file {
+            Some((_, file)) => Why::Unreadable(file.clone()),
+            None => {
+                let needs = needed(p);
+                let (name, _) = out.iter().find(|(name, _)| needs.contains(name))?;
+                Why::Needs(name.clone())
+            }
+        };
+        Some((p.name.clone(), why))
+    }) {
+        out.push(next);
+    }
+    if out.is_empty() {
+        return Ok(plan);
+    }
+    plan.names
+        .retain(|n| !out.iter().any(|(name, _)| name == n));
+    // What only a package left out needs is not built either.
+    let mut kept = plan.names.clone();
+    let mut at = 0;
+    while let Some(name) = kept.get(at).cloned() {
+        at += 1;
+        for need in found.iter().filter(|p| p.name == name).flat_map(needed) {
+            if !kept.contains(&need) {
+                kept.push(need);
+            }
+        }
+    }
+    let built = |base: &str| {
+        let mut packages = found.iter().filter(|p| p.package_base == base);
+        packages.any(|p| kept.contains(&p.name))
+    };
+    plan.bases.retain(|base| built(&base.name));
+    if let (true, Some(first)) = (plan.bases.is_empty(), unreadable.first()) {
+        return Err(refused(first));
+    }
+    for (name, why) in &out {
+        crate::warn!("{name} left out: {why:?}");
+    }
+    plan.left_out = out;
+    Ok(plan)
+}
+
+/// The PKGBUILD `packages pkgbuild` prints first, and the files beside it.
+pub fn files(out: &[u8]) -> Result<(aur::File, Vec<aur::File>), Failure> {
+    let mut files = aur::files(out).into_iter();
+    match files.next() {
+        Some(pkgbuild) => Ok((pkgbuild, files.collect())),
+        None => Err(Failure::new(ops::packages::PKGBUILD, "no PKGBUILD")),
+    }
+}
+
+/// A base from what `packages pkgbuild` prints of it. Bash runs a script also where it is no text,
+/// so a base with one the page cannot show byte for byte is not built, and the file is named.
+fn base(name: String, version: String, out: &[u8]) -> Result<Result<Base, String>, Failure> {
+    let (pkgbuild, others) = files(out)?;
+    let unseen = std::iter::once(&pkgbuild)
+        .chain(others.iter().filter(|file| script(&file.name)))
+        .find(|file| file.text.is_none() || !file.utf8)
+        .map(|file| file.name.clone());
+    let (Some(pkgbuild), None) = (pkgbuild.text, &unseen) else {
+        return Ok(Err(unseen.unwrap_or_default()));
+    };
+    Ok(Ok(Base {
+        commit: aur::commit(out).to_string(),
+        pkgbuild,
+        name,
+        version,
+        others,
+    }))
 }
 
 /// The packages asked for, then what only the AUR has of their dependencies, until none is left,
@@ -89,7 +219,7 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
 fn resolve(
     names: &[String],
     mut info: impl FnMut(&[&str]) -> Result<Vec<aur::Package>, Failure>,
-    mut unmet: impl FnMut(&[&str]) -> Result<String, Failure>,
+    mut unmet: impl FnMut(&[&str]) -> Result<Vec<String>, Failure>,
 ) -> Result<(Vec<aur::Package>, Vec<String>), Failure> {
     let mut found: Vec<aur::Package> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
@@ -108,7 +238,7 @@ fn resolve(
         }
         let mut next: Vec<String> = Vec::new();
         if !needs.is_empty() {
-            for name in unmet(&needs)?.lines().map(aur::bare) {
+            for name in unmet(&needs)?.iter().map(|need| aur::bare(need)) {
                 let known = found.iter().any(|p| p.name == name)
                     || unknown.iter().chain(&next).any(|n| n == name);
                 if !known {
@@ -134,8 +264,11 @@ fn bases_of(found: &[aur::Package]) -> Vec<(String, String)> {
 
 pub struct ReviewPage {
     job: Job,
-    pending: bool,
-    fetch: Fetch<Plan>,
+    builds: Builds,
+    /// Started at the first drawing, so its end reaches this page. Never anew: what is built is
+    /// what was shown.
+    read: Option<Task<Result<Plan, Failure>>>,
+    plan: Loaded<Plan>,
     detail: Detail,
     shown: bool,
     /// The text the person gave each base, none where it stays as the AUR has it.
@@ -156,11 +289,11 @@ enum Mode {
 
 impl ReviewPage {
     pub fn new(job: Job, builds: Builds) -> ReviewPage {
-        let pending = matches!(builds, Builds::Pending);
         ReviewPage {
             job,
-            pending,
-            fetch: Fetch::new(move || plan(&builds)),
+            builds,
+            read: None,
+            plan: Loaded::Loading,
             detail: Detail::default(),
             shown: false,
             edited: Vec::new(),
@@ -175,35 +308,80 @@ impl ReviewPage {
 
     /// The job as reviewed: an update builds the AUR packages shown, not what came since, also
     /// where none was shown, and each at the commit shown, its PKGBUILD as the person left it.
-    fn reviewed(&self) -> Job {
+    fn reviewed(&self) -> Result<Job, Failure> {
         let mut job = self.job.clone();
-        let Loaded::Ready(plan) = &self.fetch.value else {
-            return job;
+        let Loaded::Ready(plan) = &self.plan else {
+            return Ok(job);
         };
-        if self.pending {
-            job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
+        if matches!(self.builds, Builds::Pending) {
+            job.args = [vec![REVIEWED.to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
         for (at, base) in plan.bases.iter().enumerate() {
-            let text = self.edit(at).cloned().unwrap_or_default();
+            let file = match self.edit(at) {
+                Some(text) => run::handed(job.op, text)?,
+                None => String::new(),
+            };
             args.extend([
                 "--pin".to_string(),
                 base.name.clone(),
                 base.commit.clone(),
-                text,
+                file,
             ]);
         }
         job.args = [args, job.args].concat();
+        Ok(job)
+    }
+
+    /// On to the run, or the reason it cannot be handed what was reviewed.
+    fn go(&mut self, ctx: &mut Ctx) -> Flow {
+        match self.reviewed() {
+            Ok(job) => Flow::Replace(ask(job, ctx)),
+            Err(f) => {
+                self.fail(&f);
+                self.plan = Loaded::Failed(f);
+                Flow::Stay
+            }
+        }
+    }
+
+    /// The update of everything else, as where the AUR has nothing to build.
+    fn without_aur(&self) -> Job {
+        let mut job = self.job.clone();
+        job.args = vec![REVIEWED.to_string()];
         job
+    }
+
+    /// Why nothing can be built, and for an update the way on without the AUR.
+    fn fail(&mut self, f: &Failure) {
+        let mut acts = Vec::new();
+        if matches!(self.builds, Builds::Pending) {
+            let job = self.without_aur();
+            acts.push(
+                Act::new(t("Update without the AUR"), move |ctx: &mut Ctx| {
+                    Flow::Replace(ask(job.clone(), ctx))
+                })
+                .icon(icon::UPDATE),
+            );
+        }
+        self.detail.set(failure(f), acts);
     }
 
     fn open(&self, at: usize, plan: &Plan) -> Mode {
         let text = self.edit(at).unwrap_or(&plan.bases[at].pkgbuild);
-        Mode::Editing(at, Editor::new(text).coloured(highlight::line), None)
+        Mode::Editing(at, Editor::new(text).coloured(highlight::bash), None)
     }
 
     fn body(&self, plan: &Plan, ctx: &Ctx) -> Vec<Block> {
         let mut body = Vec::new();
+        for (name, why) in &plan.left_out {
+            let why = match why {
+                Why::Unreadable(file) => tf("{file} not readable", &[("file", file)]),
+                Why::Needs(package) => tf("needs {package}", &[("package", package)]),
+            };
+            let text = tf("{name} left out: {why}.", &[("name", name), ("why", &why)]);
+            body.extend([Block::Text(text, Tone::Warn), Block::Blank]);
+        }
         if !plan.unknown.is_empty() {
             let names = plan.unknown.join(", ");
             body.push(Block::Text(
@@ -221,11 +399,11 @@ impl ReviewPage {
                         "{name} {version} {sep} {}",
                         t("edited")
                     )));
-                    body.push(Block::Styled(highlight::changed(text, edited)));
+                    body.push(Block::File(highlight::changed(text, edited)));
                 }
                 None => {
                     body.push(Block::Heading(format!("{name} {version}")));
-                    body.push(Block::Styled(highlight::bash(text)));
+                    body.push(plain(highlight::bash(text)));
                 }
             }
             body.extend(others(&base.others));
@@ -236,7 +414,7 @@ impl ReviewPage {
 
     fn draw_reading(&mut self, plan: &Plan, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
         let names: [(&str, &dyn std::fmt::Display); 1] = [("names", &plan.names.join(", "))];
-        let question = match self.job.op == op::UPGRADE_RUN {
+        let question = match self.job.op == ops::upgrade::RUN {
             true => tf("Update {names}?", &names),
             false => tf("Install {names}?", &names),
         };
@@ -262,11 +440,18 @@ impl Page for ReviewPage {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        self.fetch.ensure(ctx);
-        if loaded(&self.fetch.value, area, buf, ctx).is_none() {
+        if self.read.is_none() {
+            let builds = self.builds.clone();
+            self.read = Some(Task::start(ctx, move || plan(&builds)));
+        }
+        if let Loaded::Failed(_) = self.plan {
+            self.detail.draw(area, buf, ctx);
             return;
         }
-        let Loaded::Ready(plan) = std::mem::replace(&mut self.fetch.value, Loaded::Loading) else {
+        if loaded(&self.plan, area, buf, ctx).is_none() {
+            return;
+        }
+        let Loaded::Ready(plan) = std::mem::replace(&mut self.plan, Loaded::Loading) else {
             return;
         };
         if !self.shown {
@@ -303,12 +488,14 @@ impl Page for ReviewPage {
                 }
             }
         }
-        self.fetch.value = Loaded::Ready(plan);
+        self.plan = Loaded::Ready(plan);
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        if !matches!(self.fetch.value, Loaded::Ready(_)) {
-            return vec![("esc", Does::Back)];
+        match self.plan {
+            Loaded::Ready(_) => {}
+            Loaded::Failed(_) => return self.detail.hints(),
+            _ => return vec![("esc", Does::Back)],
         }
         match &self.mode {
             Mode::Reading => {
@@ -334,7 +521,7 @@ impl Page for ReviewPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        let Loaded::Ready(plan) = &self.fetch.value else {
+        let Loaded::Ready(plan) = &self.plan else {
             return self.detail.key(key, ctx);
         };
         let mode = std::mem::replace(&mut self.mode, Mode::Reading);
@@ -349,7 +536,7 @@ impl Page for ReviewPage {
                 }
                 // The arrows to the side choose the answer, up and down scroll.
                 _ => match self.answer.key(key) {
-                    Picked::Open(true) => return Flow::Replace(ask(self.reviewed(), ctx)),
+                    Picked::Open(true) => return self.go(ctx),
                     Picked::Open(false) => return Flow::Pop,
                     Picked::Used => (Mode::Reading, Flow::Stay),
                     Picked::Ignored => (Mode::Reading, self.detail.key(key, ctx)),
@@ -413,16 +600,372 @@ impl Page for ReviewPage {
 
     /// Nothing to build goes straight on.
     fn done(&mut self, ctx: &mut Ctx) -> Flow {
-        self.fetch.receive();
-        match &self.fetch.value {
-            Loaded::Ready(plan) if plan.bases.is_empty() => {
-                Flow::Replace(ask(self.reviewed(), ctx))
+        if let Some(result) = self.read.as_mut().and_then(Task::take) {
+            if let Err(f) = &result {
+                self.fail(f);
             }
+            self.plan = Loaded::from(result);
+        }
+        match &self.plan {
+            Loaded::Ready(plan) if plan.bases.is_empty() => self.go(ctx),
             _ => Flow::Stay,
         }
     }
 
     fn animating(&self, _: &Ctx) -> bool {
-        matches!(self.fetch.value, Loaded::Loading)
+        matches!(self.plan, Loaded::Loading)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use crate::state::State;
+    use crate::ui::Msg;
+    use std::sync::mpsc::{SyncSender, sync_channel};
+
+    const AREA: Rect = Rect::new(0, 0, 40, 20);
+
+    fn context(tx: SyncSender<Msg>, reloads: u64) -> Ctx {
+        let (settings, state) = (Settings::default(), State::default());
+        let wake = std::sync::Arc::new(|| {});
+        let mut ctx = Ctx::new(tx, wake, settings, None, state, crate::theme::all(), false);
+        ctx.generation = reloads;
+        ctx
+    }
+
+    /// Draws the page after so many reloads, hands it all it read, and returns what it shows then.
+    fn shown(page: &mut ReviewPage, reloads: u64) -> String {
+        let (tx, reads) = sync_channel(9);
+        page.draw(AREA, &mut Buffer::empty(AREA), &mut context(tx, reloads));
+        reads.iter().for_each(drop);
+        let mut ctx = context(sync_channel(9).0, reloads);
+        assert!(matches!(page.done(&mut ctx), Flow::Stay));
+        let mut buf = Buffer::empty(AREA);
+        page.draw(AREA, &mut buf, &mut ctx);
+        let rows = buf.content().chunks(AREA.width.into());
+        let row =
+            |cells: &[ratatui::buffer::Cell]| cells.iter().map(|cell| cell.symbol()).collect();
+        rows.map(row).collect::<Vec<String>>().join("\n")
+    }
+
+    /// A page of a package with this text as its PKGBUILD, its install script and a patch, read
+    /// from what `packages pkgbuild` prints.
+    fn page_with(text: &str) -> ReviewPage {
+        let lines: String = text.split('\n').map(|line| format!("\t{line}\n")).collect();
+        let names = ["PKGBUILD", "foo.install", "fix.patch"];
+        let out: String = names.map(|name| format!("file\t{name}\n{lines}")).concat();
+        let (pkgbuild, others) = files(out.as_bytes()).unwrap();
+        page_of(&pkgbuild.text.unwrap(), others)
+    }
+
+    fn press(page: &mut ReviewPage, key: Key) {
+        page.key(key, &mut context(sync_channel(9).0, 1));
+    }
+
+    /// A page that has read one package with these files. Read anew, there would be nothing to
+    /// build.
+    fn page_of(pkgbuild: &str, others: Vec<aur::File>) -> ReviewPage {
+        let job = Job::new(
+            ops::packages::INSTALL,
+            vec![ops::packages::AUR.into(), "foo".into()],
+        );
+        let mut page = ReviewPage::new(job, Builds::Named(Vec::new()));
+        let plan = Plan {
+            names: vec!["foo".into()],
+            bases: vec![Base {
+                name: "foo".into(),
+                version: "1-1".into(),
+                commit: "6a21".into(),
+                pkgbuild: pkgbuild.into(),
+                others,
+            }],
+            unknown: Vec::new(),
+            left_out: Vec::new(),
+        };
+        let (tx, read) = sync_channel(9);
+        page.read = Some(Task::start(&context(tx, 1), || Ok(plan)));
+        read.iter().for_each(drop);
+        page
+    }
+
+    fn page() -> ReviewPage {
+        let mut page = page_of("pkgver=1\n", Vec::new());
+        assert!(shown(&mut page, 1).contains("pkgver=1"));
+        page
+    }
+
+    /// A page that could not read what it builds.
+    fn failed(builds: Builds) -> ReviewPage {
+        let mut page = ReviewPage::new(Job::new(ops::upgrade::RUN, Vec::new()), builds);
+        let (tx, read) = sync_channel(9);
+        let failure = Failure::new(ops::packages::AUR_INFO.op, "offline");
+        page.read = Some(Task::start(&context(tx, 1), || Err(failure)));
+        read.iter().for_each(drop);
+        page
+    }
+
+    #[test]
+    fn an_update_goes_on_without_the_aur_where_its_packages_cannot_be_read() {
+        let offers = |page: &mut ReviewPage| {
+            let shown = shown(page, 1);
+            assert!(shown.contains("offline"), "{shown}");
+            let flow = page.key(Key::Enter, &mut context(sync_channel(9).0, 1));
+            (
+                shown.contains("Update without the AUR"),
+                matches!(flow, Flow::Replace(_)),
+            )
+        };
+        let mut update = failed(Builds::Pending);
+        assert_eq!(offers(&mut update), (true, true));
+        assert_eq!(update.without_aur().args, [REVIEWED]);
+        let mut install = failed(Builds::Named(vec!["foo".into()]));
+        assert_eq!(offers(&mut install), (false, false));
+    }
+
+    #[test]
+    fn a_script_that_is_no_text_is_not_built() {
+        let read = |files: &[u8]| {
+            let out = [b"commit\t6a21\nfile\tPKGBUILD\n", files].concat();
+            base("foo".into(), "1-1".into(), &out)
+        };
+        for other in [&b"logo.png\nbinary\n"[..], b"fix.patch\n\t+M\xfcller\n"] {
+            let read = read(&[b"\tpkgver=1\nfile\t", other].concat()).unwrap();
+            let base = read.ok().unwrap();
+            assert_eq!((&*base.pkgbuild, &*base.commit), ("pkgver=1\n", "6a21"));
+        }
+        let none = base("foo".into(), "1-1".into(), b"commit\t6a21\n");
+        assert!(none.is_err());
+        for (files, name) in [
+            (&b"binary\n"[..], "PKGBUILD"),
+            (b"\tx=\xff\n", "PKGBUILD"),
+            (b"\tpkgver=1\nfile\tfoo.install\nbinary\n", "foo.install"),
+            (b"\tpkgver=1\nfile\tlib/build.sh\nbinary\n", "lib/build.sh"),
+            (
+                b"\tpkgver=1\nfile\tlib/build.sh\n\tx=\xff\n",
+                "lib/build.sh",
+            ),
+        ] {
+            assert_eq!(read(files).unwrap().err().unwrap(), name);
+        }
+    }
+
+    /// Packages by name, base and what each needs, all of them missing.
+    fn packages(all: &[(&str, &str, &[&str])]) -> Vec<aur::Package> {
+        let package = |(name, base, needs): &(&str, &str, &[&str])| serde_json::json!({"Name": name, "PackageBase": base, "Version": "1-1", "Depends": needs});
+        let results: Vec<_> = all.iter().map(package).collect();
+        let answer = serde_json::json!({"type": "multiinfo", "results": results});
+        aur::parse(&answer.to_string()).unwrap()
+    }
+
+    /// What is left of a build of `names` where the script of `bad` is no text.
+    fn left(builds: &Builds, names: &[&str], bad: &str) -> Result<Plan, Failure> {
+        let found = packages(&[
+            ("bad", "bad-base", &[]),
+            ("user", "user", &["bad>=2", "helper"]),
+            ("above", "above", &["user"]),
+            ("helper", "helper", &[]),
+            ("good", "good", &["lib"]),
+            ("lib", "lib", &[]),
+            ("met", "met", &["bad"]),
+        ]);
+        let unmet = ["bad>=2", "helper", "user", "lib"].map(String::from);
+        let bases = bases_of(&found).into_iter().filter(|(name, _)| name != bad);
+        let bases = bases.map(|(name, version)| Base {
+            name,
+            version,
+            commit: "6a21".into(),
+            pkgbuild: String::new(),
+            others: Vec::new(),
+        });
+        let plan = Plan {
+            names: names.iter().map(|name| name.to_string()).collect(),
+            bases: bases.collect(),
+            unknown: Vec::new(),
+            left_out: Vec::new(),
+        };
+        let unreadable = [(bad.to_string(), "PKGBUILD".to_string())];
+        reviewable(plan, builds, &found, &unmet, &unreadable)
+    }
+
+    #[test]
+    fn an_update_leaves_out_only_what_cannot_be_shown_and_what_needs_it() {
+        let names = ["bad", "user", "above", "good", "met"];
+        let plan = left(&Builds::Pending, &names, "bad-base").unwrap();
+        assert_eq!(plan.names, ["good", "met"]);
+        let bases: Vec<&str> = plan.bases.iter().map(|base| &*base.name).collect();
+        assert_eq!(bases, ["good", "lib", "met"]);
+        let out: Vec<&str> = plan.left_out.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(out, ["bad", "user", "above"]);
+        assert_eq!(plan.left_out[1].1, Why::Needs("bad".into()));
+    }
+
+    #[test]
+    fn a_build_with_nothing_left_to_show_is_refused_in_known_words() {
+        let detail = "bad-base: PKGBUILD is not a UTF-8 text file";
+        let named = Builds::Named(vec!["bad".into(), "good".into()]);
+        for (builds, names) in [(named, &["bad", "good"][..]), (Builds::Pending, &["bad"])] {
+            let failure = left(&builds, names, "bad-base").err().unwrap();
+            assert_eq!(failure.detail, detail);
+            assert_eq!(failure.headline(), "Script not readable");
+        }
+    }
+
+    /// Without a base there is nothing to pin, and the helper would build what nobody saw.
+    #[test]
+    fn a_package_the_aur_does_not_know_is_not_built_unseen() {
+        let plan = Plan {
+            names: vec!["gone".into()],
+            bases: Vec::new(),
+            unknown: vec!["gone".into()],
+            left_out: Vec::new(),
+        };
+        let failure = reviewable(plan, &Builds::Pending, &[], &[], &[])
+            .err()
+            .unwrap();
+        assert_eq!(failure.headline(), "Package not found");
+    }
+
+    /// Bash ends the command at each of these, as the `\` before them no longer ends the line.
+    #[test]
+    fn what_hides_behind_a_continued_line_is_shown() {
+        let hidden = [
+            ("\u{1}", "<U+0001>"),
+            ("\r", "<U+000D>"),
+            ("\u{a0}", "<U+00A0>"),
+            ("\u{ad}", "<U+00AD>"),
+            ("\u{b7}", "<U+00B7>"),
+            ("\u{2192}", "<U+2192>"),
+            ("\u{301}", "<U+0301>"),
+            ("\u{115f}", "<U+115F>"),
+            ("\u{200b}", "<U+200B>"),
+            ("\u{200d}", "<U+200D>"),
+            ("\u{202e}", "<U+202E>"),
+            ("\u{2800}", "<U+2800>"),
+            ("\u{3164}", "<U+3164>"),
+            ("\u{fe0f}", "<U+FE0F>"),
+            ("\u{e0020}", "<U+E0020>"),
+            ("\u{903}", "<U+0903>"),
+            ("\u{f89d}", "<U+F89D>"),
+            ("\u{fff9}", "<U+FFF9>"),
+            ("\u{13441}", "<U+13441>"),
+            ("\u{e9}\r", "\u{e9}<U+000D>"),
+            ("\u{e9}\u{200d}", "\u{e9}<U+200D>"),
+            ("\u{263a}\u{fe0f}", "\u{263a}<U+FE0F>"),
+            ("\u{600};", "<U+0600>;"),
+            ("\u{1f1e9}", "<U+1F1E9>"),
+            ("\u{f0000}", "<U+F0000>"),
+            ("\u{6f22}", "<U+6F22>"),
+            ("\u{5d0}", "<U+05D0>"),
+            ("\u{1bc70}", "<U+1BC70>"),
+            ("\u{1f600}", "<U+1F600>"),
+            ("\u{ff3c}", "<U+FF3C>"),
+            ("\u{2216}", "<U+2216>"),
+            ("\u{29f5}", "<U+29F5>"),
+            ("\u{2572}", "<U+2572>"),
+            ("\u{37e}", "<U+037E>"),
+            ("\u{1fef}", "<U+1FEF>"),
+            ("  ", "\u{b7}\u{b7} "),
+            ("\t", "\u{2192} "),
+            (" \t ", " \u{2192}"),
+        ];
+        for (sign, mark) in hidden {
+            let mut page = page_with(&format!("echo a \\{sign}\nevil"));
+            let marked = format!("echo a \\{mark}");
+            let read = shown(&mut page, 1);
+            assert_eq!(read.matches(&marked).count(), 3, "{sign:?} in {read}");
+            press(&mut page, Key::Char('e'));
+            let edited = shown(&mut page, 1);
+            assert!(edited.contains(&marked), "{sign:?} in {edited}");
+            press(&mut page, Key::Char('#'));
+            press(&mut page, Key::Ctrl('s'));
+            let changed = shown(&mut page, 1);
+            assert!(
+                changed.contains(&format!("- {marked}")),
+                "{sign:?} in {changed}"
+            );
+            assert!(
+                changed.contains(&format!("+ #{marked}")),
+                "{sign:?} in {changed}"
+            );
+        }
+    }
+
+    /// Bash ends each text at its own word only, so what looks like the word must be it.
+    #[test]
+    fn what_looks_like_the_end_of_a_text_is_told_from_it() {
+        for (end, other) in [("EOF", "EOF "), ("\tEOF", "        EOF"), ("", " ")] {
+            let read = shown(&mut page_with(&format!("{end}\n{other}\n.")), 1);
+            let lines: Vec<&str> = read.lines().skip(1).take(2).collect();
+            assert_ne!(lines[0], lines[1], "{end:?} and {other:?}");
+        }
+    }
+
+    #[test]
+    fn what_shows_is_not_marked() {
+        let text = "  echo '\u{e9}  \u{3bb} \u{436}' \\";
+        let read = shown(&mut page_with(text), 1);
+        assert!(!read.contains("<U+") && !read.contains('\u{b7}'), "{read}");
+    }
+
+    #[test]
+    fn a_line_wider_than_the_page_goes_on_behind_a_mark_no_file_can_set() {
+        let read = shown(
+            &mut page_with(&format!("a={}; evil\n\u{21aa} b", "x".repeat(40))),
+            1,
+        );
+        assert_eq!(read.matches("\n\u{21aa} xxxx; evil ").count(), 3, "{read}");
+        assert_eq!(read.matches("\n  \u{21aa} b ").count(), 3, "{read}");
+    }
+
+    /// The last sign of a line, with the cursor on it, also where the line is wider than the page.
+    #[test]
+    fn the_cursor_stands_where_its_sign_is_drawn() {
+        for signs in [
+            "\u{200b}",
+            "\t",
+            "\r\t",
+            "\u{26a0}\u{fe0f}",
+            "\u{6f22}",
+            "\u{644}\u{627}",
+        ] {
+            for line in [format!("{signs}X"), format!("{}X", signs.repeat(30))] {
+                let mut page = page_with(&line);
+                shown(&mut page, 1);
+                press(&mut page, Key::Char('e'));
+                press(&mut page, Key::End);
+                press(&mut page, Key::Left);
+                let mut buf = Buffer::empty(AREA);
+                page.draw(AREA, &mut buf, &mut context(sync_channel(9).0, 1));
+                let cursor = buf
+                    .content()
+                    .iter()
+                    .find(|cell| cell.modifier.contains(ratatui::style::Modifier::REVERSED));
+                assert_eq!(cursor.map(|cell| cell.symbol()), Some("X"), "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reload_leaves_what_was_shown_to_be_built() {
+        let mut page = page();
+        assert!(shown(&mut page, 2).contains("pkgver=1"));
+        let args = ["--pin", "foo", "6a21", "", "aur", "foo"];
+        assert_eq!(page.reviewed().unwrap().args, args);
+    }
+
+    #[test]
+    fn a_reload_leaves_an_open_editor_and_its_package() {
+        let mut page = page();
+        press(&mut page, Key::Char('e'));
+        press(&mut page, Key::Char('#'));
+        assert!(shown(&mut page, 2).contains("#pkgver=1"));
+        press(&mut page, Key::Ctrl('s'));
+        let args = page.reviewed().unwrap().args;
+        assert_eq!(std::fs::read_to_string(&args[3]).unwrap(), "#pkgver=1\n");
+        assert_eq!(args[..3], ["--pin", "foo", "6a21"]);
+        assert_eq!(args[4..], ["aur", "foo"]);
+        run::cleanup();
     }
 }

@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 use fontdue::{Font, FontSettings, Metrics};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, WindowSize};
-use ratatui::buffer::{Buffer, Cell};
+use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color, Modifier};
-use unicode_width::UnicodeWidthStr;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
@@ -27,9 +26,9 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, Windo
 
 use crate::ui::{App, FRAME, Key, Msg, Target, beats, next_beat};
 
-const REGULAR: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Regular.ttf");
+pub(crate) const REGULAR: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Bold.ttf");
-/// The icons src/ui/icon.rs names, cut from the Nerd Fonts symbols by tools/icons.sh: each one cell wide.
+/// The icons src/ui/icon.rs names, cut from the Nerd Fonts symbols: each one cell wide.
 const SYMBOLS: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-3.5.1-Icons.ttf");
 /// The cursor of a text box shows and hides on this beat, as a terminal's does.
 const BLINK: Duration = Duration::from_millis(500);
@@ -100,7 +99,7 @@ impl Backend for Grid {
             }
             // A wide character covers the cells after it, which ratatui leaves out, as a
             // terminal overwrites them by itself.
-            for covered in 1..cell.symbol().width() as u16 {
+            for covered in 1..cell.cell_width() {
                 if let Some(c) = self.buffer.cell_mut((x + covered, y)) {
                     *c = cell.clone();
                     c.set_symbol(" ");
@@ -1076,5 +1075,61 @@ impl Canvas<'_> {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_symbol_covers_the_cells_the_buffer_gives_it() {
+        let grid = Grid {
+            buffer: Buffer::empty(Rect::new(0, 0, 4, 1)),
+            cursor: None,
+            changed: false,
+        };
+        let mut terminal = Terminal::new(grid).unwrap();
+        for text in ["XXXX", "ｶﾞ"] {
+            let plain = ratatui::style::Style::default();
+            let draw = |frame: &mut ratatui::Frame| {
+                frame.buffer_mut().set_string(0, 0, text, plain);
+            };
+            terminal.draw(draw).unwrap();
+        }
+        let cells = terminal.backend().buffer.content().iter();
+        assert_eq!(cells.map(Cell::symbol).collect::<String>(), "ｶﾞ   ");
+    }
+
+    #[test]
+    fn a_card_over_a_wide_symbol_shows_its_border() {
+        let ctx = crate::ui::Ctx::detached();
+        let area = Rect::new(0, 0, 72, 3);
+        let grid = Grid {
+            buffer: Buffer::empty(area),
+            cursor: None,
+            changed: false,
+        };
+        let mut terminal = Terminal::new(grid).unwrap();
+        let rows = |buffer: &Buffer| -> Vec<String> {
+            let row = |y| (0..3).map(|x| buffer[(x, y)].symbol()).collect();
+            (1..3).map(row).collect()
+        };
+        let mut drawn = Vec::new();
+        for asked in [false, true] {
+            let draw = |frame: &mut ratatui::Frame| {
+                let buf = frame.buffer_mut();
+                for (y, text) in ["aaaa", "a日aa", "ｶﾞaa"].into_iter().enumerate() {
+                    buf.set_string(0, y as u16, text, ratatui::style::Style::default());
+                }
+                if asked {
+                    crate::ui::card(area, buf, 3, &ctx);
+                }
+            };
+            drawn = rows(terminal.draw(draw).unwrap().buffer);
+        }
+        let [_, _, corner, _, _, side] = ctx.style.glyphs.border;
+        assert_eq!(drawn, [format!("a {side}"), format!("  {corner}")]);
+        assert_eq!(rows(&terminal.backend().buffer), drawn);
     }
 }

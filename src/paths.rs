@@ -59,12 +59,16 @@ pub fn program() -> std::io::Result<PathBuf> {
         .map_err(std::io::Error::other)
 }
 
+/// As `replace`, but a link, as dotfiles keep settings, is written through.
+pub fn write_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
+    let real = std::fs::canonicalize(path);
+    replace(real.as_deref().unwrap_or(path), content)
+}
+
 /// Writes beside the target and renames over it, so a crash never leaves half a file. The copy
 /// is named by the process: the window and the timer may write the same file at once.
-pub fn write_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
+pub fn replace(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    // A link, as dotfiles keep settings, is written through.
-    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -76,6 +80,26 @@ pub fn write_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<(
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// The lock beside a file, held exclusively until it is dropped. Without one, as on a folder that
+/// cannot be written, the update goes ahead unguarded.
+pub fn hold(path: &std::path::Path) -> Option<std::fs::File> {
+    let lock = path.with_extension("lock");
+    if let Some(dir) = lock.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
+        .ok()?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
+        .ok()?;
+    Some(file)
 }
 
 #[cfg(test)]

@@ -215,7 +215,7 @@ fn literal_at(src: &str) -> (String, &str) {
     (text, "")
 }
 
-/// Every msgid the program uses: the literals given to t and tf, and the texts of the scripts' yaml.
+/// Every msgid the program uses: the literals given to t and tf, and the texts the areas declare.
 #[cfg(test)]
 pub fn used() -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
@@ -259,27 +259,24 @@ pub fn used() -> std::collections::BTreeSet<String> {
     let mut add = |s: &str| {
         ids.insert(s.to_string());
     };
-    let mut scripts: Vec<&str> = crate::script::op::ALL.iter().map(|o| o.script).collect();
-    scripts.push("lib");
-    scripts.dedup();
-    for script in scripts {
-        let m = crate::script::meta(script);
-        for o in m.ops.values() {
-            add(&o.title);
-            o.confirm
-                .iter()
-                .chain(o.steps.values())
-                .for_each(|s| add(s));
+    for area in crate::ops::AREAS {
+        for o in area.ops {
+            add(o.title);
+            let steps = o.steps.iter().map(|(_, text)| text);
+            o.confirm.iter().chain(steps).for_each(|s| add(s));
         }
-        m.errors.values().for_each(|s| add(s));
-        m.declined.values().for_each(|s| add(s));
-        m.hints.iter().for_each(|h| add(&h.text));
-        m.optional
-            .values()
-            .flat_map(|group| group.values())
-            .for_each(|p| add(&p.adds));
-        m.facts.values().for_each(|s| add(s));
+        let texts = area.errors.iter().chain(area.declined);
+        texts.for_each(|(_, text)| add(text));
     }
+    let hints = crate::ops::AREAS.iter().flat_map(|area| area.hints);
+    hints.chain(crate::ops::HINTS).for_each(|h| add(h.text));
+    for (_, _, package) in crate::ops::features::packages() {
+        add(package.adds);
+        package.note.into_iter().for_each(&mut add);
+    }
+    crate::ops::features::FACTS
+        .iter()
+        .for_each(|fact| add(fact.why));
     ids
 }
 

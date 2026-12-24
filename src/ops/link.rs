@@ -1,0 +1,94 @@
+//! What the interface and an operation, a process of its own, tell each other: what it is given
+//! at its start and the events it writes to fd 3, both as JSON.
+
+use serde::{Deserialize, Serialize};
+
+/// What an operation is given, in one variable of its environment. Without it, as by hand,
+/// nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Given {
+    /// The AUR helper chosen in the settings, empty for none.
+    pub aur: String,
+    /// The diff tool chosen in the settings, empty for none.
+    pub diff: String,
+    /// Whether the settings have Flatpak updated and it is there.
+    pub flatpak: bool,
+    /// Verbose output: tools prompt, and programs are named on the terminal.
+    pub verbose: bool,
+    /// A page shows it on a terminal, as a run and not as a query.
+    pub shown: bool,
+    /// What it holds shutdown and its lock for, empty for neither.
+    pub holds: String,
+    /// The password waits on fd 4 and fd 5.
+    pub password: bool,
+}
+
+impl Given {
+    pub const NAME: &str = "SM_GIVEN";
+
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    pub fn read() -> Result<Given, serde_json::Error> {
+        match std::env::var(Given::NAME) {
+            Ok(text) => serde_json::from_str(&text),
+            Err(_) => Ok(Given::default()),
+        }
+    }
+}
+
+/// What an operation tells while it runs, a line each.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// The phase it is in, a key of its steps.
+    Step(String),
+    /// The program it starts.
+    Program(String),
+    /// What it found, for what may come after it.
+    Found(String),
+    /// Whether the person has the terminal.
+    Terminal(bool),
+    /// sudo took none of the passwords.
+    Refused,
+    /// No other password is needed, or none helps.
+    Settled,
+    Failed(Failed),
+}
+
+/// Where an operation failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Failed {
+    pub code: i32,
+    pub file: String,
+    pub line: u32,
+    pub command: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Failed {
+            code,
+            file,
+            line,
+            command,
+        } = self;
+        write!(f, "{file}:{line}: {command} (exit {code})")
+    }
+}
+
+impl Event {
+    pub fn line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default() + "\n"
+    }
+
+    /// None for a line that is no event, which the log names.
+    pub fn read(line: &[u8]) -> Option<Event> {
+        serde_json::from_slice(line)
+            .inspect_err(|e| {
+                crate::error!("event not read: {e}: {}", String::from_utf8_lossy(line))
+            })
+            .ok()
+    }
+}

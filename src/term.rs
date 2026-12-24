@@ -86,6 +86,15 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
             }
         }
     })();
+    // A terminal that is gone fails every message to it, and an `eprintln!` that fails ends the
+    // program before it has tidied up.
+    if matches!(
+        rustix::termios::tcgetattr(std::io::stderr()),
+        Err(rustix::io::Errno::IO)
+    ) && let Ok(null) = std::fs::File::options().write(true).open("/dev/null")
+    {
+        let _ = rustix::stdio::dup2_stderr(null);
+    }
     mouse(false);
     ratatui::restore();
     app.attend(&rx);

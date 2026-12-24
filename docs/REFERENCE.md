@@ -62,7 +62,7 @@ A run shows its step and pacman's progress, `tab` the running command and its te
 | Text input of a helper | Text box, empty keeps the default |
 | sudo | Password |
 
-Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep. A closed terminal does not stop it, a question only the person can answer then does.
+Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep, except over SSH. A closed terminal does not stop it, a question only the person can answer then does.
 
 ## After a Run
 
@@ -80,11 +80,13 @@ A run ends with its outcome and what may follow, each with its reason.
 
 ## Password
 
-Asked once per session before the first elevated run and checked with `sudo --validate`. It stays in memory and reaches `sudo --stdin` through a pipe.
+Asked once per session before the first elevated run and checked with `sudo --validate`. It stays in memory and reaches `sudo --stdin` through a socket.
 
 | Case | Behaviour |
 |---|---|
 | `NOPASSWD` | Not asked |
+| Wrong password | Asked again, one failed attempt for `pam_faillock` |
+| Account locked by `pam_faillock` | Run refused |
 | AUR helper | Not asked, sudo's time stamp is renewed during the run |
 
 ## Update
@@ -96,14 +98,20 @@ An update runs the repositories, the AUR, then Flatpak.
 | Install | Refused while the package lists are newer than the system |
 | Foreign package | Named when the AUR does not know it |
 | AUR build | Every file of the package shown first, `e` edits the PKGBUILD |
+| Invisible, combining or private-use character, one Fira Code lacks, a Greek or Cyrillic letter in a Latin word or one like `;`, `:`, `-`, `/`, `K`, `` ` `` or `\` | Shown as its code point, such as `<U+200B>` |
+| Tab, blank at the end of a line | Shown as `→`, `·` |
+| Line wider than the review page | Continues below after `↪` |
+| Script not a UTF-8 text file, or a link | Build refused for a PKGBUILD, `.install` or `.sh` file |
+| Update with a refused package | Left out with the packages that need it |
+| None of the packages in the AUR | Build refused |
 | After the review | Built at the commit shown, a package not shown is refused |
+| AUR package not readable | Repositories and Flatpak can still be updated |
 | Other build running | AUR left out while makepkg runs |
+| Other update running | Refused until it finishes |
 
 ## Config Updates
 
-**Merge** opens the diff tool selected in Settings. A nonempty `DIFFTOOL` overrides that choice for the session. For example, `DIFFTOOL=dplex system-manager pacnew` uses dplex. Set `DIFFTOOL` to an executable name or path; use a wrapper script for additional arguments.
-
-The tool receives private copies of the current and pending files, in that order. Save to the first copy and exit successfully to apply the merge. If the first copy is unchanged or the tool fails, the update stays pending. Merge output stays in the run's terminal and is excluded from the runtime log and failure reports.
+**Merge** opens the diff tool and takes what is saved on the left.
 
 | File | Behaviour |
 |---|---|
@@ -166,7 +174,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `status` | `all`, `important`, `none` | `all` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
-| `diff-tool` | `meld`, `kdiff3`, `vim` | first installed |
+| `diff-tool` | `meld`, `kdiff3`, `vim` | first that works |
 | `output` | `compact`, `verbose` | `compact` |
 | `app-menu` | `true`, `false` | `true` |
 | `notify` | `hourly`, `daily`, `weekly`, `off` | `hourly` |

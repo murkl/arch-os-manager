@@ -7,9 +7,11 @@ use ratatui::Frame;
 
 use super::target::Target;
 use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
-use crate::data::{self, features::Features};
+use crate::data;
 use crate::i18n::{self, Lang};
-use crate::script::{self, Failure, op, query};
+use crate::ops;
+use crate::ops::features::Features;
+use crate::run::{self, Failure, query};
 use crate::settings::Settings;
 use crate::state::State;
 
@@ -40,7 +42,7 @@ impl App {
         if let Some(e) = &settings_error {
             crate::warn!("settings.yaml not used: {e}");
         }
-        script::configure(&settings, None);
+        run::configure(&settings, None);
         // Read before the interface draws a time.
         crate::data::zone();
         i18n::set(
@@ -95,7 +97,7 @@ impl App {
     /// Stays with a run the interface left, through a closed terminal or by choice, until it
     /// ends: its events still reach its page, which goes on without the person.
     pub fn attend(&mut self, rx: &std::sync::mpsc::Receiver<Msg>) {
-        if !script::running() {
+        if !run::running() {
             return;
         }
         crate::info!("waiting for the run to end");
@@ -107,7 +109,7 @@ impl App {
                 "system-manager: waiting for the run to end"
             );
         }
-        while script::running() {
+        while run::running() {
             if let Ok(msg @ Msg::Run(..)) = rx.recv_timeout(crate::ui::BEAT) {
                 self.handle(msg);
             }
@@ -263,65 +265,63 @@ impl App {
     fn reload(&mut self) {
         self.ctx.generation += 1;
         let ctx = &mut self.ctx;
-        ctx.fresh(op::FEATURES_PROBE, || Fresh::Features(Features::load()));
-        ctx.fresh(op::SYSTEM_STATE, || {
-            Fresh::System(query(op::SYSTEM_STATE, &[]).map(|o| data::system::System::parse(&o)))
+        ctx.fresh(ops::features::PROBE.op, || Fresh::Features(run::features()));
+        ctx.fresh(ops::system::STATE.op, || {
+            Fresh::System(query(ops::system::STATE, &[]))
         });
-        ctx.remote(op::UPGRADE_NEWS, || Fresh::News(load_news()));
-        ctx.fresh(op::PACKAGES_INSTALLED, || {
-            Fresh::Installed(
-                query(op::PACKAGES_INSTALLED, &[]).map(|o| data::packages::parse_installed(&o)),
-            )
+        ctx.remote(ops::upgrade::NEWS.op, || Fresh::News(load_news()));
+        ctx.fresh(ops::packages::INSTALLED.op, || {
+            Fresh::Installed(query(ops::packages::INSTALLED, &[]))
         });
-        ctx.fresh(op::SERVICES_LIST, || Fresh::Services(load_services()));
-        ctx.fresh(op::SYSTEM_ERRORS, || {
-            Fresh::Journal(query(op::SYSTEM_ERRORS, &[]).map(|o| data::journal::parse(&o)))
+        ctx.fresh(ops::services::LIST.op, || Fresh::Services(load_services()));
+        ctx.fresh(ops::system::ERRORS.op, || {
+            Fresh::Journal(query(ops::system::ERRORS, &[]))
         });
-        ctx.fresh(op::MIRRORS_LIST, || {
-            Fresh::Mirrors(query(op::MIRRORS_LIST, &[]).map(|o| data::mirrors::Mirrors::parse(&o)))
+        ctx.fresh(ops::mirrors::LIST.op, || {
+            Fresh::Mirrors(query(ops::mirrors::LIST, &[]))
         });
     }
 
     /// The rest waits for the optional packages: which are there decides what runs.
     fn after_features(&mut self, features: &Features) {
-        script::configure(&self.ctx.settings, Some(features));
+        run::configure(&self.ctx.settings, Some(features));
         let ctx = &mut self.ctx;
-        let missing = |op| script::missing(op, features).map(str::to_string);
+        let missing = |op| run::missing(op, features).map(str::to_string);
         macro_rules! gated {
-            ($field:ident, $script:expr, $queue:ident, $variant:ident, $load:expr) => {
-                match missing($script) {
+            ($field:ident, $op:expr, $queue:ident, $variant:ident, $load:expr) => {
+                match missing($op) {
                     Some(package) => ctx.shared.$field = Loaded::Missing(package),
-                    None => ctx.$queue($script, move || Fresh::$variant($load)),
+                    None => ctx.$queue($op, move || Fresh::$variant($load)),
                 }
             };
         }
         gated!(
             updates,
-            op::UPGRADE_LIST,
+            ops::upgrade::LIST.op,
             remote,
             Updates,
-            query(op::UPGRADE_LIST, &[]).map(|o| data::updates::parse(&o))
+            query(ops::upgrade::LIST, &[])
         );
         gated!(
             pacnew,
-            op::PACNEW_LIST,
+            ops::pacnew::LIST.op,
             fresh,
             Pacnew,
-            query(op::PACNEW_LIST, &[]).map(|o| o.lines().map(str::to_string).collect())
+            query(ops::pacnew::LIST, &[])
         );
         gated!(
             cleanup,
-            op::CLEANUP_PLAN,
+            ops::cleanup::PLAN.op,
             fresh,
             Cleanup,
-            query(op::CLEANUP_PLAN, &[]).map(|o| data::cleanup::Plan::parse(&o))
+            query(ops::cleanup::PLAN, &[])
         );
         gated!(
             firmware,
-            op::FIRMWARE_LIST,
+            ops::firmware::LIST.op,
             fresh,
             Firmware,
-            load_firmware()
+            query(ops::firmware::LIST, &[])
         );
     }
 
@@ -387,7 +387,7 @@ impl App {
                     if foreign.is_empty() {
                         s.dropped = Loaded::Ready(Vec::new());
                     } else {
-                        self.ctx.remote(op::PACKAGES_AUR_INFO, move || {
+                        self.ctx.remote(ops::packages::AUR_INFO.op, move || {
                             Fresh::Dropped(load_dropped(&foreign))
                         });
                     }
@@ -444,8 +444,7 @@ fn sample(tx: SyncSender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
 /// Of the foreign packages, those the AUR does not know.
 fn load_dropped(foreign: &[String]) -> Result<Vec<String>, Failure> {
     let args: Vec<&str> = foreign.iter().map(String::as_str).collect();
-    let out = query(op::PACKAGES_AUR_INFO, &args)?;
-    let found = data::aur::parse(&out).map_err(|e| Failure::new(op::PACKAGES_AUR_INFO, e))?;
+    let found = query(ops::packages::AUR_INFO, &args)?;
     Ok(data::aur::unknown(foreign, &found))
 }
 
@@ -456,10 +455,7 @@ fn load_news() -> Result<(Vec<data::news::Item>, bool), Failure> {
         .ok()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
-    // An answer that is no feed, as a captive portal gives, counts as none.
-    let fetched = query(op::UPGRADE_NEWS, &[])
-        .and_then(|xml| data::news::parse(&xml).map_err(|e| Failure::new(op::UPGRADE_NEWS, e)));
-    match fetched {
+    match query(ops::upgrade::NEWS, &[]) {
         Ok(feed) => {
             let all = data::news::merge(feed, kept);
             keep_news(archive, &all);
@@ -483,22 +479,14 @@ fn keep_news(archive: std::path::PathBuf, all: &[data::news::Item]) {
 }
 
 fn load_services() -> Result<Vec<data::services::Service>, Failure> {
-    let user = std::thread::spawn(|| query(op::SERVICES_LIST, &["user"]));
-    let system = query(op::SERVICES_LIST, &["system"])?;
-    let mut all =
-        data::services::parse(&system, false).map_err(|e| Failure::new(op::SERVICES_LIST, e))?;
+    use ops::services::scope;
+    let user = std::thread::spawn(|| query(ops::services::LIST, &[scope(true)]));
+    let mut all = query(ops::services::LIST, &[scope(false)])?;
     // Without a service manager of the user's own, as over ssh, the system's still count.
     match user.join() {
-        Ok(Ok(user)) => all.extend(
-            data::services::parse(&user, true).map_err(|e| Failure::new(op::SERVICES_LIST, e))?,
-        ),
+        Ok(Ok(user)) => all.extend(user),
         Ok(Err(f)) => crate::warn!("services of the user: {}", f.detail),
         Err(_) => crate::warn!("services of the user: panicked"),
     }
     Ok(all)
-}
-
-fn load_firmware() -> Result<Vec<data::firmware::Firmware>, Failure> {
-    let out = query(op::FIRMWARE_LIST, &[])?;
-    data::firmware::parse(&out).map_err(|e| Failure::new(op::FIRMWARE_LIST, e))
 }

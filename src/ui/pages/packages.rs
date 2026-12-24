@@ -6,12 +6,15 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::review;
 use super::run::{Builds, Job, start};
-use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_search};
-use crate::data::versions::{Version, parse as parse_versions, unreachable};
+use crate::data::packages::{Found, day, escape_regex, field};
+use crate::data::versions::Versions;
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
-use crate::script::{self, Failure, op, query};
+use crate::ops;
+use crate::ops::packages::{AUR, OUT, REPO, changed};
+use crate::run::{self, Failure, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::{Fetch, Task};
 use crate::ui::icon;
@@ -29,7 +32,7 @@ const KEPT: usize = 32;
 
 /// Whether the AUR is asked for `q`.
 fn asks_aur(q: &str) -> bool {
-    script::aur().is_some() && q.chars().count() >= AUR_LETTERS
+    run::aur().is_some() && q.chars().count() >= AUR_LETTERS
 }
 
 /// What one source answered for one text.
@@ -222,14 +225,12 @@ impl PackagesPage {
         if asks_aur(&q) {
             let q = q.clone();
             self.searches.push(Task::start(ctx, move || {
-                let found = query(op::PACKAGES_AUR_SEARCH, &[&q]).and_then(|o| {
-                    aur::parse(&o).map_err(|e| Failure::new(op::PACKAGES_AUR_SEARCH, e))
-                });
+                let found = query(ops::packages::AUR_SEARCH, &[&q]);
                 Answer::Aur(q, found)
             }));
         }
         self.searches.push(Task::start(ctx, move || {
-            let found = query(op::PACKAGES_SEARCH, &[&escape_regex(&q)]).map(|o| parse_search(&o));
+            let found = query(ops::packages::SEARCH, &[&escape_regex(&q)]);
             Answer::Repo(q, found)
         }));
     }
@@ -427,21 +428,16 @@ impl PackagePage {
     /// `seen` is shown until the details arrive.
     fn new(name: &str, source: Source, seen: Option<Info>) -> PackagePage {
         let n = name.to_string();
-        let info = |from: &str, id: &str| {
-            query(op::PACKAGES_INFO, &[from, id])
-                .ok()
-                .map(|o| parse_info(&o))
-        };
+        let info = |from: &str, id: &str| query(ops::packages::INFO, &[from, id]).ok();
         let mut fetch = Fetch::new(move || {
             let (local, (sync, aur)) = std::thread::scope(|s| {
-                let local = s.spawn(|| info("local", &n));
+                let local = s.spawn(|| info(ops::packages::LOCAL, &n));
                 let other = match &source {
-                    Source::Repo(id) => (info("sync", id), None),
+                    Source::Repo(id) => (info(ops::packages::SYNC, id), None),
                     Source::Aur => (
                         None,
-                        query(op::PACKAGES_AUR_INFO, &[&n])
+                        query(ops::packages::AUR_INFO, &[&n])
                             .ok()
-                            .and_then(|o| aur::parse(&o).ok())
                             .and_then(|mut v| v.pop()),
                     ),
                 };
@@ -452,8 +448,8 @@ impl PackagePage {
             });
             if local.is_none() && sync.is_none() && aur.is_none() {
                 return Err(Failure::classify(
-                    op::PACKAGES_INFO,
-                    Some(11),
+                    ops::packages::INFO.op,
+                    Some(ops::packages::NOT_FOUND),
                     None,
                     Vec::new(),
                 ));
@@ -594,7 +590,7 @@ impl PackagePage {
                         &[("name", &name)],
                     );
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_REMOVE, vec![name.clone()]).confirm(text),
+                        Job::new(ops::packages::REMOVE, vec![name.clone()]).confirm(text),
                         ctx,
                     ))
                 })
@@ -615,7 +611,7 @@ impl PackagePage {
             acts.push(
                 Act::new(t("Install"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_INSTALL, vec!["repo".into(), id.clone()]),
+                        Job::new(ops::packages::INSTALL, vec![REPO.into(), id.clone()]),
                         ctx,
                     ))
                 })
@@ -623,13 +619,13 @@ impl PackagePage {
             );
         } else if info.aur.is_some() {
             let name = n.clone();
-            let helper = script::aur()
+            let helper = run::aur()
                 .is_none()
                 .then(|| t("needs paru or yay").to_string());
             acts.push(
                 Act::new(t("Install from the AUR"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_INSTALL, vec!["aur".into(), name.clone()])
+                        Job::new(ops::packages::INSTALL, vec![AUR.into(), name.clone()])
                             .named(t("Install"))
                             .builds(Builds::Named(vec![name.clone()])),
                         ctx,
@@ -748,16 +744,16 @@ impl MarkedPage {
             );
             let args: Vec<String> = repo
                 .iter()
-                .map(|p| format!("repo:{p}"))
-                .chain(from_aur.iter().map(|p| format!("aur:{p}")))
-                .chain(local.iter().map(|p| format!("remove:{p}")))
+                .map(|p| changed(REPO, p))
+                .chain(from_aur.iter().map(|p| changed(AUR, p)))
+                .chain(local.iter().map(|p| changed(OUT, p)))
                 .collect();
-            let helper = (!from_aur.is_empty() && script::aur().is_none())
+            let helper = (!from_aur.is_empty() && run::aur().is_none())
                 .then(|| t("needs paru or yay").to_string());
             let aur_names = from_aur.clone();
             acts.push(
                 Act::new(label, move |ctx: &mut Ctx| {
-                    let mut job = Job::new(op::PACKAGES_CHANGE, args.clone())
+                    let mut job = Job::new(ops::packages::CHANGE, args.clone())
                         .confirm(text.clone())
                         .named(t("Change"));
                     if !aur_names.is_empty() {
@@ -776,8 +772,8 @@ impl MarkedPage {
                     move |ctx: &mut Ctx| {
                         Flow::Push(start(
                             Job::new(
-                                op::PACKAGES_INSTALL,
-                                [vec!["repo".to_string()], repo.clone()].concat(),
+                                ops::packages::INSTALL,
+                                [vec![REPO.to_string()], repo.clone()].concat(),
                             )
                             .named(t("Install")),
                             ctx,
@@ -788,7 +784,7 @@ impl MarkedPage {
             );
         }
         if !from_aur.is_empty() {
-            let helper = script::aur()
+            let helper = run::aur()
                 .is_none()
                 .then(|| t("needs paru or yay").to_string());
             acts.push(
@@ -797,8 +793,8 @@ impl MarkedPage {
                     move |ctx: &mut Ctx| {
                         Flow::Push(start(
                             Job::new(
-                                op::PACKAGES_INSTALL,
-                                [vec!["aur".to_string()], from_aur.clone()].concat(),
+                                ops::packages::INSTALL,
+                                [vec![AUR.to_string()], from_aur.clone()].concat(),
                             )
                             .named(t("Install"))
                             .builds(Builds::Named(from_aur.clone())),
@@ -820,7 +816,7 @@ impl MarkedPage {
                             &[("names", &local.join(", "))],
                         );
                         Flow::Push(start(
-                            Job::new(op::PACKAGES_REMOVE, local.clone())
+                            Job::new(ops::packages::REMOVE, local.clone())
                                 .confirm(text)
                                 .named(t("Remove")),
                             ctx,
@@ -854,8 +850,7 @@ impl Page for MarkedPage {
 /// The versions a package can go back to, newest first.
 pub struct VersionsPage {
     name: String,
-    /// The versions, and whether the archive could not be asked.
-    fetch: Fetch<(Vec<Version>, bool)>,
+    fetch: Fetch<Versions>,
     list: List<String>,
     focused: bool,
 }
@@ -863,9 +858,7 @@ pub struct VersionsPage {
 impl VersionsPage {
     pub fn new(name: &str) -> VersionsPage {
         let n = name.to_string();
-        let fetch = Fetch::new(move || {
-            query(op::PACKAGES_VERSIONS, &[&n]).map(|o| (parse_versions(&o), unreachable(&o)))
-        });
+        let fetch = Fetch::new(move || query(ops::packages::VERSIONS, &[&n]));
         VersionsPage {
             name: name.to_string(),
             fetch,
@@ -882,10 +875,13 @@ impl Page for VersionsPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         self.fetch.ensure(ctx);
-        let Some((versions, offline)) = loaded(&self.fetch.value, area, buf, ctx) else {
+        let Some(found) = loaded(&self.fetch.value, area, buf, ctx) else {
             return;
         };
-        let offline = offline.then(|| t("Arch Linux Archive unreachable"));
+        let versions = &found.versions;
+        let offline = found
+            .unreachable
+            .then(|| t("Arch Linux Archive unreachable"));
         let current = ctx
             .shared
             .installed
@@ -952,7 +948,7 @@ impl Page for VersionsPage {
                     &[("name", &self.name), ("version", &version)],
                 );
                 Flow::Push(start(
-                    Job::new(op::PACKAGES_DOWNGRADE, vec![location])
+                    Job::new(ops::packages::DOWNGRADE, vec![location])
                         .confirm(text)
                         .named(t("Install")),
                     ctx,
@@ -978,7 +974,7 @@ impl Page for VersionsPage {
 }
 
 pub struct PkgbuildPage {
-    fetch: Fetch<String>,
+    fetch: Fetch<(aur::File, Vec<aur::File>)>,
     detail: Detail,
     shown: bool,
 }
@@ -987,7 +983,7 @@ impl PkgbuildPage {
     pub fn new(base: &str) -> PkgbuildPage {
         let b = base.to_string();
         PkgbuildPage {
-            fetch: Fetch::new(move || query(op::PACKAGES_PKGBUILD, &[&b])),
+            fetch: Fetch::new(move || review::files(&query_bytes(ops::packages::PKGBUILD, &[&b])?)),
             detail: Detail::default(),
             shown: false,
         }
@@ -1001,15 +997,13 @@ impl Page for PkgbuildPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         self.fetch.ensure(ctx);
-        let Some(text) = loaded(&self.fetch.value, area, buf, ctx) else {
+        let Some((pkgbuild, others)) = loaded(&self.fetch.value, area, buf, ctx) else {
             return;
         };
         if !self.shown {
             self.shown = true;
-            let files = aur::files(text);
-            let pkgbuild = files[0].text.as_deref().unwrap_or_default();
-            let mut body = vec![Block::Styled(crate::ui::highlight::bash(pkgbuild))];
-            body.extend(super::review::others(&files[1..]));
+            let mut body = vec![review::file(pkgbuild)];
+            body.extend(review::others(others));
             self.detail.set(body, Vec::new());
         }
         self.detail.draw(area, buf, ctx);
@@ -1030,5 +1024,52 @@ impl Page for PkgbuildPage {
 
     fn animating(&self, _: &Ctx) -> bool {
         matches!(self.fetch.value, Loaded::Loading)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    /// What the page shows of what `packages pkgbuild` prints.
+    fn shown(out: &'static str) -> String {
+        const AREA: Rect = Rect::new(0, 0, 40, 20);
+        let mut page = PkgbuildPage {
+            fetch: Fetch::new(move || review::files(out.as_bytes())),
+            detail: Detail::default(),
+            shown: false,
+        };
+        let (tx, read) = sync_channel(9);
+        let (settings, state, wake) = (Default::default(), Default::default(), || {});
+        let themes = crate::theme::all();
+        let mut ctx = Ctx::new(
+            tx,
+            std::sync::Arc::new(wake),
+            settings,
+            None,
+            state,
+            themes,
+            false,
+        );
+        page.draw(AREA, &mut Buffer::empty(AREA), &mut ctx);
+        read.recv().unwrap();
+        page.done(&mut ctx);
+        let mut buf = Buffer::empty(AREA);
+        page.draw(AREA, &mut buf, &mut ctx);
+        buf.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn a_pkgbuild_that_is_no_text_says_so() {
+        let shown = shown("commit\t6a21\nfile\tPKGBUILD\nbinary\nfile\tfix.patch\n\t+pkgver=2\n");
+        assert!(shown.starts_with("Not a text file."), "{shown}");
+        assert!(shown.contains("+pkgver=2"), "{shown}");
+    }
+
+    #[test]
+    fn a_package_without_a_pkgbuild_is_a_failure() {
+        let shown = shown("commit\t6a21\n");
+        assert!(shown.contains("no PKGBUILD"), "{shown}");
     }
 }

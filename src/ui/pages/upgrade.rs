@@ -7,7 +7,7 @@ use super::news::{NewsPage, unread};
 use super::run::{Builds, Job, start};
 use crate::data::updates::{Source, Update};
 use crate::i18n::{t, tf, tn};
-use crate::script::op;
+use crate::ops;
 use crate::ui::detail::{Act, Block, Detail, done, recheck};
 use crate::ui::draw::waiting;
 use crate::ui::icon;
@@ -114,12 +114,12 @@ impl UpgradePage {
             );
         }
         if known_current {
-            acts.push(recheck(ctx, op::UPGRADE_LIST));
+            acts.push(recheck(ctx, ops::upgrade::LIST.op));
         } else {
             acts.push(
                 Act::new(t("Install now"), |ctx: &mut Ctx| {
-                    let mut job = Job::new(op::UPGRADE_RUN, Vec::new()).named(t("Install"));
-                    if crate::script::aur().is_some() {
+                    let mut job = Job::new(ops::upgrade::RUN, Vec::new()).named(t("Install"));
+                    if crate::run::aur().is_some() {
                         job = job.builds(Builds::Pending);
                     }
                     Flow::Push(start(job, ctx))
@@ -238,10 +238,10 @@ fn sections(ctx: &Ctx, query: &str) -> Vec<Block> {
         if part.is_empty() {
             continue;
         }
-        body.push(Block::Styled(vec![vec![
+        body.push(Block::Styled(vec![
             (heading.to_string(), Tone::Normal, true),
             (format!(" ({})", part.len()), Tone::Muted, false),
-        ]]));
+        ]));
         for ((_, change), label) in part {
             let (was, becomes) = change.clone();
             body.push(Block::Row(

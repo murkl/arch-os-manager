@@ -1941,6 +1941,7 @@ version = "0.0.0"
 dependencies = [
  "fontdue",
  "jiff",
+ "libc",
  "ratatui",
  "roxmltree",
  "rustix 1.1.6",
@@ -1950,7 +1951,8 @@ dependencies = [
  "signal-hook 0.4.6",
  "smithay-clipboard",
  "softbuffer",
- "unicode-width",
+ "ttf-parser",
+ "unicode-segmentation",
  "vt100",
  "winit",
 ]
