@@ -61,8 +61,7 @@ fn run(cx: &mut Cx, _: &[String]) -> Result {
     // nobody holds is a leftover. find ends with 1 when a process went away during the walk,
     // and what it printed still holds. A process names what it holds by its resolved path, so
     // the lock is looked for under that one.
-    let db = cx.cmd("pacman-conf", ["DBPath"]).out()?;
-    let db = format!("{}/", db.strip_suffix('/').unwrap_or(&db));
+    let db = format!("{}/", cx.configured_one("DBPath")?);
     let lock = std::fs::canonicalize(&db).or_fail(&db)?.join("db.lck");
     let lock = lock.canonicalize().unwrap_or(lock);
     if lock.exists() {
@@ -103,8 +102,7 @@ fn open_files() -> Vec<String> {
 /// new one is complete. The daemons gpg started for it end before it moves, else one answers
 /// for it from the old place.
 fn keyring(cx: &mut Cx, _: &[String]) -> Result {
-    let gpg = cx.cmd("pacman-conf", ["GPGDir"]).out()?;
-    let gpg = gpg.strip_suffix('/').unwrap_or(&gpg);
+    let gpg = cx.configured_one("GPGDir")?;
     if !gpg.ends_with("/gnupg") {
         return exit(11);
     }
@@ -115,10 +113,10 @@ fn keyring(cx: &mut Cx, _: &[String]) -> Result {
         .run()?;
     cx.sudo("gpgconf", ["--homedir", &new, "--kill", "all"])
         .run()?;
-    if Path::new(gpg).exists() {
-        cx.sudo("mv", ["--", gpg, &old]).run()?;
+    if Path::new(&gpg).exists() {
+        cx.sudo("mv", ["--", &gpg, &old]).run()?;
     }
-    cx.sudo("mv", ["--", &new, gpg]).run()?;
+    cx.sudo("mv", ["--", &new, &gpg]).run()?;
     cx.sudo("rm", ["-rf", "--", &old]).run()
 }
 

@@ -3,11 +3,10 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
 use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
-use super::exec::{OrFail, Scratch, arg, held, lock_path, say};
+use super::exec::{OrFail, Scratch, arg, held, lock_path, say, temporary};
 use super::{Area, Cx, Lock, Op, Operation, Query, Result, aur, exit};
 use crate::data::news::{self, Item};
 use crate::data::updates::{Pending, Source, Update};
@@ -112,9 +111,8 @@ fn aur_list(cx: &Cx) -> Result<Pending> {
 /// the interface may run, share that copy, so one waits for the other. Mirrors out of reach
 /// fail the whole check.
 fn repo_list(cx: &Cx) -> Result<Vec<Update>> {
-    let set = std::env::var_os("TMPDIR").filter(|dir| !dir.is_empty());
     let user = rustix::process::getuid().as_raw();
-    let lock = PathBuf::from(set.unwrap_or("/tmp".into())).join(format!("checkup-db-{user}.lock"));
+    let lock = temporary().join(format!("checkup-db-{user}.lock"));
     let _held = match held(&lock, Duration::from_secs(100)) {
         Ok(Some(held)) => held,
         Ok(None) => return exit(10),

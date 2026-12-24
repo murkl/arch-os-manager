@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
@@ -23,10 +23,24 @@ const GIT: [&str; 7] = [
     "60",
     "env",
     "GIT_ALLOW_PROTOCOL=https",
-    "GIT_CONFIG_GLOBAL=/dev/null",
+    UNSET,
     "GIT_TERMINAL_PROMPT=0",
     "git",
 ];
+
+/// Leaves this user's git settings out.
+const UNSET: &str = "GIT_CONFIG_GLOBAL=/dev/null";
+
+/// The options by which git writes files as it stores them, `empty` the hash of an empty tree:
+/// a review and the build after it show and build the same only through the same ones.
+fn as_stored(empty: &str) -> [String; 3] {
+    let attributes = format!("--attr-source={empty}");
+    [
+        attributes,
+        "-c".into(),
+        "core.attributesFile=/dev/null".into(),
+    ]
+}
 
 /// The files of an AUR package as git stores them, in a folder of `work` named after its base:
 /// of the commit given, else of the last. Neither its .gitattributes nor this user's git config
@@ -41,12 +55,11 @@ pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String
         format!("https://aur.archlinux.org/{base}.git"),
         format!("{dir}/{base}"),
     );
-    let attributes = format!("--attr-source={empty}");
-    let as_stored = ["-c", "core.attributesFile=/dev/null"];
+    let as_stored = as_stored(&empty);
     let detached = ["-c", "advice.detachedHead=false"];
     let revision = if commit.is_empty() { "HEAD" } else { commit };
     let shallow = ["clone", "--quiet", "--depth", "1", "--revision", revision];
-    let git = GIT.into_iter().chain([&*attributes]).chain(as_stored);
+    let git = GIT.into_iter().chain(as_stored.iter().map(String::as_str));
     let git = git
         .chain(detached)
         .chain(shallow)
@@ -147,12 +160,28 @@ pub fn unreviewed(cx: &Cx) -> bool {
         .is_some_and(|pins| Path::new(&pins).join(".unreviewed").exists())
 }
 
-/// What spares each helper its own review, and what makes it load anew.
-const HELPERS: [(&str, &[&str], &str); 2] = [
-    ("paru", &["--skipreview"], "--redownload=all"),
-    (
-        "yay",
-        &[
+/// A program that builds what the AUR has.
+pub struct Helper {
+    pub name: &'static str,
+    /// What spares its own review.
+    spared: &'static [&'static str],
+    /// What makes it load anew.
+    reload: &'static str,
+    /// Where it builds, below the cache folder.
+    pub builds: &'static str,
+}
+
+/// The helpers, the one taken first when none is chosen first.
+pub const HELPERS: [Helper; 2] = [
+    Helper {
+        name: "paru",
+        spared: &["--skipreview"],
+        reload: "--redownload=all",
+        builds: "/paru/clone",
+    },
+    Helper {
+        name: "yay",
+        spared: &[
             "--answerclean",
             "None",
             "--answerdiff",
@@ -160,8 +189,9 @@ const HELPERS: [(&str, &[&str], &str); 2] = [
             "--answeredit",
             "None",
         ],
-        "--redownloadall",
-    ),
+        reload: "--redownloadall",
+        builds: "/yay",
+    },
 ];
 
 /// The helper on AUR packages, without its own review: the interface shows them before. After
@@ -170,12 +200,12 @@ const HELPERS: [(&str, &[&str], &str); 2] = [
 /// terminal.
 #[track_caller]
 pub fn sync<'a, S: AsRef<OsStr>>(cx: &'a Cx, args: impl IntoIterator<Item = S>) -> Result<Cmd<'a>> {
-    let known = HELPERS.iter().find(|(helper, ..)| *helper == cx.given.aur);
-    let spared = known.map_or(&[][..], |(_, spared, _)| spared);
+    let known = HELPERS.iter().find(|helper| helper.name == cx.given.aur);
+    let spared = known.map_or(&[][..], |helper| helper.spared);
     let mut options: Vec<OsString> = spared.iter().map(OsString::from).collect();
     if let Some(work) = &cx.pinned {
         let unknown = "builds no review";
-        let (.., reload) = known.ok_or(unknown).or_fail(&cx.given.aur)?;
+        let reload = known.ok_or(unknown).or_fail(&cx.given.aur)?.reload;
         options.extend(["--makepkg".into(), work.file(MAKEPKG).into(), reload.into()]);
     }
     options.extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
@@ -275,10 +305,7 @@ fn mark(file: &Path) -> Ended {
 /// The code a program ended with, 127 where it did not start.
 fn code(program: &str, ended: std::io::Result<ExitStatus>) -> i32 {
     match ended {
-        Ok(status) => {
-            let code = status.code().or(status.signal().map(|s| 128 + s));
-            code.unwrap_or(1)
-        }
+        Ok(status) => crate::process::code(status),
         Err(e) => {
             say!("{program}: {e}");
             127
@@ -300,7 +327,7 @@ fn check_out(pin: &Path) -> Ended {
     // Without this user's git settings, as `clone` loads what is shown.
     let git = || {
         let mut git = Command::new("git");
-        git.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        git.envs(UNSET.split_once('='));
         git
     };
     let commit = std::fs::read_to_string(pin.join("commit")).unwrap_or_default();
@@ -314,10 +341,8 @@ fn check_out(pin: &Path) -> Ended {
     empty.stdin(Stdio::inherit()).stderr(Stdio::inherit());
     let empty = empty.output().map(|out| out.stdout).unwrap_or_default();
     let empty = String::from_utf8_lossy(&empty);
-    let as_shown = format!("--attr-source={}", empty.trim_end_matches('\n'));
-    let unset = ["-c", "core.attributesFile=/dev/null"];
-    let reset = ["reset", "--quiet", "--hard"];
-    passed(git().arg(as_shown).args(unset).args(reset))
+    let as_shown = as_stored(empty.trim_end_matches('\n'));
+    passed(git().args(as_shown).args(["reset", "--quiet", "--hard"]))
 }
 
 /// Removes the archives makepkg names for these arguments, each on a line.
@@ -342,7 +367,7 @@ fn remove_listed(args: &[OsString]) -> Ended {
         }
     }
     match code("makepkg", listed.map(|out| out.status)) {
-        _ if kept => Err(123),
+        _ if kept => Err(1),
         0 => Ok(()),
         code => Err(code),
     }

@@ -77,6 +77,44 @@ pub fn all() -> impl Iterator<Item = Target> {
         .flat_map(|group| group.iter().copied())
 }
 
+/// The pages the command line opens, as the help names them.
+pub const PAGES: [Target; 12] = [
+    Target::Upgrade,
+    Target::News,
+    Target::Packages,
+    Target::Services,
+    Target::Log,
+    Target::Cleanup,
+    Target::Pacnew,
+    Target::Mirrors,
+    Target::Firmware,
+    Target::Repair,
+    Target::Settings,
+    Target::Features,
+];
+
+/// The command line under its heading, each row a command and what it does. The help and the
+/// about page show it. An option of a command stands in what it does, so the command fits the
+/// label column of the page.
+pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
+    let s = |text: &str| text.to_string();
+    let rows = vec![
+        ("system-manager", s("[--window] [<page>]")),
+        ("<page>", PAGES.map(Target::id).join(", ")),
+        (
+            "system-manager check",
+            s(t("Lists pending updates. Exits with 2 if there are none.")),
+        ),
+        (
+            "system-manager notify",
+            s(t(
+                "Notifies about pending updates. With --new, only about new ones.",
+            )),
+        ),
+    ];
+    (t("Commands"), rows)
+}
+
 impl Target {
     /// The name on the command line and the row's id.
     pub fn id(self) -> &'static str {

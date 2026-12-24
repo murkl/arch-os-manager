@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::aur::{HELPERS, Helper};
 use super::exec::{OrFail, base};
 use super::{Area, Cx, Op, Operation, Query, Result, exit};
 use crate::data::cleanup::{Engine, Plan};
@@ -101,10 +102,10 @@ fn plan_orphans(cx: &Cx) -> Result<Vec<(String, u64)>> {
 /// The package caches that exist, each as paccache takes it, without a slash at its end.
 /// pacman passes over one that is missing, paccache ends at it.
 fn caches(cx: &Cx) -> Vec<String> {
-    let (dirs, _) = cx.cmd("pacman-conf", ["CacheDir"]).said();
-    dirs.split('\n')
+    let (dirs, _) = cx.configured("CacheDir");
+    dirs.into_iter()
         .filter(|dir| Path::new(dir).is_dir())
-        .map(|dir| format!("--cachedir={}", dir.strip_suffix('/').unwrap_or(dir)))
+        .map(|dir| format!("--cachedir={dir}"))
         .collect()
 }
 
@@ -151,20 +152,18 @@ fn folders(within: &Path) -> Vec<PathBuf> {
 /// Build directories of AUR helpers for packages no longer installed.
 fn builds(cx: &Cx) -> Result<Vec<PathBuf>> {
     let cache = base("XDG_CACHE_HOME", "/.cache")?;
-    let of = |helper: &str| {
+    let of = |helper: &Helper| {
         let mut built = cache.clone();
-        built.push(helper);
+        built.push(helper.builds);
         folders(Path::new(&built))
     };
-    let built: Vec<PathBuf> = ["/paru/clone", "/yay"].into_iter().flat_map(of).collect();
+    let built: Vec<PathBuf> = HELPERS.iter().flat_map(of).collect();
     if built.is_empty() {
         return Ok(built);
     }
     let (packages, _) = cx.cmd("pacman", ["-Qq"]).said();
     let mut installed: HashSet<String> = packages.split('\n').map(str::to_string).collect();
-    // pacman-conf prints DBPath as written, with a slash at its end or without.
-    let db = cx.cmd("pacman-conf", ["DBPath"]).out()?;
-    let local = format!("{}/local", db.strip_suffix('/').unwrap_or(&db));
+    let local = format!("{}/local", cx.configured_one("DBPath")?);
     for package in folders(Path::new(&local)) {
         let Ok(desc) = std::fs::read(package.join("desc")) else {
             continue;

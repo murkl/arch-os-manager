@@ -1,12 +1,15 @@
 //! The optional packages: what each adds and needs, whether it works, and installing or removing
 //! one.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::path::Path;
 
-use super::exec::{OrFail, Scratch, arch_update_dir, arg, read, tell, which};
+use serde::{Deserialize, Serialize};
+
+use super::desktop::arch_update_dir;
+use super::exec::{OrFail, Scratch, arg, read, say, which};
 use super::{Area, Cx, Hint, Op, Operation, Query, Result, aur, exit};
-use crate::data::features::{Features, Status};
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -93,6 +96,12 @@ pub struct Optional {
     pub fact: Option<&'static str>,
     /// A GNOME extension: `desktop` sets it up from extensions.gnome.org instead of a package.
     pub extension: bool,
+    /// The timer it comes with, which is started with it and goes with it.
+    timer: Option<&'static str>,
+    /// Sets it up after the installation.
+    setup: Option<fn(&Cx) -> Result>,
+    /// What its installation sets up, for the page that offers it.
+    pub note: Option<&'static str>,
     /// Tells whether it works.
     probe: fn(&Cx) -> Probed,
 }
@@ -104,6 +113,9 @@ impl Optional {
             adds,
             fact: None,
             extension: false,
+            timer: None,
+            setup: None,
+            note: None,
             probe,
         }
     }
@@ -170,21 +182,120 @@ pub static OPTIONAL: &[(&str, &[Optional])] = &[
                     answers(cx, &["flatpak", "--version"])
                 })
             },
-            Optional::new("fwupd", "Updates the firmware of the device.", |cx| {
-                answers(cx, &["fwupdmgr", "--version"])
-            }),
+            Optional {
+                // Without it, fwupd knows only the firmware of its last look.
+                timer: Some("fwupd-refresh.timer"),
+                ..Optional::new("fwupd", "Updates the firmware of the device.", |cx| {
+                    answers(cx, &["fwupdmgr", "--version"])
+                })
+            },
             Optional::new("paru", "Builds and updates packages from the AUR.", |cx| {
                 answers(cx, &["paru", "--version"])
             }),
-            Optional::new("reflector", "Ranks the mirrors by speed.", |cx| {
-                answers(cx, &["reflector", "--help"])
-            }),
+            Optional {
+                timer: Some("reflector.timer"),
+                setup: Some(rank_by_speed),
+                note: Some("Runs weekly. Country from the time zone."),
+                ..Optional::new("reflector", "Ranks the mirrors by speed.", |cx| {
+                    answers(cx, &["reflector", "--help"])
+                })
+            },
             Optional::new("yay", "Builds and updates packages from the AUR.", |cx| {
                 answers(cx, &["yay", "--version"])
             }),
         ],
     ),
 ];
+
+/// Every optional package as group, name and what is declared of it, by group and then by name.
+pub fn packages() -> impl Iterator<Item = (&'static str, &'static str, &'static Optional)> {
+    OPTIONAL.iter().flat_map(|(group, packages)| {
+        let named = |package: &'static Optional| (*group, package.name, package);
+        packages.iter().map(named)
+    })
+}
+
+/// The group of an optional package and what is declared of it.
+pub fn package(name: &str) -> Option<(&'static str, &'static Optional)> {
+    packages()
+        .find(|(_, n, _)| *n == name)
+        .map(|(group, _, package)| (group, package))
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    /// Working, with the installed version where pacman knows it.
+    Ok(String),
+    Missing,
+    /// Installed, but it did not answer.
+    Broken,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Features {
+    pub list: Vec<(String, Status)>,
+    /// The facts of the system that hold, such as a desktop.
+    pub facts: BTreeSet<String>,
+}
+
+impl Features {
+    /// Why something that needs a fact is not offered, untranslated, none while it holds.
+    pub fn lacks(&self, fact: &str) -> Option<&'static str> {
+        if self.facts.contains(fact) {
+            return None;
+        }
+        let declared = FACTS.iter().find(|declared| declared.name == fact);
+        declared.map(|declared| declared.why)
+    }
+
+    /// Why a package is not offered, untranslated, none when it is.
+    pub fn unmet(&self, package: &str) -> Option<&'static str> {
+        let fact = self::package(package)?.1.fact?;
+        self.lacks(fact)
+    }
+
+    pub fn ok(&self, package: &str) -> bool {
+        self.list
+            .iter()
+            .any(|(p, s)| p == package && matches!(s, Status::Ok(_)))
+    }
+
+    /// Whether a package is installed but did not answer.
+    pub fn broken(&self, package: &str) -> bool {
+        self.list
+            .iter()
+            .any(|(p, s)| p == package && *s == Status::Broken)
+    }
+
+    /// The helper operations get: the chosen one, none where it is not installed. With none
+    /// chosen the first that works, else the first installed. One that no longer starts, as
+    /// after a pacman update until it is rebuilt, still counts, so the AUR fails with its error
+    /// instead of being left out.
+    pub fn aur_helper(&self, chosen: Option<&str>) -> Option<&'static str> {
+        let installed = |h: &&str| self.ok(h) || self.broken(h);
+        match chosen {
+            Some("none") => None,
+            Some(h) => AUR_HELPERS.into_iter().filter(installed).find(|x| *x == h),
+            None => AUR_HELPERS
+                .into_iter()
+                .find(|x| self.ok(x))
+                .or_else(|| AUR_HELPERS.into_iter().find(installed)),
+        }
+    }
+
+    /// The diff tool operations get: the chosen one where it works, else the first that works.
+    pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&'static str> {
+        let works = || DIFF_TOOLS.into_iter().filter(|t| self.ok(t));
+        works()
+            .find(|t| chosen == Some(*t))
+            .or_else(|| works().next())
+    }
+
+    /// Whether operations update Flatpak: as chosen where it is there.
+    pub fn flatpak(&self, updates: bool) -> bool {
+        updates && self.ok("flatpak")
+    }
+}
 
 fn found(there: bool) -> Probed {
     if there {
@@ -288,32 +399,22 @@ fn probe(cx: &mut Cx, args: &[String]) -> Result {
     PROBE.tell(&features)
 }
 
-/// The timer a package comes with, which is started with it and goes with it.
-const TIMERS: [(&str, &str); 2] = [
-    ("reflector", "reflector.timer"),
-    // Without its timer, fwupd knows only the firmware of its last look.
-    ("fwupd", "fwupd-refresh.timer"),
-];
-
-fn timer(package: &str) -> Option<&'static str> {
-    let own = TIMERS.iter().find(|(name, _)| *name == package);
-    own.map(|(_, timer)| *timer)
-}
-
 /// An optional package, set up as recommended.
 fn install(cx: &mut Cx, args: &[String]) -> Result {
     let package = arg(args, 0)?;
     if cx.behind() {
         return exit(11);
     }
-    match package {
-        "paru" | "yay" => build(cx, package)?,
-        _ => cx.sudo("pacman", ["-S", "--needed", "--", package]).run()?,
+    let known = self::package(package).map(|(_, known)| known);
+    if AUR_HELPERS.contains(&package) {
+        build(cx, package)?;
+    } else {
+        cx.sudo("pacman", ["-S", "--needed", "--", package]).run()?;
     }
-    if package == "reflector" {
-        rank_by_speed(cx)?;
+    if let Some(setup) = known.and_then(|known| known.setup) {
+        setup(cx)?;
     }
-    match timer(package) {
+    match known.and_then(|known| known.timer) {
         Some(timer) => cx.sudo("systemctl", ["enable", "--now", timer]).run(),
         None => Ok(()),
     }
@@ -342,9 +443,6 @@ fn build(cx: &Cx, helper: &str) -> Result {
         let _ = std::fs::remove_file(&file);
         std::fs::copy(edited, &file).or_fail(&file)?;
     }
-    if !Path::new(&clone).is_dir() {
-        return Err(clone).or_fail("no folder");
-    }
     let build = ["--force", "--syncdeps", "--install", "--rmdeps"];
     let yes = cx.unasked(&["--noconfirm"]);
     cx.cmd("makepkg", build.iter().chain(yes))
@@ -362,7 +460,7 @@ const REFLECTOR: &str = "/etc/xdg/reflector/reflector.conf";
 fn rank_by_speed(cx: &Cx) -> Result {
     let checked = cx.cmd("pacman", ["-Qkk", "reflector"]).merged();
     if altered(&checked.allow(&[1]).out()?) {
-        tell!("kept\t{REFLECTOR}");
+        say!("{REFLECTOR}: changed before, kept as it is");
         return Ok(());
     }
     let zone = std::fs::read_link("/etc/localtime").unwrap_or_default();
@@ -428,18 +526,19 @@ fn lists(countries: &str, code: &str) -> bool {
 fn remove(cx: &mut Cx, args: &[String]) -> Result {
     let package = arg(args, 0)?;
     let found;
-    let package = match (package, timer(package)) {
-        ("paru" | "yay", _) => {
+    let timer = self::package(package).and_then(|(_, known)| known.timer);
+    let package = match timer {
+        _ if AUR_HELPERS.contains(&package) => {
             let command = which(package).unwrap_or_default();
             let owner = [OsStr::new("-Qqo"), OsStr::new("--"), command.as_os_str()];
             found = cx.cmd("pacman", owner).out()?;
             &found
         }
-        (_, Some(timer)) => {
+        Some(timer) => {
             cx.sudo("systemctl", ["disable", "--now", timer]).run()?;
             package
         }
-        _ => {
+        None => {
             found = cx.cmd("pacman", ["-Qq", "--", package]).out()?;
             &found
         }
@@ -450,6 +549,60 @@ fn remove(cx: &mut Cx, args: &[String]) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_diff_tool_that_does_not_work_gives_way_to_the_first_that_does() {
+        let of = |list: &[(&str, Status)]| Features {
+            list: list
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.clone()))
+                .collect(),
+            ..Features::default()
+        };
+        let ok = Status::Ok(String::new());
+        let broken = ("meld", Status::Broken);
+        let all = of(&[broken.clone(), ("kdiff3", ok.clone()), ("vim", ok)]);
+        assert_eq!(all.diff_tool(Some("vim")), Some("vim"));
+        assert_eq!(all.diff_tool(None), Some("kdiff3"));
+        assert_eq!(all.diff_tool(Some("meld")), Some("kdiff3"));
+        assert_eq!(of(&[broken]).diff_tool(Some("meld")), None);
+    }
+
+    #[test]
+    fn the_pkgbuild_offers_exactly_the_probed_packages() {
+        let pkgbuild = include_str!("../../aur/PKGBUILD");
+        let block = pkgbuild
+            .split("optdepends=(")
+            .nth(1)
+            .and_then(|b| b.split(')').next())
+            .unwrap();
+        let mut offered: Vec<&str> = block
+            .lines()
+            .filter_map(|l| {
+                l.trim()
+                    .strip_prefix('\'')
+                    .and_then(|l| l.split(':').next())
+            })
+            .collect();
+        offered.sort();
+        let mut probed: Vec<&str> = packages()
+            .filter(|(_, _, package)| !package.extension)
+            .map(|(_, name, _)| name)
+            .collect();
+        probed.sort();
+        assert_eq!(offered, probed);
+        assert!(pkgbuild.contains(&format!("url='{}'", env!("CARGO_PKG_REPOSITORY"))));
+    }
+
+    #[test]
+    fn a_tool_the_settings_offer_is_an_optional_package() {
+        let offered = AUR_HELPERS.iter().chain(&DIFF_TOOLS);
+        for name in offered {
+            assert!(package(name).is_some(), "{name}");
+        }
+        let group = |of: &str| packages().filter(|(group, ..)| *group == of).count();
+        assert_eq!(group("diff"), DIFF_TOOLS.len());
+    }
 
     #[test]
     fn every_fact_a_package_is_offered_on_is_declared() {

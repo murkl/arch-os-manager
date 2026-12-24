@@ -155,19 +155,40 @@ fn replace(cx: &Cx, target: &str, merged: &str) -> Result {
     cx.sudo("mv", ["-f", "--", &beside, target]).run()
 }
 
-/// The diff tool chosen in the settings. Vim takes the terminal of the run.
-fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
-    match &*cx.given.diff {
-        "meld" => cx.cmd("meld", [current, new]).localized().run(),
-        "kdiff3" => {
+/// A program that merges a new file into the current one, given in this order.
+pub struct DiffTool {
+    pub name: &'static str,
+    merge: fn(&Cx, &str, &str) -> Result,
+}
+
+/// The diff tools, the one taken first when none is chosen first.
+pub const DIFF_TOOLS: [DiffTool; 3] = [
+    DiffTool {
+        name: "meld",
+        merge: |cx, current, new| cx.cmd("meld", [current, new]).localized().run(),
+    },
+    DiffTool {
+        name: "kdiff3",
+        merge: |cx, current, new| {
             let saved = [current, new, "-o", current];
             cx.cmd("kdiff3", saved).localized().run()
-        }
-        "vim" => {
+        },
+    },
+    DiffTool {
+        name: "vim",
+        merge: |cx, current, new| {
             let vim = cx.cmd("vim", ["-d", current, new]).localized();
             vim.on_terminal().run()
-        }
-        _ => exit(15),
+        },
+    },
+];
+
+/// The diff tool chosen in the settings.
+fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
+    let chosen = DIFF_TOOLS.iter().find(|tool| tool.name == cx.given.diff);
+    match chosen {
+        Some(tool) => (tool.merge)(cx, current, new),
+        None => exit(15),
     }
 }
 

@@ -210,7 +210,7 @@ impl Page for EditPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::features::{Features, Status};
+    use crate::ops::features::{Features, Status};
 
     #[test]
     fn a_missing_reflector_is_told_only_once_it_is_known() {

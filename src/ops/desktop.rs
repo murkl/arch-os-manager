@@ -1,14 +1,14 @@
 //! The program in the desktop of this user: its menu entry, the notification of updates with
 //! its timer, and the GNOME extension that shows updates in the top bar.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, ErrorKind};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::exec::{ARCH_UPDATE, Cmd, OrFail, arch_update_dir, arg, base, unknown};
+use super::exec::{Cmd, OrFail, arg, base, unknown};
 use super::{Area, Cx, Op, Operation, Query, Result, exit};
 
 pub static AREA: Area = Area {
@@ -85,19 +85,13 @@ fn under(folder: &OsStr, rest: &str) -> PathBuf {
     path.into()
 }
 
-/// Writes a file only where it differs, so a start that changes nothing touches nothing. The
-/// new one lies beside it and takes its place in one rename. Tells whether it wrote.
+/// Writes a file only where it differs, so a start that changes nothing touches nothing. Tells
+/// whether it wrote.
 fn put(file: &Path, content: &[u8]) -> Result<bool> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder).or_fail(folder.display())?;
-    }
-    let beside = under(file.as_os_str(), ".new");
-    std::fs::write(&beside, content).or_fail(beside.display())?;
     if std::fs::read(file).is_ok_and(|written| written == content) {
-        std::fs::remove_file(&beside).or_fail(beside.display())?;
         return Ok(false);
     }
-    std::fs::rename(&beside, file).or_fail(file.display())?;
+    crate::paths::replace(file, content).or_fail(file.display())?;
     Ok(true)
 }
 
@@ -113,6 +107,20 @@ fn remove(files: &[&Path]) -> Result {
         }
     }
     removed
+}
+
+/// The GNOME extension that shows pending updates in the top bar.
+const ARCH_UPDATE: &str = "arch-update@RaphaelRochet";
+
+/// Its folder where it is installed, this user's before the system's.
+pub fn arch_update_dir() -> Option<PathBuf> {
+    let own = base("XDG_DATA_HOME", "/.local/share").ok()?;
+    let installed = |mut base: OsString| {
+        base.push(format!("/gnome-shell/extensions/{ARCH_UPDATE}"));
+        let dir = PathBuf::from(base);
+        dir.join("metadata.json").is_file().then_some(dir)
+    };
+    [own, "/usr/share".into()].into_iter().find_map(installed)
 }
 
 /// What `apply` puts in place.

@@ -4,9 +4,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Builds, Job, start};
-use crate::data::features::{self, Status};
 use crate::i18n::{t, tf};
 use crate::ops;
+use crate::ops::features::{self, Status};
 use crate::settings::AUR_HELPERS;
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::icon;
@@ -220,12 +220,12 @@ impl Page for FeaturePage {
                 Tone::Muted,
             ));
         }
-        if state == Status::Missing && self.package == "reflector" {
+        let note = known.and_then(|(_, package)| package.note);
+        if let Some(note) = note
+            && state == Status::Missing
+        {
             body.push(Block::Blank);
-            body.push(Block::Text(
-                t("Runs weekly. Country from the time zone.").into(),
-                Tone::Muted,
-            ));
+            body.push(Block::Text(t(note).into(), Tone::Muted));
         }
         self.detail.set(body, acts);
         self.detail.draw(area, buf, ctx);

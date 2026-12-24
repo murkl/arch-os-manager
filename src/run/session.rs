@@ -2,7 +2,6 @@
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -12,8 +11,9 @@ use rustix::io::Errno;
 use rustix::pty::OpenptFlags;
 use rustix::termios::{LocalModes, Winsize};
 
-use super::{GIVEN, Op, attach, command, pipe};
+use super::{GIVEN, Op, command, pipe};
 use crate::ops;
+use crate::process::attach;
 
 #[derive(Debug)]
 pub enum Event {
@@ -138,10 +138,7 @@ impl Session {
         let (terminal, out) = (session.master.clone(), sink.clone());
         std::thread::spawn(move || relay(terminal.as_fd(), events, &*out));
         std::thread::spawn(move || {
-            let code = match child.wait() {
-                Ok(s) => s.code().or(s.signal().map(|n| 128 + n)).unwrap_or(1),
-                Err(_) => 1,
-            };
+            let code = child.wait().map_or(1, crate::process::code);
             sink(Event::Exit(code));
             *LIVE.0.lock().unwrap() -= 1;
             LIVE.1.notify_all();

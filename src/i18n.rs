@@ -270,7 +270,10 @@ pub fn used() -> std::collections::BTreeSet<String> {
     }
     let hints = crate::ops::AREAS.iter().flat_map(|area| area.hints);
     hints.chain(crate::ops::HINTS).for_each(|h| add(h.text));
-    crate::data::features::packages().for_each(|(_, _, package)| add(package.adds));
+    for (_, _, package) in crate::ops::features::packages() {
+        add(package.adds);
+        package.note.into_iter().for_each(&mut add);
+    }
     crate::ops::features::FACTS
         .iter()
         .for_each(|fact| add(fact.why));

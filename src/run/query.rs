@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::fd::AsRawFd;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 
-use super::{Failure, GIVEN, Op, attach, command, pipe};
+use super::{Failure, GIVEN, Op, command, pipe};
 use crate::ops::{Event, Query};
+use crate::process::{attach, code};
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -194,13 +195,17 @@ fn collect(
             Some(Event::Failed(failed)) => Some(failed),
             _ => None,
         });
-    let code = status.code().or(status.signal().map(|s| 128 + s));
     let lines: Vec<&str> = stderr.lines().collect();
     let tail = lines[lines.len().saturating_sub(20)..]
         .iter()
         .map(|l| l.to_string())
         .collect();
-    Err(Failure::classify(op, code, failed.as_ref(), tail))
+    Err(Failure::classify(
+        op,
+        Some(code(status)),
+        failed.as_ref(),
+        tail,
+    ))
 }
 
 fn read_thread(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {

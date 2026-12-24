@@ -16,7 +16,7 @@ pub use prompt::Prompt;
 pub use query::{query, query_bytes, query_bytes_within, query_each};
 pub use session::{Event, running, wait};
 
-use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,25 +24,32 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::i18n::t;
+use crate::ops::features::{FACTS, Features};
 use crate::ops::{self, Failed, Given, Op};
 
+/// Which optional packages work and which facts of the system hold.
+pub fn features() -> Result<Features, Failure> {
+    let facts = FACTS.iter().map(|fact| format!("@{}", fact.name));
+    let packages = ops::features::packages().map(|(_, name, _)| name.to_string());
+    let asked: Vec<String> = packages.chain(facts).collect();
+    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+    query(ops::features::PROBE, &asked)
+}
+
 /// Whether the optional packages an operation needs are all there.
-pub fn available(op: Op, features: &crate::data::features::Features) -> bool {
+pub fn available(op: Op, features: &Features) -> bool {
     missing(op, features).is_none()
 }
 
 /// The first optional package an operation needs that is not there.
-pub fn missing(op: Op, features: &crate::data::features::Features) -> Option<&'static str> {
+pub fn missing(op: Op, features: &Features) -> Option<&'static str> {
     let mut needs = op.operation.needs.iter();
     needs.find(|package| !features.ok(package)).copied()
 }
 
 /// What the settings mean for an operation, and the optional packages once they are known. The one
 /// place that says so: the start, the probe and every switch in Settings call it.
-pub fn configure(
-    settings: &crate::settings::Settings,
-    features: Option<&crate::data::features::Features>,
-) {
+pub fn configure(settings: &crate::settings::Settings, features: Option<&Features>) {
     let mut given = GIVEN.lock().unwrap();
     given.verbose = settings.terminal();
     if let Some(features) = features {
@@ -132,26 +139,6 @@ fn command(op: Op, args: &[String], given: &Given) -> Result<Command, String> {
         .env_remove("BASH_ENV")
         .env_remove("ENV");
     Ok(cmd)
-}
-
-/// Puts each fd at its number in the child: 3 where an operation writes its events, 4 and 5
-/// where it reads the password. Each goes above them all first, so none is overwritten before
-/// it moved. Runs between fork and exec, so at most three and nothing allocated.
-pub(crate) fn attach(fds: &[(RawFd, RawFd)]) -> std::io::Result<()> {
-    let mut moved = [(-1, -1); 3];
-    // SAFETY: the fds stay open in the parent until spawn returns, and the numbers are ours to
-    // replace in the child.
-    unsafe {
-        for (slot, &(fd, at)) in moved.iter_mut().zip(fds) {
-            let high = rustix::io::fcntl_dupfd_cloexec(BorrowedFd::borrow_raw(fd), 10)?;
-            *slot = (high.into_raw_fd(), at);
-        }
-        for &(high, at) in moved.iter().take(fds.len()) {
-            let mut target = std::mem::ManuallyDrop::new(OwnedFd::from_raw_fd(at));
-            rustix::io::dup2(BorrowedFd::borrow_raw(high), &mut target)?;
-        }
-    }
-    Ok(())
 }
 
 fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {

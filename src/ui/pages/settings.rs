@@ -559,7 +559,7 @@ impl Page for AboutPage {
             .map(|(icon, p)| Block::Note(lead(icon), paths::shown(&p), Tone::Normal)),
         );
         // The command line as --help prints it.
-        let (title, rows) = crate::cli::commands();
+        let (title, rows) = crate::ui::commands();
         body.extend([Block::Blank, Block::Heading(title.into())]);
         body.extend(
             rows.into_iter()
@@ -606,7 +606,7 @@ impl Page for AboutPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::features::{Features, Status};
+    use crate::ops::features::{Features, Status};
 
     #[test]
     fn a_diff_tool_other_than_the_chosen_shows_as_automatic() {

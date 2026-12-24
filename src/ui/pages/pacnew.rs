@@ -250,7 +250,7 @@ impl Page for FilePage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::features::{Features, Status};
+    use crate::ops::features::{Features, Status};
     use crate::settings::DIFF_TOOLS;
 
     #[test]

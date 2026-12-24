@@ -4,43 +4,13 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::data::features::Features;
 use crate::data::updates::{self, Pending, Source};
-use crate::i18n::{self, Lang, t, tn};
+use crate::i18n::{self, Lang};
 use crate::ops;
-use crate::ops::desktop::Notice;
-use crate::run::{self, Failure, query, query_bytes, query_bytes_within};
+use crate::ops::features::Features;
+use crate::run::{self, Failure, query, query_bytes_within};
 use crate::settings::Settings;
-use crate::state::State;
-use crate::ui::Target;
-
-/// The pages the command line opens, as the help names them.
-pub const PAGES: [&str; 12] = [
-    "upgrade", "news", "packages", "services", "log", "cleanup", "pacnew", "mirrors", "firmware",
-    "repair", "settings", "features",
-];
-
-/// The command line under its heading, each row a command and what it does. The help and the
-/// about page show it. An option of a command stands in what it does, so the command fits the
-/// label column of the page.
-pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
-    let s = |text: &str| text.to_string();
-    let rows = vec![
-        ("system-manager", s("[--window] [<page>]")),
-        ("<page>", PAGES.join(", ")),
-        (
-            "system-manager check",
-            s(t("Lists pending updates. Exits with 2 if there are none.")),
-        ),
-        (
-            "system-manager notify",
-            s(t(
-                "Notifies about pending updates. With --new, only about new ones.",
-            )),
-        ),
-    ];
-    (t("Commands"), rows)
-}
+use crate::ui::{PAGES, Target, commands};
 
 fn help() -> String {
     let (title, rows) = commands();
@@ -76,9 +46,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
             "init" => command = Some("init"),
             "check" => command = Some("check"),
             "notify" => command = Some("notify"),
-            page => match PAGES.contains(&page).then(|| Target::from_id(page)) {
-                Some(Some(t)) => target = Some(t),
-                _ => return Err(format!("unknown argument {page}")),
+            page => match PAGES.into_iter().find(|known| known.id() == page) {
+                Some(known) => target = Some(known),
+                None => return Err(format!("unknown argument {page}")),
             },
         }
     }
@@ -213,7 +183,7 @@ fn end_on_signals() {
         crate::warn!("signals: {e}");
         String::new()
     });
-    let ends = ending(&status, &[SIGTERM, SIGHUP, SIGINT]);
+    let ends = crate::process::ending(&status, &[SIGTERM, SIGHUP, SIGINT]);
     match signal_hook::iterator::Signals::new(ends) {
         Ok(mut signals) => {
             std::thread::spawn(move || {
@@ -226,19 +196,6 @@ fn end_on_signals() {
         }
         Err(e) => crate::warn!("signals: {e}"),
     }
-}
-
-/// Those of `signals` that end a command, not the ones the program was started to ignore: a shell without
-/// job control starts a background command so for the interrupt, `nohup` for the hang-up, and a
-/// handler would take that away. A status that does not tell leaves all as they are.
-/// `man 5 proc_pid_status`
-pub(crate) fn ending(status: &str, signals: &[i32]) -> Vec<i32> {
-    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
-    let Some(ignored) = ignored.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok()) else {
-        return Vec::new();
-    };
-    let taken = |signal: &i32| ignored >> (signal - 1) & 1 == 0;
-    signals.iter().copied().filter(taken).collect()
 }
 
 /// How long the end waits for the settings and the state to be written.
@@ -260,7 +217,7 @@ fn setup() -> Result<(Settings, Features), Failure> {
             .and_then(Lang::from_code)
             .unwrap_or_else(Lang::detect),
     );
-    let features = Features::load()?;
+    let features = run::features()?;
     run::configure(&settings, Some(&features));
     Ok((settings, features))
 }
@@ -330,151 +287,15 @@ fn check() -> ExitCode {
     }
 }
 
-/// What a notification came to: the handle the operation gave it, and the answer.
-#[derive(Debug, Default, PartialEq)]
-struct Answer {
-    shown: Option<String>,
-    open: bool,
-    /// The time ran out unanswered, and it still stands.
-    standing: bool,
-}
-
-impl Answer {
-    fn take(&mut self, notice: Notice) {
-        match notice {
-            Notice::Shown(handle) => self.shown = Some(handle),
-            Notice::Chosen(action) => self.open |= action == "open",
-            Notice::Standing => self.standing = true,
-        }
-    }
-
-    /// What it leaves in the state: the updates it announced, and itself where it still stands.
-    /// One another run showed meanwhile stays.
-    fn settle(&self, state: &mut State, now: Vec<String>) {
-        state.notified = now;
-        match &self.shown {
-            Some(handle) if self.standing => state.notification = Some(handle.clone()),
-            shown if state.notification == *shown => state.notification = None,
-            _ => {}
-        }
-    }
-}
-
-/// What `notify` prints instead of a notification, when it shows none.
-fn quiet(pending: usize, fresh: bool, only_new: bool) -> Option<String> {
-    if pending == 0 {
-        Some("updates: none".into())
-    } else if only_new && !fresh {
-        Some(format!("updates: {pending}, announced before"))
-    } else {
-        None
-    }
-}
-
-/// Whether the updates are news: one not announced yet, or a notification still standing, which
-/// they bring up to date.
-fn fresh(now: &[String], state: &State) -> bool {
-    now.iter().any(|u| !state.notified.contains(u)) || state.notification.is_some()
-}
-
 fn notify(only_new: bool) -> ExitCode {
     let read = setup().and_then(|(settings, features)| Ok((settings, pending(&features)?)));
-    let (settings, list, complete) = match read {
-        Ok((settings, p)) => (settings, p.updates, p.failed.is_empty()),
-        Err(f) => {
-            crate::warn!("notify: {}", f.detail);
-            return ExitCode::FAILURE;
-        }
-    };
-    let now: Vec<String> = list
-        .iter()
-        .map(|u| format!("{} {}", u.name, u.new))
-        .collect();
-    let state = State::load();
-    if list.is_empty() && complete {
-        crate::integration::withdraw();
-    }
-    if let Some(status) = quiet(list.len(), fresh(&now, &state), only_new) {
-        // Nothing pending forgets what was announced, unless a source could not tell.
-        if list.is_empty() && complete {
-            State::update(|s| s.notified = now);
-        }
-        crate::info!("notify: {status}");
-        println!("{status}");
-        return ExitCode::SUCCESS;
-    }
-    let text = tn(
-        "{n} update available.",
-        "{n} updates available.",
-        list.len(),
-        &[],
-    );
-    // It waits for a click until the timer is due again, which then takes its place. The
-    // operation stops waiting by itself, the limit catches one that does not.
-    let every = settings.every();
-    let mut answer = Answer::default();
-    let shown = run::query_each(
-        ops::desktop::NOTIFY,
-        &[
-            t("System update"),
-            &text,
-            // The button opens the window.
-            if crate::window::can_open() {
-                t("Update")
-            } else {
-                ""
-            },
-            &every.as_secs().to_string(),
-            state.notification.as_deref().unwrap_or_default(),
-        ],
-        every + Duration::from_secs(60),
-        // Kept as soon as it shows, so the manager can close it while it waits.
-        |notice| {
-            if let Notice::Shown(handle) = &notice {
-                State::update(|s| s.notification = Some(handle.clone()));
-            }
-            answer.take(notice);
-        },
-    );
-    let answer = shown.map(|()| answer);
-    // Remembered only once shown, so one the desktop missed comes again.
-    if let Ok(answer) = &answer {
-        State::update(|s| answer.settle(s, now));
-    }
-    match answer {
-        Ok(answer) if answer.open => {
-            let exe = crate::paths::program()
-                .unwrap_or_default()
-                .display()
-                .to_string();
-            if let Err(f) = query_bytes(ops::desktop::OPEN, &[&exe, Target::Upgrade.id()]) {
-                crate::warn!("notify: {}", f.detail);
-            }
-            ExitCode::SUCCESS
-        }
-        Ok(_) => ExitCode::SUCCESS,
+    let shown = read
+        .and_then(|(settings, pending)| crate::integration::notify(&settings, pending, only_new));
+    match shown {
+        Ok(()) => ExitCode::SUCCESS,
         Err(f) => {
             crate::warn!("notify: {}", f.detail);
             ExitCode::FAILURE
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-
-    #[test]
-    fn a_signal_ignored_at_the_start_stays_ignored() {
-        let all = [SIGTERM, SIGHUP, SIGINT];
-        let status = |mask: &str| format!("Name:\tsystem-manager\nSigIgn:\t{mask}\n");
-        let ending = |mask: &str| ending(&status(mask), &all);
-        assert_eq!(ending("0000000000001000"), [SIGTERM, SIGHUP, SIGINT]);
-        assert_eq!(ending("0000000000001002"), [SIGTERM, SIGHUP]);
-        assert_eq!(ending("0000000000001001"), [SIGTERM, SIGINT]);
-        assert!(ending("no mask").is_empty());
-        let own = std::fs::read_to_string("/proc/self/status").unwrap();
-        assert!(super::ending(&own, &all).contains(&SIGTERM), "{own}");
     }
 }

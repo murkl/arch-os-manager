@@ -6,6 +6,20 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::data::cleanup::Part;
+use crate::ops::{aur, pacnew};
+
+/// The names of a table, as a constant.
+macro_rules! names {
+    ($table:expr) => {{
+        let mut names = [""; $table.len()];
+        let mut at = 0;
+        while at < names.len() {
+            names[at] = $table[at].name;
+            at += 1;
+        }
+        names
+    }};
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -57,9 +71,9 @@ pub struct Settings {
     pub hidden_log: Vec<String>,
 }
 
-pub const AUR_HELPERS: [&str; 2] = ["paru", "yay"];
-/// The optional packages of the group `diff`, the one taken first when none is chosen first.
-pub const DIFF_TOOLS: [&str; 3] = ["meld", "kdiff3", "vim"];
+/// The first that works is the default, of the helpers and of the diff tools.
+pub const AUR_HELPERS: [&str; aur::HELPERS.len()] = names!(aur::HELPERS);
+pub const DIFF_TOOLS: [&str; pacnew::DIFF_TOOLS.len()] = names!(pacnew::DIFF_TOOLS);
 /// How often updates are announced, `off` for never. The first is the default.
 pub const NOTIFY: [&str; 4] = ["hourly", "daily", "weekly", "off"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the

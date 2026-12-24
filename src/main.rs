@@ -7,6 +7,7 @@ mod integration;
 mod log;
 mod ops;
 mod paths;
+mod process;
 mod run;
 mod settings;
 mod state;

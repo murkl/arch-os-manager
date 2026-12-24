@@ -7,9 +7,10 @@ use ratatui::Frame;
 
 use super::target::Target;
 use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
-use crate::data::{self, features::Features};
+use crate::data;
 use crate::i18n::{self, Lang};
 use crate::ops;
+use crate::ops::features::Features;
 use crate::run::{self, Failure, query};
 use crate::settings::Settings;
 use crate::state::State;
@@ -264,10 +265,7 @@ impl App {
     fn reload(&mut self) {
         self.ctx.generation += 1;
         let ctx = &mut self.ctx;
-        ctx.fresh(
-            ops::features::PROBE.op,
-            || Fresh::Features(Features::load()),
-        );
+        ctx.fresh(ops::features::PROBE.op, || Fresh::Features(run::features()));
         ctx.fresh(ops::system::STATE.op, || {
             Fresh::System(query(ops::system::STATE, &[]))
         });

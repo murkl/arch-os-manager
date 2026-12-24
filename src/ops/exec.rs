@@ -133,7 +133,7 @@ pub struct Cx {
     events: Option<File>,
     trace: Trace,
     /// sudo took the password, so makepkg asks it the same way.
-    elevated: bool,
+    pub(super) elevated: bool,
     /// Another run kept the lock this one asked for.
     taken: bool,
     /// The folder `aur::pin` lays out with what was reviewed, kept while the operation lives.
@@ -191,47 +191,6 @@ impl Cx {
             (true, _) => Trace::Events,
             _ => Trace::Off,
         };
-    }
-
-    /// A run that elevates with the password held gets it on fd 4 and fd 5, never on the
-    /// terminal, where any program of the run could ask for it in sudo's words. sudo takes it
-    /// from fd 4, and the program renews sudo's time stamp from fd 5 each minute while this
-    /// process lives. After a wrong one the same sudo gets the next the person types, since a
-    /// prompt left without one counts towards the lock of pam_faillock too. Its question ends
-    /// the line, so the program counts them against the passwords handed in. Where sudo took none,
-    /// sudo then asks on the terminal, but a locked account ends the run.
-    fn elevate(&mut self, password: OwnedFd, renewal: OwnedFd) -> Result {
-        if locked() {
-            self.event(&Event::Settled);
-        }
-        let prompt = std::env::var("SUDO_PROMPT").unwrap_or_default();
-        let taken = Command::new("sudo")
-            .args(["--stdin", &format!("--prompt={prompt}\n"), "--validate"])
-            .env_remove(Given::NAME)
-            .stdin(password)
-            .status()
-            .is_ok_and(|status| status.success());
-        if !taken {
-            self.event(&Event::Refused);
-            if locked() {
-                return Err("account locked by pam_faillock").or_fail("sudo");
-            }
-        } else {
-            self.event(&Event::Settled);
-            let spawned = Command::new("/proc/self/exe")
-                .arg0("system-manager")
-                .args(["sudo-renew", &std::process::id().to_string(), "60"])
-                .env_remove(Given::NAME)
-                .stdin(renewal)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Err(e) = spawned {
-                say!("sudo-renew: {e}");
-            }
-        }
-        self.elevated = true;
-        Ok(())
     }
 
     /// A program with its arguments, started by `run`, `out`, `status` or `ok`.
@@ -293,6 +252,26 @@ impl Cx {
         self.cmd("curl", BOUND.into_iter().map(OsString::from).chain(args))
     }
 
+    /// The folders pacman's configuration names for `key`, each without a slash at its end: it
+    /// prints them as written.
+    #[track_caller]
+    pub fn configured(&self, key: &str) -> (Vec<String>, Result<i32>) {
+        let (dirs, ended) = self.cmd("pacman-conf", [key]).said();
+        let named = |dir: &str| {
+            let dir = dir.trim_matches([' ', '\t']);
+            dir.strip_suffix('/').unwrap_or(dir).to_string()
+        };
+        (dirs.split_terminator('\n').map(named).collect(), ended)
+    }
+
+    /// As `configured`, for a key that names one.
+    #[track_caller]
+    pub fn configured_one(&self, key: &str) -> Result<String> {
+        let (dirs, ended) = self.configured(key);
+        ended?;
+        dirs.into_iter().next().ok_or("not configured").or_fail(key)
+    }
+
     /// Whether tools prompt, as with verbose output.
     pub fn asks(&self) -> bool {
         self.given.shown && self.given.verbose
@@ -342,7 +321,7 @@ impl Cx {
         Ok(built.code()? == 0)
     }
 
-    fn event(&self, event: &Event) {
+    pub(super) fn event(&self, event: &Event) {
         if let Some(mut events) = self.events.as_ref() {
             let _ = events.write_all(event.line().as_bytes());
         }
@@ -453,7 +432,7 @@ impl Cmd<'_> {
         // and the command keeps the fd open until then.
         unsafe {
             self.inner
-                .pre_exec(move || crate::run::attach(&[(fd.as_raw_fd(), number)]))
+                .pre_exec(move || crate::process::attach(&[(fd.as_raw_fd(), number)]))
         };
         self
     }
@@ -569,8 +548,7 @@ impl Cmd<'_> {
                 if status.signal() == Some(signal as i32) {
                     interrupted(signal);
                 }
-                let code = status.code().or(status.signal().map(|s| 128 + s));
-                (code.unwrap_or(1), value)
+                (crate::process::code(status), value)
             }
             Err(e) => {
                 let why = format!("{}: {e}", self.inner.get_program().to_string_lossy());
@@ -683,18 +661,10 @@ pub fn base(variable: &str, default: &str) -> Result<OsString> {
     Ok(home)
 }
 
-/// The GNOME extension that shows pending updates in the top bar.
-pub const ARCH_UPDATE: &str = "arch-update@RaphaelRochet";
-
-/// Its folder where it is installed, this user's before the system's.
-pub fn arch_update_dir() -> Option<PathBuf> {
-    let own = base("XDG_DATA_HOME", "/.local/share").ok()?;
-    let installed = |mut base: OsString| {
-        base.push(format!("/gnome-shell/extensions/{ARCH_UPDATE}"));
-        let dir = PathBuf::from(base);
-        dir.join("metadata.json").is_file().then_some(dir)
-    };
-    [own, "/usr/share".into()].into_iter().find_map(installed)
+/// The folder for temporary files.
+pub fn temporary() -> PathBuf {
+    let set = std::env::var_os("TMPDIR").filter(|dir| !dir.is_empty());
+    set.map_or_else(|| "/tmp".into(), PathBuf::from)
 }
 
 /// A folder of the operation's own, removed when the operation ends, also where a signal ends
@@ -707,8 +677,7 @@ impl Scratch {
     #[track_caller]
     pub fn new() -> Result<Scratch> {
         const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        let set = std::env::var_os("TMPDIR").filter(|dir| !dir.is_empty());
-        let within = set.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        let within = temporary();
         loop {
             let mut random = std::hash::RandomState::new().hash_one(std::process::id());
             let mut letter = || {
@@ -751,7 +720,7 @@ impl Drop for Scratch {
 /// how that one ends decides, and pacman gets to finish what it cleans up.
 fn take_signals() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let taken = crate::cli::ending(&status, &[SIGTERM, SIGHUP, SIGINT, SIGQUIT]);
+    let taken = crate::process::ending(&status, &[SIGTERM, SIGHUP, SIGINT, SIGQUIT]);
     for signal in [SIGINT, SIGQUIT] {
         if taken.contains(&signal) {
             // By the handler itself: the thread below may come after the program has ended.
@@ -899,94 +868,6 @@ fn inhibit(why: &str) {
         .spawn();
 }
 
-/// Whether pam_faillock turns the user away whatever the password is. sudo keeps that to
-/// itself, the attempts that count tell it, until `unlock_time` after the last. A `deny` of 0
-/// locks nobody, an `unlock_time` of 0 for good. A sudo without pam_faillock still takes the
-/// password, so only a refusal makes it an error.
-fn locked() -> bool {
-    let said = |program: &str, args: &[&str]| {
-        let out = Command::new(program)
-            .args(args)
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let Some(user) = said("id", &["-un"]) else {
-        return false;
-    };
-    let Some(listed) = said("faillock", &["--user", user.trim()]) else {
-        return false;
-    };
-    let mut attempts: Vec<&str> = listed.lines().filter(|l| l.ends_with(" V")).collect();
-    attempts.sort_unstable();
-    let (deny, unlock) = (
-        faillock_setting("deny", 3),
-        faillock_setting("unlock_time", 600),
-    );
-    let Some(last) = attempts.last() else {
-        return false;
-    };
-    if deny == 0 || (attempts.len() as i64) < deny {
-        return false;
-    }
-    if unlock == 0 {
-        return true;
-    }
-    let Some(last) = last.get(..19).and_then(seconds) else {
-        return false;
-    };
-    last + unlock >= jiff::Timestamp::now().as_second()
-}
-
-/// `2026-12-24 11:08:00` of this machine's clock as seconds since the epoch.
-fn seconds(local: &str) -> Option<i64> {
-    let time = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", local).ok()?;
-    let time = crate::data::zone().to_timestamp(time).ok()?;
-    Some(time.as_second())
-}
-
-/// A number pam_faillock is set to, else its default. PAM's own goes before the one of
-/// faillock.conf, and `never` is 0.
-fn faillock_setting(name: &str, default: i64) -> i64 {
-    [
-        "/etc/security/faillock.conf",
-        "/etc/pam.d/system-auth",
-        "/etc/pam.d/sudo",
-    ]
-    .iter()
-    .filter_map(|file| std::fs::read_to_string(file).ok())
-    .flat_map(|text| {
-        text.lines()
-            .filter_map(|l| set_to(l, name))
-            .collect::<Vec<_>>()
-    })
-    .next_back()
-    .unwrap_or(default)
-}
-
-/// What a line sets `name` to, before any comment: `deny = 3`, `unlock_time=never`.
-fn set_to(line: &str, name: &str) -> Option<i64> {
-    let line = line.split('#').next()?;
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    line.rmatch_indices(name).find_map(|(at, _)| {
-        if line[..at].chars().next_back().is_some_and(word) {
-            return None;
-        }
-        let value = line[at + name.len()..]
-            .trim_start()
-            .strip_prefix('=')?
-            .trim_start();
-        if value.starts_with("never") {
-            return Some(0);
-        }
-        let digits = value.len() - value.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        value[..digits].parse().ok()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1005,36 +886,5 @@ mod tests {
             shown(&command),
             r"curl --write-out $'\n%{http_code}' $'\t' $'it\'s\001\302\205\\'"
         );
-    }
-
-    #[test]
-    fn a_setting_of_faillock_is_read_before_a_comment_and_as_a_whole_word() {
-        assert_eq!(set_to("deny = 5", "deny"), Some(5));
-        assert_eq!(
-            set_to(
-                "auth required pam_faillock.so preauth deny=4 unlock_time=never",
-                "deny"
-            ),
-            Some(4)
-        );
-        assert_eq!(
-            set_to(
-                "auth required pam_faillock.so unlock_time=never",
-                "unlock_time"
-            ),
-            Some(0)
-        );
-        assert_eq!(set_to("# deny = 3", "deny"), None);
-        assert_eq!(set_to("even_deny_root", "deny"), None);
-        assert_eq!(set_to("root_unlock_time = 900", "unlock_time"), None);
-    }
-
-    #[test]
-    fn the_time_of_an_attempt_is_read_on_this_clock() {
-        let now = jiff::Timestamp::now();
-        let local = now.to_zoned_datetime(crate::data::zone().clone());
-        let text = local.strftime("%Y-%m-%d %H:%M:%S").to_string();
-        assert_eq!(seconds(&text), Some(now.as_second()));
-        assert_eq!(seconds("When                Type"), None);
     }
 }

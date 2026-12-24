@@ -2,7 +2,7 @@
 //! its area. The program runs one as `system-manager op <area> <name>`, a process of its own, so
 //! a time limit, an interrupt and a terminal reach it alone.
 
-mod aur;
+pub mod aur;
 pub mod cleanup;
 pub mod desktop;
 pub mod exec;
@@ -14,6 +14,7 @@ pub mod packages;
 pub mod pacnew;
 pub mod repair;
 pub mod services;
+mod sudo;
 pub mod system;
 pub mod upgrade;
 
@@ -476,7 +477,7 @@ mod tests {
         for op in all() {
             for package in op.operation.needs {
                 assert!(
-                    crate::data::features::package(package).is_some(),
+                    crate::ops::features::package(package).is_some(),
                     "{op} needs {package}, which features does not declare"
                 );
             }

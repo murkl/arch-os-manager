@@ -20,14 +20,13 @@ pub use app::App;
 pub use draw::card;
 pub use fetch::settle;
 pub use style::Style;
-pub use target::Target;
+pub use target::{PAGES, Target, commands};
 
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::data::cleanup::Plan;
-use crate::data::features::Features;
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
 use crate::data::mirrors::Mirrors;
@@ -37,6 +36,7 @@ use crate::data::services::Service;
 use crate::data::system::System;
 use crate::data::updates::Pending;
 use crate::data::usage::Usage;
+use crate::ops::features::Features;
 use crate::ops::{self, Op};
 use crate::run::{self, Failure};
 use crate::settings::Settings;

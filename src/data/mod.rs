@@ -3,7 +3,6 @@
 
 pub mod aur;
 pub mod cleanup;
-pub mod features;
 pub mod firmware;
 pub mod journal;
 pub mod mirrors;

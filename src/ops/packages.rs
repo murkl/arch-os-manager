@@ -178,16 +178,6 @@ fn info(cx: &mut Cx, args: &[String]) -> Result {
     }
 }
 
-/// The package caches as pacman.conf names them, each without a slash at its end.
-fn caches(cx: &Cx) -> Vec<String> {
-    let (dirs, _) = cx.cmd("pacman-conf", ["CacheDir"]).said();
-    let named = |dir: &str| {
-        let dir = dir.trim_matches([' ', '\t']);
-        dir.strip_suffix('/').unwrap_or(dir).to_string()
-    };
-    dirs.split_terminator('\n').map(named).collect()
-}
-
 /// The package files of `name` in a cache, by name, each signature left out.
 fn cached(dir: &str, name: &str) -> Vec<String> {
     let start = format!("{dir}/{name}-");
@@ -267,7 +257,7 @@ fn versions(cx: &mut Cx, args: &[String]) -> Result {
             });
         }
     };
-    for dir in caches(cx) {
+    for dir in cx.configured("CacheDir").0 {
         for file in cached(&dir, name) {
             note(true, file);
         }
@@ -292,16 +282,9 @@ fn versions(cx: &mut Cx, args: &[String]) -> Result {
     }
     let mut versions = Vec::new();
     if !found.is_empty() {
-        // pacsort orders the lines by the version each starts with.
-        let line = |found: &Version| {
-            let place = if found.cached { "cache" } else { "archive" };
-            format!("{}\t{place}\t{}\n", found.version, found.location)
-        };
-        let lines: String = found.values().map(line).collect();
-        let newest_first = ["--reverse", "--separator", "\t", "--key", "1"];
-        let sorted = cx.cmd("pacsort", newest_first).filtered(&lines)?;
-        let ordered = sorted.lines().filter_map(|line| line.split('\t').next());
-        versions.extend(ordered.filter_map(|version| found.remove(version)));
+        let lines: String = found.keys().map(|version| format!("{version}\n")).collect();
+        let sorted = cx.cmd("pacsort", ["--reverse"]).filtered(&lines)?;
+        versions.extend(sorted.lines().filter_map(|version| found.remove(version)));
     }
     VERSIONS.tell(&Versions {
         versions,
@@ -356,9 +339,6 @@ fn pkgbuild(cx: &mut Cx, args: &[String]) -> Result {
     let Some(clone) = aur::clone(cx, &work, arg(args, 0)?, "") else {
         return exit(10);
     };
-    if !Path::new(&clone).is_dir() {
-        return Err(clone).or_fail("no folder");
-    }
     let commit = cx.cmd("git", ["rev-parse", "HEAD"]).within(&clone).out()?;
     tell!("commit\t{commit}");
     let mut found = Vec::new();
@@ -496,7 +476,7 @@ fn offered(cx: &Cx, file: &str) -> bool {
         return true;
     }
     let folder = file.rsplit_once('/').map_or(file, |(folder, _)| folder);
-    caches(cx).iter().any(|dir| dir == folder)
+    cx.configured("CacheDir").0.iter().any(|dir| dir == folder)
 }
 
 #[cfg(test)]
