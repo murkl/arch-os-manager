@@ -1,17 +1,31 @@
 //! The one place that starts programs for an operation, and what every operation shares: its
 //! events on fd 3, the lock and the inhibitor of a run, and sudo with the password held.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Write;
-use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::MetadataExt;
+use std::hash::BuildHasher;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::Location;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use signal_hook::consts::SIGINT;
 
 use super::Area;
+
+/// The programs of the operation that run now.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// An interrupt came while one of them ran.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// The scratch folders there are, which go where a signal ends the operation.
+static SCRATCH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 pub type Result<T = ()> = std::result::Result<T, Fail>;
 
@@ -91,9 +105,10 @@ pub struct Cx {
     trace: Trace,
     /// sudo took the password, so makepkg asks it the same way.
     elevated: bool,
-    /// Whether tools prompt, as with verbose output. Else an operation spares each prompt with
-    /// the tool's flag.
-    pub asks: bool,
+    /// Whether tools prompt, as with verbose output.
+    asks: bool,
+    /// The diff tool chosen in the settings, empty for none.
+    diff: String,
     /// Kept while the operation lives, and by no program it starts.
     _lock: Option<File>,
 }
@@ -106,12 +121,14 @@ impl Cx {
         // Ignored, not handled, so every program of the run inherits it: sudo passes pacman no
         // hangup.
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+        take_signals();
         let env = |name| std::env::var(name).unwrap_or_default();
         let mut cx = Cx {
             events: owned(3).map(File::from),
             trace: Trace::Off,
             elevated: false,
             asks: env("SM_TERMINAL") == "on",
+            diff: env("SM_DIFF"),
             _lock: None,
         };
         let run = env("SM_RUN");
@@ -185,7 +202,11 @@ impl Cx {
         args: impl IntoIterator<Item = S>,
     ) -> Cmd<'_> {
         let mut inner = Command::new(program);
-        inner.args(args).env_remove("SM_PASSWORD");
+        // Every tool answers in the words the operations read.
+        inner
+            .args(args)
+            .env("LC_ALL", "C.UTF-8")
+            .env_remove("SM_PASSWORD");
         if self.elevated {
             // makepkg else runs pacman through `sudo -k`, which asks each time.
             inner.env("PACMAN_AUTH", "sudo");
@@ -194,6 +215,8 @@ impl Cx {
             cx: self,
             inner,
             allowed: &[],
+            quiet: false,
+            merged: false,
         }
     }
 
@@ -207,9 +230,51 @@ impl Cx {
         self.cmd("sudo", std::iter::once(program.into()).chain(args))
     }
 
+    /// The flags that spare a tool's prompts, unless it may ask.
+    pub fn unasked(&self, flags: &'static [&'static str]) -> &'static [&'static str] {
+        if self.asks { &[] } else { flags }
+    }
+
+    /// The diff tool chosen in the settings, empty for none.
+    pub fn diff(&self) -> &str {
+        &self.diff
+    }
+
+    /// Runs what takes the terminal of the run, which the runtime shows from the line
+    /// `terminal on` on fd 3 until `terminal off`.
+    pub fn on_terminal<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.event("terminal\ton");
+        let done = work();
+        self.event("terminal\toff");
+        done
+    }
+
     /// The phase a run is in. The sentence for it is in the operation's steps.
     pub fn step(&self, key: &str) {
         self.event(&format!("step\t{key}"));
+    }
+
+    /// Names what a run found, for what may come after it.
+    pub fn found(&self, name: &str) {
+        self.event(&format!("found\t{name}"));
+    }
+
+    /// Whether the package lists are newer than the system, as after an update that broke off:
+    /// pacman -S would then mix versions. A package it ignores stays as it is. pacman ends with
+    /// 1 when nothing is pending, so only what it lists counts.
+    pub fn behind(&self) -> bool {
+        let (pending, _) = self.cmd("pacman", ["-Qu"]).said();
+        let counts = |line: &str| !line.is_empty() && !line.ends_with(" [ignored]");
+        pending.split('\n').any(counts)
+    }
+
+    /// Whether a package is being built. An AUR helper builds in one folder per package and
+    /// clears it first, so a second build of it breaks the first, and it holds no lock while
+    /// makepkg runs. pgrep ends with 1 when nothing matches.
+    #[track_caller]
+    pub fn building(&self) -> Result<bool> {
+        let built = self.cmd("pgrep", ["-x", "makepkg"]).mute().allow(&[1]);
+        Ok(built.code()? == 0)
     }
 
     fn event(&self, line: &str) {
@@ -238,6 +303,8 @@ pub struct Cmd<'a> {
     cx: &'a Cx,
     inner: Command,
     allowed: &'static [i32],
+    quiet: bool,
+    merged: bool,
 }
 
 impl Cmd<'_> {
@@ -247,31 +314,79 @@ impl Cmd<'_> {
         self
     }
 
-    /// Without what it says on stderr.
+    /// Without what it says on stderr, a program that is not there included.
     pub fn quiet(mut self) -> Self {
         self.inner.stderr(Stdio::null());
+        self.quiet = true;
+        self
+    }
+
+    /// Without what it prints.
+    pub fn mute(mut self) -> Self {
+        self.inner.stdout(Stdio::null());
+        self
+    }
+
+    /// With what it says on stderr among what `out` and `said` return, in the order it came.
+    pub fn merged(mut self) -> Self {
+        self.merged = true;
+        self
+    }
+
+    /// In the person's language, for a program the person works in.
+    pub fn localized(mut self) -> Self {
+        self.inner.env_remove("LC_ALL");
+        self
+    }
+
+    /// With `fd` at `number` in the program, as `4>file` puts it in a shell.
+    pub fn fd(mut self, number: RawFd, fd: OwnedFd) -> Self {
+        // SAFETY: between fork and exec it only duplicates the fd, which is async-signal-safe,
+        // and the command keeps the fd open until then.
+        unsafe {
+            self.inner
+                .pre_exec(move || crate::script::attach(&[(fd.as_raw_fd(), number)]))
+        };
         self
     }
 
     /// Runs it on the terminal or the pipes of the operation. Any code not allowed fails.
     #[track_caller]
-    pub fn run(mut self) -> Result {
+    pub fn run(self) -> Result {
+        self.code().map(drop)
+    }
+
+    /// As `run`, and returns the code it ended with.
+    #[track_caller]
+    pub fn code(mut self) -> Result<i32> {
         let at = Location::caller();
         let (code, ()) = self.start(|inner| inner.status().map(|s| (s, ())));
-        self.checked(code, at)
+        self.checked(code, at)?;
+        Ok(code)
     }
 
     /// Runs it and returns what it printed, without the line breaks at the end.
     #[track_caller]
-    pub fn out(mut self) -> Result<String> {
+    pub fn out(self) -> Result<String> {
+        let (text, ended) = self.said();
+        ended.map(|_| text)
+    }
+
+    /// As `out`, with the code it ended with apart, for where what it printed holds either way.
+    #[track_caller]
+    pub fn said(mut self) -> (String, Result<i32>) {
         let at = Location::caller();
+        let merged = self.merged;
         let (code, out) = self.start(|inner| {
+            if merged {
+                return on_one_pipe(inner);
+            }
             let out = inner.stdout(Stdio::piped()).spawn()?.wait_with_output()?;
             Ok((out.status, out.stdout))
         });
-        self.checked(code, at)?;
         let text = String::from_utf8_lossy(&out);
-        Ok(text.trim_end_matches('\n').to_string())
+        let text = text.trim_end_matches('\n').to_string();
+        (text, self.checked(code, at).map(|()| code))
     }
 
     /// The code it ends with, for a condition.
@@ -288,16 +403,26 @@ impl Cmd<'_> {
     /// with 127, as in a shell.
     fn start<T: Default>(
         &mut self,
-        wait: impl FnOnce(&mut Command) -> std::io::Result<(std::process::ExitStatus, T)>,
+        wait: impl FnOnce(&mut Command) -> std::io::Result<(ExitStatus, T)>,
     ) -> (i32, T) {
         self.cx.traced(&shown(&self.inner));
-        match wait(&mut self.inner) {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        let ended = wait(&mut self.inner);
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        match ended {
             Ok((status, value)) => {
+                // A program that took the interrupt and went on to its end decides by its
+                // code. One that died of it takes the operation with it.
+                if INTERRUPTED.swap(false, Ordering::SeqCst) && status.signal() == Some(SIGINT) {
+                    end_by(SIGINT);
+                }
                 let code = status.code().or(status.signal().map(|s| 128 + s));
                 (code.unwrap_or(1), value)
             }
             Err(e) => {
-                eprintln!("{}: {e}", self.inner.get_program().to_string_lossy());
+                if !self.quiet {
+                    eprintln!("{}: {e}", self.inner.get_program().to_string_lossy());
+                }
                 (127, T::default())
             }
         }
@@ -313,6 +438,18 @@ impl Cmd<'_> {
             command: shown(&self.inner),
         })
     }
+}
+
+/// Runs a command with stdout and stderr on one pipe and returns what came through it.
+fn on_one_pipe(command: &mut Command) -> std::io::Result<(ExitStatus, Vec<u8>)> {
+    let (mut reader, writer) = std::io::pipe()?;
+    let mut child = command.stdout(writer.try_clone()?).stderr(writer).spawn()?;
+    // The command holds its ends of the pipe until it gets others, and the pipe ends with the
+    // last of them.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out)?;
+    Ok((child.wait()?, out))
 }
 
 /// A command as a shell would read it back.
@@ -346,6 +483,105 @@ pub fn read(path: &str) -> Result<String> {
     std::fs::read(path)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .or_fail(path)
+}
+
+/// The folder a variable of the XDG base directories names, else `default` in the home folder:
+/// `base("XDG_CACHE_HOME", "/.cache")`.
+#[track_caller]
+pub fn base(variable: &str, default: &str) -> Result<OsString> {
+    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(folder) = set(variable) {
+        return Ok(folder);
+    }
+    let mut home = set("HOME").ok_or("not set").or_fail("HOME")?;
+    home.push(default);
+    Ok(home)
+}
+
+/// The GNOME extension that shows pending updates in the top bar.
+pub const ARCH_UPDATE: &str = "arch-update@RaphaelRochet";
+
+/// Its folder where it is installed, this user's before the system's.
+pub fn arch_update_dir() -> Option<PathBuf> {
+    let own = base("XDG_DATA_HOME", "/.local/share").ok()?;
+    let installed = |mut base: OsString| {
+        base.push(format!("/gnome-shell/extensions/{ARCH_UPDATE}"));
+        let dir = PathBuf::from(base);
+        dir.join("metadata.json").is_file().then_some(dir)
+    };
+    [own, "/usr/share".into()].into_iter().find_map(installed)
+}
+
+/// A folder of the operation's own, removed when the operation ends, also where a signal ends
+/// it.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A new one among the temporary files, which only this user enters, as `mktemp -d` makes
+    /// it. The name is taken only where nothing has it, so nobody else can lay it out before.
+    #[track_caller]
+    pub fn new() -> Result<Scratch> {
+        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let set = std::env::var_os("TMPDIR").filter(|dir| !dir.is_empty());
+        let within = set.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+        loop {
+            let mut random = std::hash::RandomState::new().hash_one(std::process::id());
+            let mut letter = || {
+                let letter = LETTERS[(random % 62) as usize];
+                random /= 62;
+                char::from(letter)
+            };
+            let name: String = (0..10).map(|_| letter()).collect();
+            let dir = within.join(format!("tmp.{name}"));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                made => {
+                    made.or_fail(dir.display())?;
+                    SCRATCH.lock().unwrap().push(dir.clone());
+                    return Ok(Scratch(dir));
+                }
+            }
+        }
+    }
+
+    /// The path of a file in it.
+    pub fn file(&self, name: &str) -> String {
+        self.0.join(name).display().to_string()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Takes the signals that end an operation, where the program was not started to ignore them.
+/// An interrupt at the terminal reaches the program in the foreground too, so while one runs,
+/// how that one ends decides, and pacman gets to finish what it cleans up.
+fn take_signals() {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let Ok(mut signals) = signal_hook::iterator::Signals::new(crate::cli::ending(&status)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            if signal == SIGINT && RUNNING.load(Ordering::SeqCst) > 0 {
+                INTERRUPTED.store(true, Ordering::SeqCst);
+                continue;
+            }
+            end_by(signal);
+        }
+    });
+}
+
+/// Ends the operation as the signal does, its scratch folders removed first.
+fn end_by(signal: i32) -> ! {
+    for dir in SCRATCH.lock().unwrap().iter() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let _ = signal_hook::low_level::emulate_default_handler(signal);
+    std::process::exit(128 + signal);
 }
 
 /// The fd the program got at `number`, kept from every program started here. None where it got

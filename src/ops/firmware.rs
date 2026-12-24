@@ -46,7 +46,7 @@ fn update(cx: &mut Cx, _: &[String]) -> Result {
         return exit(10);
     }
     cx.step("update");
-    let yes: &[&str] = if cx.asks { &[] } else { &["--assume-yes"] };
+    let yes = cx.unasked(&["--assume-yes"]);
     let checks = ["--no-reboot-check", "--no-unreported-check"];
     let args = ["update"].iter().chain(yes).chain(&checks);
     cx.sudo("fwupdmgr", args).allow(&[2]).run()

@@ -221,7 +221,7 @@ fn end_on_signals() {
 /// job control starts a background command so for the interrupt, `nohup` for the hang-up, and a
 /// handler would take that away. A status that does not tell leaves all as they are.
 /// `man 5 proc_pid_status`
-fn ending(status: &str) -> Vec<i32> {
+pub(crate) fn ending(status: &str) -> Vec<i32> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
     let Some(ignored) = ignored.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok()) else {

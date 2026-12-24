@@ -1,0 +1,205 @@
+//! The .pacnew and .pacsave files pacman left beside a changed configuration.
+
+use std::path::Path;
+
+use super::exec::{OrFail, Scratch, arg, which};
+use super::{Area, Cx, Operation, Result, exit};
+
+pub static AREA: Area = Area {
+    errors: &[
+        (10, "Files not comparable"),
+        (11, "Configuration update not found"),
+        (12, "Nothing merged\nThe new version stays pending.\n"),
+        (
+            13,
+            "Merged configuration invalid\nvisudo check failed. Nothing changed.\n",
+        ),
+        (14, "Merge required"),
+        (15, "Diff tool not installed"),
+    ],
+    ..Area::new(
+        "pacnew",
+        &[
+            Operation::new("list", "Finding configuration updates", list),
+            Operation::new("diff", "Comparing the configuration", diff),
+            Operation {
+                sudo: true,
+                steps: &[("snapshot", "Taking a snapshot")],
+                ..Operation::new("take", "Applying the configuration update", take)
+            },
+            Operation {
+                sudo: true,
+                ..Operation::new("keep", "Applying the configuration update", keep)
+            },
+            Operation {
+                sudo: true,
+                steps: &[("snapshot", "Taking a snapshot")],
+                ..Operation::new("merge", "Merging the configuration", merge)
+            },
+        ],
+    )
+};
+
+/// An account database or sudoers as packaged locks the people out who are in the own one, so
+/// it is merged only.
+const MERGE_ONLY: [&str; 5] = [
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+];
+
+/// The configuration a .pacnew or .pacsave file lies beside.
+fn configuration(file: &str) -> &str {
+    file.rfind(".pac").map_or(file, |at| &file[..at])
+}
+
+fn list(cx: &mut Cx, _: &[String]) -> Result {
+    cx.cmd("pacdiff", ["--output"]).run()
+}
+
+/// diff ends with 1 when the files differ, 2 when one cannot be read. A .pacsave whose
+/// configuration is gone compares to nothing.
+fn diff(cx: &mut Cx, args: &[String]) -> Result {
+    let file = arg(args, 0)?;
+    if !Path::new(file).exists() {
+        return exit(10);
+    }
+    let compared = ["--unified", "--new-file", "--", configuration(file), file];
+    match cx.cmd("diff", compared).status() {
+        0 | 1 => Ok(()),
+        _ => exit(10),
+    }
+}
+
+/// The new version in place of the current one.
+fn take(cx: &mut Cx, args: &[String]) -> Result {
+    let file = arg(args, 0)?;
+    pending(cx, file)?;
+    let target = configuration(file);
+    if MERGE_ONLY.contains(&target) {
+        return exit(14);
+    }
+    snapshot(cx, target)?;
+    cx.sudo("mv", ["-f", "--", file, target]).run()
+}
+
+/// The current one stays, the new version goes.
+fn keep(cx: &mut Cx, args: &[String]) -> Result {
+    let file = arg(args, 0)?;
+    pending(cx, file)?;
+    cx.sudo("rm", ["-f", "--", file]).run()
+}
+
+/// The diff tool runs as the user on copies, so it opens on Wayland and never edits as root, in
+/// the person's language. What is saved on the left goes into the configuration, which keeps its
+/// owner and mode.
+fn merge(cx: &mut Cx, args: &[String]) -> Result {
+    let file = arg(args, 0)?;
+    pending(cx, file)?;
+    let target = configuration(file);
+    if !cx.sudo("test", ["-e", target]).ok() {
+        return exit(10);
+    }
+    let work = Scratch::new()?;
+    let (current, new, before) = (work.file("current"), work.file("new"), work.file("before"));
+    let user = rustix::process::geteuid().as_raw().to_string();
+    let group = rustix::process::getegid().as_raw().to_string();
+    for (from, copy) in [(target, &current), (file, &new)] {
+        let own = ["-m", "0600", "-o", &user, "-g", &group, "--", from, copy];
+        cx.sudo("install", own).run()?;
+    }
+    std::fs::copy(&current, &before).or_fail(&before)?;
+    diff_tool(cx, &current, &new)?;
+    // A copy the tool took away counts as changed, and installing it then fails.
+    if let (Ok(merged), Ok(before)) = (std::fs::read(&current), std::fs::read(&before))
+        && merged == before
+    {
+        return exit(12);
+    }
+    // sudo refuses to start with a sudoers that does not parse.
+    let sudoers = target.ends_with("/sudoers") || target.contains("/sudoers.d/");
+    let check = ["--check", "--file", &current];
+    if sudoers && !cx.sudo("visudo", check).mute().ok() {
+        return exit(13);
+    }
+    // The snapshot comes only now, where something changes.
+    snapshot(cx, target)?;
+    replace(cx, target, &current)?;
+    cx.sudo("rm", ["-f", "--", file]).run()
+}
+
+/// Writes the merged copy beside the configuration with its owner and mode, then renames it
+/// over it, so nothing reads half a configuration. Its folder may be closed to the user. A link
+/// gives the owner and mode of its target, its own mode is 777.
+fn replace(cx: &Cx, target: &str, merged: &str) -> Result {
+    let meta = cx
+        .sudo("stat", ["-L", "-c", "%a %u %g", "--", target])
+        .out()?;
+    let mut meta = meta.split_whitespace();
+    let mut next = || meta.next().unwrap_or_default();
+    let as_before = ["-m", next(), "-o", next(), "-g", next()];
+    let beside = format!("{target}.sm-new");
+    let copy = ["--", merged, &beside];
+    cx.sudo("install", as_before.into_iter().chain(copy))
+        .run()?;
+    cx.sudo("mv", ["-f", "--", &beside, target]).run()
+}
+
+/// The diff tool chosen in the settings. Vim takes the terminal of the run.
+fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
+    match cx.diff() {
+        "meld" => cx.cmd("meld", [current, new]).localized().run(),
+        "kdiff3" => {
+            let saved = [current, new, "-o", current];
+            cx.cmd("kdiff3", saved).localized().run()
+        }
+        "vim" => cx.on_terminal(|| cx.cmd("vim", ["-d", current, new]).localized().run()),
+        _ => exit(15),
+    }
+}
+
+/// Where snapper keeps the root, a snapshot holds the configuration before it changes, pruned
+/// by snapper's own number limit, so nothing is left beside it.
+fn snapshot(cx: &Cx, target: &str) -> Result {
+    if which("snapper").is_none() || !Path::new("/etc/snapper/configs/root").exists() {
+        return Ok(());
+    }
+    cx.step("snapshot");
+    let description = format!("system-manager: {target}");
+    let create = ["-c", "root", "create", "--cleanup-algorithm", "number"];
+    let described = ["--description", &description];
+    cx.sudo("snapper", create.into_iter().chain(described))
+        .run()
+}
+
+/// Nothing but what pacdiff lists right now is ever moved or removed.
+fn pending(cx: &Cx, file: &str) -> Result {
+    let listed = cx.cmd("pacdiff", ["--output"]).out()?;
+    if listed.split('\n').any(|line| line == file) {
+        return Ok(());
+    }
+    exit(11)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MERGE_ONLY, configuration};
+
+    /// Until the scripts are gone, the list is the one their test reads.
+    #[test]
+    fn what_is_merged_only_is_what_the_file_names() {
+        let file = include_str!("../../scripts/data/pacnew-merge-only");
+        assert_eq!(MERGE_ONLY.to_vec(), file.lines().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_configuration_is_named_without_the_last_ending_of_pacman() {
+        assert_eq!(configuration("/etc/pacman.conf.pacnew"), "/etc/pacman.conf");
+        assert_eq!(configuration("/etc/fstab.pacsave"), "/etc/fstab");
+        assert_eq!(configuration("/etc/a.pacsave.1"), "/etc/a");
+        assert_eq!(configuration("/etc/a.pacnew.pacsave"), "/etc/a.pacnew");
+        assert_eq!(configuration("/etc/hosts"), "/etc/hosts");
+    }
+}

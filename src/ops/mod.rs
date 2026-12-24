@@ -2,9 +2,13 @@
 //! its area. The program runs one as `system-manager op <area> <name>`, a process of its own, so
 //! a time limit, an interrupt and a terminal reach it alone.
 
+mod cleanup;
+mod desktop;
 pub mod exec;
 mod firmware;
 mod mirrors;
+mod pacnew;
+mod repair;
 mod services;
 mod system;
 
@@ -78,8 +82,12 @@ impl Area {
 }
 
 pub static AREAS: &[&Area] = &[
+    &cleanup::AREA,
+    &desktop::AREA,
     &firmware::AREA,
     &mirrors::AREA,
+    &pacnew::AREA,
+    &repair::AREA,
     &services::AREA,
     &system::AREA,
 ];

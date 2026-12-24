@@ -344,7 +344,7 @@ fn command(op: Op, args: &[String]) -> Result<Command, String> {
 /// Puts each fd at its number in the child: 3 where lib.sh writes its events, 4 and 5 where it
 /// reads the password. Each goes above them all first, so none is overwritten before it moved.
 /// Runs between fork and exec, so at most three and nothing allocated.
-fn attach(fds: &[(RawFd, RawFd)]) -> std::io::Result<()> {
+pub(crate) fn attach(fds: &[(RawFd, RawFd)]) -> std::io::Result<()> {
     let mut moved = [(-1, -1); 3];
     // SAFETY: the fds stay open in the parent until spawn returns, and the numbers are ours to
     // replace in the child.
