@@ -26,8 +26,8 @@ pub enum Event {
 /// What waits to be typed at most. More is dropped: the program does not read.
 const INPUT: usize = 64;
 
-/// Programs started that have not ended. The process outlives them, since an operation writes
-/// its events and output to pipes only this process reads, and dies at the next write without it.
+/// Programs started that have not ended. The process outlives them, since only it reads what
+/// they write, and a program such as pacman may die at a write nobody reads.
 static LIVE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// Whether a program started here still runs.

@@ -442,14 +442,7 @@ for fd in 3 4 5; do
 done
 echo looked >>"${0%/bin/*}/calls""#;
     sandbox.stand_in("systemd-inhibit", held);
-    // Nobody waits for the inhibitor, so what takes the password waits until it has looked.
-    sandbox.stand_in(
-        "sudo",
-        r#"for _ in {1..40}; do
-    if /usr/bin/grep -qx looked "${0%/bin/*}/calls"; then exit 0; fi
-    /usr/bin/sleep 0.05
-done"#,
-    );
+    sandbox.stand_in("sudo", LOOKED);
     let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
     let ran = sandbox.op_given("system validate", &env, "secret\n");
     assert_eq!(ran.code, Some(0));
@@ -461,6 +454,107 @@ done"#,
         .collect();
     assert_eq!(held, Vec::<&String>::new());
 }
+
+#[test]
+fn an_interrupt_that_ends_a_program_always_ends_the_operation() {
+    // All laid out first: a stand-in still open for writing in a process just started is busy.
+    let laid_out = |at| {
+        let sandbox = Sandbox::new(&format!("interrupt-at-once-{at}"));
+        sandbox.configured();
+        sandbox.file("db/db.lck", "");
+        sandbox.stand_in("sudo", r#"exec /usr/bin/kill -INT "$PPID" $$"#);
+        sandbox
+    };
+    let sandboxes: Vec<Sandbox> = (0..48).map(laid_out).collect();
+    // Lost where the operation is faster than its own handler, so many run at once.
+    let interrupted = |sandbox: &Sandbox| {
+        let ran = |_| sandbox.op("repair run", &[]);
+        let went_on = |ran: &Outcome| ran.code.is_some();
+        (0..8).map(ran).filter(went_on).collect::<Vec<_>>()
+    };
+    let went_on: Vec<Outcome> = std::thread::scope(|scope| {
+        let start = |sandbox| scope.spawn(move || interrupted(sandbox));
+        let running: Vec<_> = sandboxes.iter().map(start).collect();
+        running
+            .into_iter()
+            .flat_map(|run| run.join().unwrap())
+            .collect()
+    });
+    assert!(went_on.is_empty(), "{went_on:#?}");
+}
+
+#[test]
+fn a_lock_whose_holder_is_unknown_stays() {
+    let sandbox = Sandbox::new("lock-unknown");
+    sandbox.configured();
+    sandbox.file("db/db.lck", "");
+    sandbox.stand_in("sudo", "exit 137");
+    let ran = sandbox.op("repair run", &[]);
+    assert_eq!((ran.code, ran.calls.len()), (Some(1), 2), "{:?}", ran.calls);
+    assert_eq!(ran.events, ["fail\t137"]);
+}
+
+#[test]
+fn a_quit_ends_the_operation_and_leaves_nothing() {
+    let mut sandbox = Sandbox::new("quit");
+    let env = aur_package(&mut sandbox, "echo a >PKGBUILD; commit");
+    // bash ignores it, a program it gives way to does not.
+    let quit = r#"kill -QUIT "$PPID"
+(/usr/bin/sleep 0.2; kill -QUIT $$) &
+exec /usr/bin/sleep 5"#;
+    sandbox.stand_in("git", quit);
+    let ran = sandbox.op("packages pkgbuild foo", &with(&env, &[]));
+    assert_eq!(ran.code, Some(131));
+    assert_eq!(sandbox.tree(), []);
+}
+
+/// The end of a pipe nobody reads.
+fn unread() -> std::io::PipeWriter {
+    std::io::pipe().unwrap().1
+}
+
+#[test]
+fn an_answer_nobody_reads_leaves_nothing() {
+    let mut sandbox = Sandbox::new("unread");
+    let env = aur_package(&mut sandbox, "echo a >PKGBUILD; commit");
+    let mut command = sandbox.command(&as_program("packages pkgbuild foo"), &with(&env, &[]), "");
+    let ended = command.stdout(unread()).status().unwrap();
+    assert_eq!(ended.code(), Some(141));
+    assert_eq!(sandbox.tree(), []);
+}
+
+#[test]
+fn a_terminal_that_is_gone_stops_no_operation() {
+    let sandbox = Sandbox::new("terminal-gone");
+    sandbox.stand_in("sudo", "exit 0");
+    let list = sandbox.file("list", "Server = https://example.org/$repo\n");
+    let op = as_program(&format!("mirrors save {}", list.display()));
+    let env = [("SM_RUN", "Test"), ("SM_TERMINAL", "on")];
+    let ended = sandbox.command(&op, &env, "").stderr(unread()).status();
+    assert_eq!(ended.unwrap().code(), Some(0));
+    let calls = std::fs::read_to_string(sandbox.path("calls")).unwrap();
+    assert_eq!(calls.lines().filter(|c| c.starts_with("sudo ")).count(), 2);
+}
+
+#[test]
+fn an_interrupt_does_not_reach_the_inhibitor() {
+    let sandbox = Sandbox::new("inhibitor-group");
+    let group = r#"if [ "$1" = --list ]; then exit 0; fi
+read -r _ _ _ _ group _ <"/proc/$$/stat"
+if [ "$group" = $$ ]; then echo apart >>"${0%/bin/*}/calls"; fi
+echo looked >>"${0%/bin/*}/calls""#;
+    sandbox.stand_in("systemd-inhibit", group);
+    sandbox.stand_in("sudo", LOOKED);
+    let ran = sandbox.op("system validate", RUN);
+    assert!(ran.calls.iter().any(|call| call == "looked"));
+    assert!(ran.calls.iter().any(|call| call == "apart"));
+}
+
+/// Waits for the inhibitor, for which nobody else waits, to have looked.
+const LOOKED: &str = r#"for _ in {1..40}; do
+    if /usr/bin/grep -qx looked "${0%/bin/*}/calls"; then exit 0; fi
+    /usr/bin/sleep 0.05
+done"#;
 
 /// What a stand-in notes about how it was started.
 const STARTED: &str = r#"

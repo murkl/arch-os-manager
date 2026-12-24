@@ -11,20 +11,20 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{FlockOperation, Mode, OFlags};
-use signal_hook::consts::SIGINT;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
 use super::Op;
 
 /// The programs of the operation that run now.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
-/// An interrupt came while one of them ran.
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// The interrupt or quit the terminal sent, 0 for none.
+static INTERRUPTED: AtomicUsize = AtomicUsize::new(0);
 
 /// The scratch folders there are, which go where a signal ends the operation.
 static SCRATCH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -58,6 +58,7 @@ pub fn answer(line: std::fmt::Arguments) {
 /// What an operation answers, as it is. Ends it where nobody reads any more.
 pub fn pass(bytes: &[u8]) {
     if std::io::stdout().lock().write_all(bytes).is_err() {
+        let _kept = clear();
         std::process::exit(141);
     }
 }
@@ -67,6 +68,16 @@ macro_rules! tell {
     ($($line:tt)*) => { $crate::ops::exec::answer(format_args!($($line)*)) };
 }
 pub(crate) use tell;
+
+/// A line for the person, on a terminal that may be gone.
+pub fn note(line: std::fmt::Arguments) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+macro_rules! say {
+    ($($line:tt)*) => { $crate::ops::exec::note(format_args!($($line)*)) };
+}
+pub(crate) use say;
 
 /// Turns what the system refused into the failure of the operation, named by `what`.
 pub trait OrFail<T> {
@@ -78,7 +89,7 @@ impl<T, E: std::fmt::Display> OrFail<T> for std::result::Result<T, E> {
     fn or_fail(self, what: impl std::fmt::Display) -> Result<T> {
         let at = Location::caller();
         self.map_err(|e| {
-            eprintln!("{what}: {e}");
+            say!("{what}: {e}");
             Fail::Failed {
                 code: 1,
                 at,
@@ -209,7 +220,7 @@ impl Cx {
         if !taken {
             self.event("refused");
             if locked() {
-                eprintln!("account locked by pam_faillock");
+                say!("account locked by pam_faillock");
                 return exit(1);
             }
         } else {
@@ -223,7 +234,7 @@ impl Cx {
                 .stderr(Stdio::null())
                 .spawn();
             if let Err(e) = spawned {
-                eprintln!("sudo-renew: {e}");
+                say!("sudo-renew: {e}");
             }
         }
         self.elevated = true;
@@ -368,7 +379,7 @@ impl Cx {
     fn traced(&self, command: &str) {
         match self.trace {
             Trace::Off => {}
-            Trace::Terminal => eprintln!("\n\x1b[1;36m$\x1b[0m {command}"),
+            Trace::Terminal => say!("\n\x1b[1;36m$\x1b[0m {command}"),
             Trace::Events => self.event(&format!("cmd\t{command}")),
         }
     }
@@ -557,24 +568,32 @@ impl Cmd<'_> {
             self.cx.event("terminal\ton");
         }
         self.cx.traced(&shown(&self.inner));
-        RUNNING.fetch_add(1, Ordering::SeqCst);
+        // Held for good by an end that has begun, so nothing starts behind it.
+        drop(SCRATCH.lock());
+        if RUNNING.fetch_add(1, Ordering::SeqCst) == 0 {
+            // One that came between two programs.
+            interrupted(INTERRUPTED.load(Ordering::SeqCst));
+        }
         let ended = wait(&mut self.inner);
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        let signal = match RUNNING.fetch_sub(1, Ordering::SeqCst) {
+            1 => INTERRUPTED.swap(0, Ordering::SeqCst),
+            _ => INTERRUPTED.load(Ordering::SeqCst),
+        };
         let ended = match ended {
             Ok((status, value)) => {
                 // A program that took the interrupt and went on to its end decides by its
                 // code. One that died of it takes the operation with it.
-                if INTERRUPTED.swap(false, Ordering::SeqCst) && status.signal() == Some(SIGINT) {
-                    end_by(SIGINT);
+                if status.signal() == Some(signal as i32) {
+                    interrupted(signal);
                 }
                 let code = status.code().or(status.signal().map(|s| 128 + s));
                 (code.unwrap_or(1), value)
             }
             Err(e) => {
-                let why = format!("{}: {e}\n", self.inner.get_program().to_string_lossy());
+                let why = format!("{}: {e}", self.inner.get_program().to_string_lossy());
                 match &mut self.heard {
-                    Some(file) => drop(file.write_all(why.as_bytes())),
-                    None if !self.quiet => eprint!("{why}"),
+                    Some(file) => drop(writeln!(file, "{why}")),
+                    None if !self.quiet => say!("{why}"),
                     None => {}
                 }
                 (127, T::default())
@@ -749,26 +768,60 @@ impl Drop for Scratch {
 /// how that one ends decides, and pacman gets to finish what it cleans up.
 fn take_signals() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let Ok(mut signals) = signal_hook::iterator::Signals::new(crate::cli::ending(&status)) else {
+    let taken = crate::cli::ending(&status, &[SIGTERM, SIGHUP, SIGINT, SIGQUIT]);
+    for signal in [SIGINT, SIGQUIT] {
+        if taken.contains(&signal) {
+            // By the handler itself: the thread below may come after the program has ended.
+            let _ = signal_hook::flag::register_usize(signal, &INTERRUPTED, signal as usize);
+        }
+    }
+    let Ok(mut signals) = signal_hook::iterator::Signals::new(taken) else {
         return;
     };
     std::thread::spawn(move || {
+        // The handler runs in the thread that waits for the programs, never here: std blocks
+        // signals there while it starts one, and this thread could come too late with it.
+        // SAFETY: fills a set of its own and blocks it in this thread alone.
+        unsafe {
+            let mut all = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+        }
         for signal in signals.forever() {
-            if signal == SIGINT && RUNNING.load(Ordering::SeqCst) > 0 {
-                INTERRUPTED.store(true, Ordering::SeqCst);
-                continue;
+            if ![SIGINT, SIGQUIT].contains(&signal) {
+                end_by(signal);
             }
-            end_by(signal);
+            if RUNNING.load(Ordering::SeqCst) == 0 {
+                // None where the program that got it has decided already.
+                interrupted(INTERRUPTED.load(Ordering::SeqCst));
+            }
         }
     });
 }
 
-/// Ends the operation as the signal does, its scratch folders removed first.
-fn end_by(signal: i32) -> ! {
-    for dir in SCRATCH.lock().unwrap().iter() {
+/// Ends the operation by the interrupt or quit there was, if any.
+fn interrupted(signal: usize) {
+    if signal != 0 {
+        end_by(signal as i32);
+    }
+}
+
+/// Removes the scratch folders, and keeps others from being made while what it returns lives.
+fn clear() -> MutexGuard<'static, Vec<PathBuf>> {
+    let scratch = SCRATCH.lock().unwrap();
+    for dir in scratch.iter() {
         let _ = std::fs::remove_dir_all(dir);
     }
-    let _ = signal_hook::low_level::emulate_default_handler(signal);
+    scratch
+}
+
+/// Ends the operation as the signal does, its scratch folders removed first.
+fn end_by(signal: i32) -> ! {
+    let _kept = clear();
+    // A quit would leave a core dump, which may hold what the operation read.
+    if signal != SIGQUIT {
+        let _ = signal_hook::low_level::emulate_default_handler(signal);
+    }
     std::process::exit(128 + signal);
 }
 
@@ -855,6 +908,8 @@ fn inhibit(why: &str) {
             "-f",
             "/dev/null",
         ])
+        // Out of reach of an interrupt at the terminal, which pacman may outlive.
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

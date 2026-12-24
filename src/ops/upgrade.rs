@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
-use super::exec::{OrFail, Scratch, arg, held, lock_path};
+use super::exec::{OrFail, Scratch, arg, held, lock_path, say};
 use super::{Area, Cx, Lock, Op, Operation, Query, Result, aur, exit};
 use crate::data::news::{self, Item};
 use crate::data::updates::{Pending, Source, Update};
@@ -116,7 +116,7 @@ fn repo_list(cx: &Cx) -> Result<Vec<Update>> {
         Ok(Some(held)) => held,
         Ok(None) => return exit(10),
         Err(e) => {
-            eprintln!("{}: {e}", lock.display());
+            say!("{}: {e}", lock.display());
             return exit(10);
         }
     };

@@ -11,7 +11,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
-use super::exec::{Cmd, OrFail, PINS, Scratch};
+use super::exec::{Cmd, OrFail, PINS, Scratch, say};
 use super::{Cx, Result};
 
 /// The name in the folder of a review under which an AUR helper runs this program.
@@ -62,7 +62,7 @@ pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String
             let said = std::fs::read(&log).unwrap_or_default();
             let _ = std::io::stderr().write_all(&said);
         }
-        Err(e) => eprintln!("{log}: {e}"),
+        Err(e) => say!("{log}: {e}"),
     }
     None
 }
@@ -200,7 +200,7 @@ pub fn makepkg(args: &[OsString]) -> ExitCode {
 
 fn reviewed(args: &[OsString]) -> Ended<Infallible> {
     let Some(pins) = std::env::var_os("SM_PINS") else {
-        eprintln!("SM_PINS: not set");
+        say!("SM_PINS: not set");
         return Err(1);
     };
     let name = folder();
@@ -208,7 +208,7 @@ fn reviewed(args: &[OsString]) -> Ended<Infallible> {
     let pin = within(&name);
     if !pin.exists() {
         mark(&within(OsStr::new(".unreviewed")))?;
-        eprintln!("{}: not reviewed", name.display());
+        say!("{}: not reviewed", name.display());
         return Err(1);
     }
     if !pin.join("ready").exists() {
@@ -232,14 +232,14 @@ fn reviewed(args: &[OsString]) -> Ended<Infallible> {
         mark(&pin.join("listed"))?;
     }
     let refused = Command::new("makepkg").args(args).exec();
-    eprintln!("makepkg: {refused}");
+    say!("makepkg: {refused}");
     let missing = refused.kind() == std::io::ErrorKind::NotFound;
     Err(if missing { 127 } else { 126 })
 }
 
 /// Says why a file could not be written or read. Returns the code to end with.
 fn failed(file: impl std::fmt::Display, why: std::io::Error) -> i32 {
-    eprintln!("{file}: {why}");
+    say!("{file}: {why}");
     1
 }
 
@@ -280,7 +280,7 @@ fn code(program: &str, ended: std::io::Result<ExitStatus>) -> i32 {
             code.unwrap_or(1)
         }
         Err(e) => {
-            eprintln!("{program}: {e}");
+            say!("{program}: {e}");
             127
         }
     }
@@ -337,7 +337,7 @@ fn remove_listed(args: &[OsString]) -> Ended {
         if let Err(e) = std::fs::remove_file(archive)
             && !gone(&e)
         {
-            eprintln!("{}: {e}", archive.display());
+            say!("{}: {e}", archive.display());
             kept = true;
         }
     }

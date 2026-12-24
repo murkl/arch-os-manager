@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-use super::exec::{OrFail, tell};
+use super::exec::{OrFail, say, tell};
 use super::{Area, Cx, Hint, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
@@ -70,10 +70,11 @@ fn run(cx: &mut Cx, _: &[String]) -> Result {
         let held = ["-maxdepth", "1", "-lname", &lock, "-print", "-quit"];
         let processes = open_files();
         let args = processes.iter().map(String::as_str).chain(held);
-        let (holder, _) = cx.sudo("find", args).quiet().said();
+        let (holder, looked) = cx.sudo("find", args).quiet().allow(&[1]).said();
         if !holder.is_empty() {
             return exit(10);
         }
+        looked?;
         cx.step("lock");
         cx.sudo("rm", ["-f", "--", &lock]).run()?;
     }
@@ -129,7 +130,7 @@ fn files(cx: &mut Cx, _: &[String]) -> Result {
     cx.step("check");
     let (report, _) = cx.sudo("pacman", ["-Qkk"]).merged().said();
     if !report.split('\n').any(counts) {
-        eprintln!("{report}");
+        say!("{report}");
         return exit(12);
     }
     for warning in report.split('\n').filter(|l| l.starts_with("warning:")) {

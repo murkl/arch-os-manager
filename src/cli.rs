@@ -208,11 +208,13 @@ pub fn main() -> ExitCode {
 /// Ends a command as the signal does, once the texts it wrote out are gone. All but the
 /// interrupt end the interface too.
 fn end_on_signals() {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_else(|e| {
         crate::warn!("signals: {e}");
         String::new()
     });
-    match signal_hook::iterator::Signals::new(ending(&status)) {
+    let ends = ending(&status, &[SIGTERM, SIGHUP, SIGINT]);
+    match signal_hook::iterator::Signals::new(ends) {
         Ok(mut signals) => {
             std::thread::spawn(move || {
                 if let Some(signal) = signals.forever().next() {
@@ -226,21 +228,17 @@ fn end_on_signals() {
     }
 }
 
-/// The signals that end a command, but those the program was started to ignore: a shell without
+/// Those of `signals` that end a command, not the ones the program was started to ignore: a shell without
 /// job control starts a background command so for the interrupt, `nohup` for the hang-up, and a
 /// handler would take that away. A status that does not tell leaves all as they are.
 /// `man 5 proc_pid_status`
-pub(crate) fn ending(status: &str) -> Vec<i32> {
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+pub(crate) fn ending(status: &str, signals: &[i32]) -> Vec<i32> {
     let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
     let Some(ignored) = ignored.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok()) else {
         return Vec::new();
     };
     let taken = |signal: &i32| ignored >> (signal - 1) & 1 == 0;
-    [SIGTERM, SIGHUP, SIGINT]
-        .into_iter()
-        .filter(taken)
-        .collect()
+    signals.iter().copied().filter(taken).collect()
 }
 
 /// How long the end waits for the settings and the state to be written.
@@ -469,12 +467,14 @@ mod tests {
 
     #[test]
     fn a_signal_ignored_at_the_start_stays_ignored() {
-        let ending = |mask: &str| ending(&format!("Name:\tsystem-manager\nSigIgn:\t{mask}\n"));
+        let all = [SIGTERM, SIGHUP, SIGINT];
+        let status = |mask: &str| format!("Name:\tsystem-manager\nSigIgn:\t{mask}\n");
+        let ending = |mask: &str| ending(&status(mask), &all);
         assert_eq!(ending("0000000000001000"), [SIGTERM, SIGHUP, SIGINT]);
         assert_eq!(ending("0000000000001002"), [SIGTERM, SIGHUP]);
         assert_eq!(ending("0000000000001001"), [SIGTERM, SIGINT]);
         assert!(ending("no mask").is_empty());
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
-        assert!(super::ending(&own).contains(&SIGTERM), "{own}");
+        assert!(super::ending(&own, &all).contains(&SIGTERM), "{own}");
     }
 }

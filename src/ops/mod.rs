@@ -22,7 +22,7 @@ pub use exec::{Cx, Fail, Lock, Result, exit};
 use std::marker::PhantomData;
 use std::process::ExitCode;
 
-use exec::OrFail;
+use exec::{OrFail, say};
 
 pub struct Operation {
     pub name: &'static str,
@@ -307,13 +307,13 @@ pub fn main(args: &[String]) -> ExitCode {
         _ => None,
     };
     let Some(op) = found else {
-        eprintln!("no operation '{}'", args.join(" "));
+        say!("no operation '{}'", args.join(" "));
         return ExitCode::from(2);
     };
     let (pins, args) = match aur::pins(&args[2..]) {
         Ok(pinned) => pinned,
         Err((code, why)) => {
-            eprintln!("{why}");
+            say!("{why}");
             return ExitCode::from(code);
         }
     };
