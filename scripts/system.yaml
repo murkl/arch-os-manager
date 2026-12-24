@@ -4,9 +4,6 @@ ops:
   validate:
     title: Checking sudo
     sudo: true
-  renew:
-    title: Renewing the sudo time stamp
-    sudo: true
   reboot:
     title: Restarting
     confirm: |

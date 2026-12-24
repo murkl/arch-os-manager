@@ -5,6 +5,7 @@ mod data;
 mod i18n;
 mod integration;
 mod log;
+mod ops;
 mod paths;
 mod script;
 mod settings;

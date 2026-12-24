@@ -116,6 +116,40 @@ pub struct Optional {
     pub extension: bool,
 }
 
+impl Meta {
+    /// What an area in Rust declares, which goes before its yaml.
+    fn of(area: &crate::ops::Area) -> Meta {
+        let texts = |own: &[(i32, &str)]| own.iter().map(|(k, v)| (*k, v.to_string())).collect();
+        let op = |op: &crate::ops::Operation| OpMeta {
+            title: op.title.to_string(),
+            confirm: op.confirm.map(str::to_string),
+            sudo: op.sudo,
+            needs: op.needs.iter().map(|n| n.to_string()).collect(),
+            steps: op
+                .steps
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let hint = |hint: &crate::ops::Hint| Hint {
+            patterns: hint.patterns.iter().map(|p| p.to_string()).collect(),
+            text: hint.text.to_string(),
+            page: hint.page.map(str::to_string),
+        };
+        Meta {
+            ops: area
+                .ops
+                .iter()
+                .map(|o| (o.name.to_string(), op(o)))
+                .collect(),
+            errors: texts(area.errors),
+            declined: texts(area.declined),
+            hints: area.hints.iter().map(hint).collect(),
+            ..Meta::default()
+        }
+    }
+}
+
 pub fn parse_meta(src: &[u8]) -> Result<Meta, String> {
     let src = std::str::from_utf8(src).map_err(|e| e.to_string())?;
     serde_saphyr::from_str(src).map_err(|e| e.to_string())
@@ -133,6 +167,11 @@ pub fn meta(script: &str) -> &'static Meta {
                     let meta = parse_meta(bytes).unwrap_or_else(|e| panic!("scripts/{path}: {e}"));
                     Some((script, meta))
                 })
+                .chain(
+                    crate::ops::AREAS
+                        .iter()
+                        .map(|area| (area.name, Meta::of(area))),
+                )
                 .collect()
         })
         .get(script)
@@ -273,12 +312,25 @@ pub fn cleanup() {
 }
 
 fn command(op: Op, args: &[String]) -> Result<Command, String> {
-    let mut cmd = Command::new("bash");
-    cmd.arg("--noprofile")
-        .arg("--norc")
-        .arg(dir()?.join(format!("{}.sh", op.script)))
-        .arg(op.name)
-        .args(args);
+    let mut cmd = match crate::ops::find(op.script, op.name) {
+        // A unit test is no program that runs operations: those are tested in tests/ops.rs.
+        Some(_) if cfg!(test) => return Err(format!("{op} runs in the built program only")),
+        // This program as it runs, also after an update replaced its file.
+        Some(_) => {
+            let mut cmd = Command::new("/proc/self/exe");
+            std::os::unix::process::CommandExt::arg0(&mut cmd, "system-manager");
+            cmd.args(["op", op.script]);
+            cmd
+        }
+        None => {
+            let mut cmd = Command::new("bash");
+            cmd.arg("--noprofile")
+                .arg("--norc")
+                .arg(dir()?.join(format!("{}.sh", op.script)));
+            cmd
+        }
+    };
+    cmd.arg(op.name).args(args);
     cmd.env("LC_ALL", "C.UTF-8")
         .env("SM_AUR", AUR.lock().unwrap().as_str())
         .env("SM_DIFF", *DIFF.lock().unwrap())

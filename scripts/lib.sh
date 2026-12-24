@@ -105,7 +105,7 @@ sm_sudo() {
     else
         printf 'last\n' >&3
         if [ -n "${SM_PROGRAM:-}" ]; then
-            "$SM_PROGRAM" sudo-renew "$$" 60 "${BASH_SOURCE[0]%/*}/system.sh" \
+            "$SM_PROGRAM" sudo-renew "$$" 60 \
                 <&5 >/dev/null 2>&1 3>&- 4<&- 5<&- &
         fi
     fi

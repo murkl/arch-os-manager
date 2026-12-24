@@ -93,12 +93,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
 
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The renewal lib.sh starts for a run, never a person's command.
-    if let [command, shell, every, script] = args.as_slice()
-        && command == "sudo-renew"
-        && let (Ok(shell), Ok(every)) = (shell.parse(), every.parse())
+    // What the program starts itself, never a person's command: an operation, and the renewal
+    // an operation starts for a run.
+    if let [command, operation @ ..] = args.as_slice()
+        && command == "op"
     {
-        return script::sudo::renew(shell, Duration::from_secs(every), script.as_ref());
+        return crate::ops::main(operation);
+    }
+    if let [command, parent, every] = args.as_slice()
+        && command == "sudo-renew"
+        && let (Ok(parent), Ok(every)) = (parent.parse(), every.parse())
+    {
+        return script::sudo::renew(parent, Duration::from_secs(every));
     }
     let (window, target, command, only_new) = match parse(args) {
         Ok(Ask::Help) => {

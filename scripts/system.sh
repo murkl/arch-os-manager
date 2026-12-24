@@ -37,11 +37,6 @@ op_validate() {
     exit 10
 }
 
-# Renews sudo's time stamp for a run, the password on stdin where sudo needs it.
-op_renew() {
-    sudo --stdin --prompt= --validate
-}
-
 op_reboot() {
     systemctl reboot
 }

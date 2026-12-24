@@ -4,7 +4,6 @@
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -56,10 +55,10 @@ pub fn hand(write: &mut UnixStream, password: &str) -> std::io::Result<()> {
 /// How often the renewal looks whether the shell that started it still lives.
 const TICK: Duration = Duration::from_secs(1);
 
-/// Keeps sudo's time stamp of a run fresh while `shell`, which started this, lives: `script
-/// renew` takes the password every `every`, read once from stdin, where the last line is the one
-/// sudo took. The first refusal ends it, as each counts towards the lock of pam_faillock.
-pub fn renew(shell: i32, every: Duration, script: &Path) -> ExitCode {
+/// Keeps sudo's time stamp of a run fresh while `parent`, which started this, lives: sudo takes
+/// the password every `every`, read once from stdin, where the last line is the one sudo took.
+/// The first refusal ends it, as each counts towards the lock of pam_faillock.
+pub fn renew(parent: i32, every: Duration) -> ExitCode {
     // No other process of the user reads the password out of this one, no core dump holds it.
     let _ = set_dumpable_behavior(DumpableBehavior::NotDumpable);
     let mut held = String::new();
@@ -69,12 +68,12 @@ pub fn renew(shell: i32, every: Duration, script: &Path) -> ExitCode {
     if held.ends_with('\n') {
         held.pop();
     }
-    let (started, mut since) = (Pid::from_raw(shell), Instant::now());
+    let (started, mut since) = (Pid::from_raw(parent), Instant::now());
     while getppid() == started {
         std::thread::sleep(TICK.min(every));
         if since.elapsed() >= every {
             since = Instant::now();
-            if !renewed(held.rsplit('\n').next().unwrap_or_default(), script) {
+            if !renewed(held.rsplit('\n').next().unwrap_or_default()) {
                 break;
             }
         }
@@ -84,19 +83,14 @@ pub fn renew(shell: i32, every: Duration, script: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Whether `script renew` renewed sudo's time stamp, given the password on stdin.
-fn renewed(password: &str, script: &Path) -> bool {
+/// Whether sudo renewed its time stamp, given the password on stdin. Without a prompt of its
+/// own, as nobody reads it.
+fn renewed(password: &str) -> bool {
     let Ok((password, _)) = holding(password) else {
         return false;
     };
-    Command::new("bash")
-        .arg("--noprofile")
-        .arg("--norc")
-        .arg(script)
-        .arg("renew")
-        .env_remove("SM_RUN")
-        .env_remove("SM_TERMINAL")
-        .env_remove("BASH_ENV")
+    Command::new("sudo")
+        .args(["--stdin", "--prompt=", "--validate"])
         .stdin(password)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

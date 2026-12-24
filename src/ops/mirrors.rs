@@ -1,0 +1,118 @@
+//! The mirror list pacman downloads from.
+
+use std::os::unix::fs::MetadataExt;
+
+use super::exec::{OrFail, arg, tell};
+use super::{Area, Cx, Operation, Result, exit};
+
+pub static AREA: Area = Area {
+    errors: &[
+        (10, "Mirrors not ranked\nNo internet connection.\n"),
+        (11, "reflector failed\njournalctl -u reflector\n"),
+        (
+            12,
+            "Mirror list without a server\nThe list stays as it was.\n",
+        ),
+    ],
+    ..Area::new(
+        "mirrors",
+        &[
+            Operation::new("list", "Reading the mirror list", list),
+            Operation {
+                sudo: true,
+                needs: &["reflector"],
+                ..Operation::new("rank", "Ranking the mirrors", rank)
+            },
+            Operation::new("read", "Reading the mirror list", read),
+            Operation {
+                sudo: true,
+                ..Operation::new("save", "Saving the mirror list", save)
+            },
+        ],
+    )
+};
+
+const LIST: &str = "/etc/pacman.d/mirrorlist";
+
+/// The address a line of the list names: `Server = https://…`.
+fn server(line: &str) -> Option<&str> {
+    let space = |c: char| c.is_ascii_whitespace() || c == '\x0b';
+    let rest = line.trim_start_matches(space).strip_prefix("Server")?;
+    Some(
+        rest.trim_start_matches(space)
+            .strip_prefix('=')?
+            .trim_start_matches(space),
+    )
+}
+
+fn list(cx: &mut Cx, _: &[String]) -> Result {
+    let changed = std::fs::metadata(LIST).or_fail(LIST)?.mtime();
+    tell!("changed\t{changed}");
+    let timer = cx
+        .cmd("systemctl", ["is-enabled", "--quiet", "reflector.timer"])
+        .quiet()
+        .ok();
+    tell!("timer\t{}", if timer { "on" } else { "off" });
+    let text = std::fs::read(LIST).or_fail(LIST)?;
+    for url in String::from_utf8_lossy(&text).lines().filter_map(server) {
+        tell!("server\t{url}");
+    }
+    Ok(())
+}
+
+/// reflector.service reads /etc/xdg/reflector/reflector.conf, as installing reflector here
+/// writes it or as the person keeps it. A start that a condition skips, such as being offline,
+/// succeeds, so the list tells whether it ran.
+fn rank(cx: &mut Cx, _: &[String]) -> Result {
+    let written = || {
+        std::fs::metadata(LIST)
+            .ok()
+            .map(|m| (m.mtime(), m.mtime_nsec()))
+    };
+    let before = written();
+    if !cx.sudo("systemctl", ["start", "reflector.service"]).ok() {
+        return exit(11);
+    }
+    if written() == before {
+        return exit(10);
+    }
+    Ok(())
+}
+
+fn read(_: &mut Cx, _: &[String]) -> Result {
+    let mut list = std::fs::File::open(LIST).or_fail(LIST)?;
+    std::io::copy(&mut list, &mut std::io::stdout().lock()).or_fail(LIST)?;
+    Ok(())
+}
+
+/// Takes the file with the new list. One without a server would stop every update, so it is
+/// not written. The new list lies beside the old one and takes its place in one rename.
+fn save(cx: &mut Cx, args: &[String]) -> Result {
+    let new = arg(args, 0)?;
+    let serves = |text: Vec<u8>| {
+        String::from_utf8_lossy(&text)
+            .lines()
+            .any(|l| server(l).is_some())
+    };
+    if !std::fs::read(new).is_ok_and(serves) {
+        return exit(12);
+    }
+    let beside = format!("{LIST}.new");
+    cx.sudo("install", ["-m", "644", "-T", "--", new, &beside])
+        .run()?;
+    cx.sudo("mv", ["-f", "--", &beside, LIST]).run()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_server_is_a_line_that_sets_one() {
+        assert_eq!(
+            super::server("Server = https://a/$repo"),
+            Some("https://a/$repo")
+        );
+        assert_eq!(super::server("\t Server=https://b"), Some("https://b"));
+        assert_eq!(super::server("#Server = https://c"), None);
+        assert_eq!(super::server("Servers = https://d"), None);
+    }
+}
