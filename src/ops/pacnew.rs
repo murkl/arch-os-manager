@@ -33,6 +33,7 @@ pub static AREA: Area = Area {
             },
             Operation {
                 sudo: true,
+                private: true,
                 steps: &[("snapshot", "Taking a snapshot")],
                 ..Operation::new("merge", "Merging the configuration", merge)
             },
@@ -155,40 +156,50 @@ fn replace(cx: &Cx, target: &str, merged: &str) -> Result {
     cx.sudo("mv", ["-f", "--", &beside, target]).run()
 }
 
-/// A program that merges a new file into the current one, given in this order.
+/// A program that merges a new file into the current one, given in this order after the command
+/// that starts it.
 pub struct DiffTool {
     pub name: &'static str,
-    merge: fn(&Cx, &str, &str) -> Result,
+    merge: fn(&Cx, &str, &str, &str) -> Result,
 }
 
 /// The diff tools, the one taken first when none is chosen first.
 pub const DIFF_TOOLS: [DiffTool; 3] = [
     DiffTool {
         name: "meld",
-        merge: |cx, current, new| cx.cmd("meld", [current, new]).localized().run(),
+        merge: |cx, meld, current, new| cx.cmd(meld, [current, new]).localized().run(),
     },
     DiffTool {
         name: "kdiff3",
-        merge: |cx, current, new| {
+        merge: |cx, kdiff3, current, new| {
             let saved = [current, new, "-o", current];
-            cx.cmd("kdiff3", saved).localized().run()
+            cx.cmd(kdiff3, saved).localized().run()
         },
     },
     DiffTool {
         name: "vim",
-        merge: |cx, current, new| {
-            let vim = cx.cmd("vim", ["-d", current, new]).localized();
+        merge: |cx, vim, current, new| {
+            let vim = cx.cmd(vim, ["-d", current, new]).localized();
             vim.on_terminal().run()
         },
     },
 ];
 
-/// The diff tool chosen in the settings.
+/// The name of a diff tool that may be given by its path.
+pub fn tool_name(tool: &str) -> &str {
+    tool.rsplit('/').next().unwrap_or(tool)
+}
+
+/// The diff tool given. One that is not declared gets both files and the terminal.
 fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
-    let chosen = DIFF_TOOLS.iter().find(|tool| tool.name == cx.given.diff);
-    match chosen {
-        Some(tool) => (tool.merge)(cx, current, new),
-        None => exit(15),
+    let given = &*cx.given.diff;
+    match DIFF_TOOLS.iter().find(|tool| tool.name == tool_name(given)) {
+        Some(tool) => (tool.merge)(cx, given, current, new),
+        None if given.is_empty() => exit(15),
+        None => {
+            let named = cx.cmd(given, [current, new]).localized();
+            named.on_terminal().run()
+        }
     }
 }
 

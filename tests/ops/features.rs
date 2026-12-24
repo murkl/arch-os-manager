@@ -116,6 +116,22 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     assert_eq!(nothing.calls, NONE);
     assert_eq!((nothing.code, nothing.calls.len()), (Some(0), 0));
     assert_eq!(told(&nothing.out), [json!({"list": [], "facts": []})]);
+    let named = |tool| told(&sandbox.op("features probe", &[("DIFFTOOL", tool)]).out);
+    let found = json!({"list": [], "facts": [], "named_tool": "vim"});
+    assert_eq!(named("vim"), [found]);
+    for none in ["", "nothing", "vim -d"] {
+        assert_eq!(named(none), [json!({"list": [], "facts": []})], "{none}");
+    }
+    // A path is one from where the program starts, as in a shell.
+    sandbox.file("etc/note", "");
+    sandbox.cwd = Some(sandbox.dir.join("etc"));
+    let named = |tool: &str| told(&sandbox.op("features probe", &[("DIFFTOOL", tool)]).out);
+    let path = sandbox.path("etc/../bin/vim");
+    let found = json!({"list": [], "facts": [], "named_tool": path});
+    for given in [&*path, "../bin/vim"] {
+        assert_eq!(named(given)[0], found, "{given}");
+    }
+    assert_eq!(named("bin/vim"), [json!({"list": [], "facts": []})]);
     // A name that is neither a package nor a fact is no missing one.
     for unknown in ["paru nothing", "@nothing vim", "@paru", "desktop"] {
         let refused = sandbox.op(&format!("features probe {unknown}"), &[]);

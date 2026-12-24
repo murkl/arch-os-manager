@@ -55,6 +55,11 @@ impl SettingsPage {
                 Tone::Muted,
                 false,
             ),
+            // The variable goes before the choice made here.
+            Target::DiffTool if ctx.diff_tool().is_some_and(|tool| named(ctx) == Some(tool)) => {
+                let name = named(ctx).map(ops::pacnew::tool_name).unwrap_or_default();
+                (format!("{name}, DIFFTOOL"), Tone::Muted, false)
+            }
             Target::AurHelper | Target::DiffTool => {
                 let (value, chosen) = match target {
                     Target::AurHelper => (run::aur(), &ctx.settings.aur_helper),
@@ -603,6 +608,11 @@ impl Page for AboutPage {
     }
 }
 
+/// What DIFFTOOL names.
+fn named(ctx: &Ctx) -> Option<&str> {
+    ctx.features()?.named_tool.as_deref()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,5 +631,12 @@ mod tests {
         };
         assert_eq!(shown("vim"), "vim");
         assert_eq!(shown("meld"), "vim, automatic");
+        // The variable goes before the choice, which the page would else not explain.
+        ctx.shared.features = Loaded::Ready(Features {
+            named_tool: Some("/opt/x/dplex".into()),
+            ..Features::default()
+        });
+        let shown = SettingsPage::new(None).value(Target::DiffTool, &ctx).0;
+        assert_eq!(shown, "dplex, DIFFTOOL");
     }
 }

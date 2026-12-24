@@ -753,8 +753,8 @@ impl Ctx {
         self.shared.features.ready()
     }
 
-    /// The diff tool the settings choose among those installed, none while unknown.
-    pub fn diff_tool(&self) -> Option<&'static str> {
+    /// The diff tool operations get, none while unknown.
+    pub fn diff_tool(&self) -> Option<&str> {
         self.features()?
             .diff_tool(self.settings.diff_tool.as_deref())
     }
