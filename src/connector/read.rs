@@ -491,6 +491,7 @@ mod tests {
                 ("meld".into(), Status::Broken),
             ],
             facts: ["gnome".to_string()].into(),
+            ..Features::default()
         };
         let probed = serde_json::to_string(&probed).unwrap();
         let all = [

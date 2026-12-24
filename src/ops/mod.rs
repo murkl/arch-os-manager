@@ -35,6 +35,8 @@ pub struct Operation {
     pub confirm: Option<&'static str>,
     /// Calls sudo, so the password is asked before the run.
     pub sudo: bool,
+    /// Shows files only root may read, so its output stays out of the log.
+    pub private: bool,
     /// Optional packages it cannot run without.
     pub needs: &'static [&'static str],
     /// The text shown for `Cx::step` with the key.
@@ -53,6 +55,7 @@ impl Operation {
             title,
             confirm: None,
             sudo: false,
+            private: false,
             needs: &[],
             steps: &[],
             run,

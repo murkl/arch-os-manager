@@ -208,7 +208,9 @@ impl Run {
                     } else if self.declined == Some(self.program) && prompt::answered(&line) {
                         self.declined = None;
                     }
-                    crate::log::write("OUT", &format!("{}| {line}", self.op));
+                    if !self.op.operation.private {
+                        crate::log::write("OUT", &format!("{}| {line}", self.op));
+                    }
                     self.progress.feed(&line);
                     if self.recent.len() == KEEP {
                         self.recent.pop_front();
@@ -288,7 +290,7 @@ impl Run {
             && prompt::asks(&current)
             && self.heard.elapsed() >= QUIET
         {
-            crate::info!("{}: waits on {current:?}", self.op);
+            crate::info!("{}: waits on {}", self.op, loggable(self.op, &current));
             self.asked = Some(current.clone());
         }
         match &self.prompt {
@@ -308,7 +310,8 @@ impl Run {
             }
             Some(p) if !self.verbose && !self.handed => {
                 if let Some(answer) = p.automatic() {
-                    crate::info!("{}: answered {answer:?} to {current:?}", self.op);
+                    let to = loggable(self.op, &current);
+                    crate::info!("{}: answered {answer:?} to {to}", self.op);
                     self.send(answer, current);
                 }
             }
@@ -345,7 +348,8 @@ impl Run {
             self.tried = true;
         } else {
             // Without the answer, as one the terminal hides is not for the log.
-            crate::info!("{}: the person answered {line:?}", self.op);
+            let to = loggable(self.op, &line);
+            crate::info!("{}: the person answered {to}", self.op);
             if text == "n" && matches!(self.prompt, Some(Prompt::YesNo { yes: true, .. })) {
                 self.declined = Some(self.program);
             }
@@ -578,6 +582,15 @@ impl Run {
     }
 }
 
+/// An unfinished line as the log shows it.
+fn loggable(op: Op, line: &str) -> String {
+    if op.operation.private {
+        "a private line".into()
+    } else {
+        format!("{line:?}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,28 +670,47 @@ mod tests {
         assert!(!run.recent.iter().any(|l| l.contains("counted")));
     }
 
+    /// One test, as the log is one for the process.
     #[test]
-    fn an_answer_the_terminal_hides_stays_out_of_the_log() {
-        let log = std::env::temp_dir().join(format!("sm-answer-{}.log", std::process::id()));
+    fn what_only_the_person_may_read_stays_out_of_the_log() {
+        let log = std::env::temp_dir().join(format!("sm-secret-{}.log", std::process::id()));
         crate::log::init(&log).unwrap();
-        let mut cmd = std::process::Command::new("/usr/bin/bash");
-        cmd.args(["-c", "read -rsp '==> ' word; echo; echo ${#word} letters"])
-            .env_clear();
-        let (tx, events) = std::sync::mpsc::channel();
-        let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
-        let mut run = Run::with(crate::ops::packages::INSTALL, session, (24, 80));
-        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
-            run.on_event(event);
-            if run.prompt.is_some() {
-                assert!(run.hides());
-                run.answer("open sesame");
+        use std::sync::mpsc::RecvTimeoutError;
+        let ran = |op, script: &str| {
+            let mut cmd = std::process::Command::new("/usr/bin/bash");
+            cmd.args(["-c", script]).env_clear();
+            let (tx, events) = std::sync::mpsc::channel();
+            let sink = move |event| drop(tx.send(event));
+            let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
+            let mut run = Run::with(op, session, (24, 80));
+            let started = Instant::now();
+            // Output may still come after the exit, so the end is that of the channel.
+            loop {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                // Its ticks go on while the program is silent, as on the page.
+                match events.recv_timeout(Duration::from_millis(100)) {
+                    Ok(event) => run.on_event(event),
+                    Err(RecvTimeoutError::Timeout) => run.check_prompt(),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                if run.prompt.is_some() || run.asked.take().is_some() {
+                    assert_eq!(run.hides(), run.prompt.is_some());
+                    run.answer("open sesame");
+                }
             }
-        }
+            run.screen().contents()
+        };
+        let asks = "read -rsp '==> ' word; echo; echo ${#word} letters";
+        ran(crate::ops::packages::INSTALL, asks);
+        // A whole line, a question answered by itself and one the person answers.
+        let merges = "echo root:hash; printf 'Proceed with installation? root:hash [Y/n] '; \
+                      read -r; printf 'root:hash:'; read -r";
+        assert!(ran(crate::ops::pacnew::MERGE, merges).contains("root:hash"));
         let logged = std::fs::read_to_string(&log).unwrap();
         std::fs::remove_file(log).unwrap();
         assert!(logged.contains("answered") && logged.contains("11 letters"));
         assert!(!logged.contains("open sesame"), "{logged}");
+        assert!(!logged.contains("root:hash"), "{logged}");
     }
 
     fn run(script: &str) -> (Run, Receiver<Event>) {

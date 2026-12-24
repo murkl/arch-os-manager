@@ -234,6 +234,9 @@ pub struct Features {
     pub list: Vec<(String, Status)>,
     /// The facts of the system that hold, such as a desktop.
     pub facts: BTreeSet<String>,
+    /// The program DIFFTOOL names, a path as an absolute one, none where it is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_tool: Option<String>,
 }
 
 impl Features {
@@ -281,11 +284,14 @@ impl Features {
         }
     }
 
-    /// The diff tool operations get: the chosen one where it works, else the first that works.
-    pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&'static str> {
+    /// The diff tool operations get: the one DIFFTOOL names, else the chosen one, else the first.
+    /// A declared one only where it works.
+    pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&str> {
         let works = || DIFF_TOOLS.into_iter().filter(|t| self.ok(t));
-        works()
-            .find(|t| chosen == Some(*t))
+        self.named_tool
+            .as_deref()
+            .filter(|t| !DIFF_TOOLS.contains(t) || self.ok(t))
+            .or_else(|| works().find(|t| chosen == Some(*t)))
             .or_else(|| works().next())
     }
 
@@ -300,6 +306,16 @@ fn found(there: bool) -> Probed {
         Probed::Works
     } else {
         Probed::Missing
+    }
+}
+
+/// What DIFFTOOL names, where it is there. The merge may start in another folder.
+fn named_tool(tool: String) -> Option<String> {
+    let file = which(&tool)?;
+    if tool.contains('/') {
+        file.into_os_string().into_string().ok()
+    } else {
+        Some(tool)
     }
 }
 
@@ -358,6 +374,7 @@ fn probe(cx: &mut Cx, _: &[String]) -> Result {
     PROBE.tell(&Features {
         list: list.map_err(|_| "panicked").or_fail("probe")?,
         facts: holding.map(|fact| fact.name.to_string()).collect(),
+        named_tool: std::env::var("DIFFTOOL").ok().and_then(named_tool),
     })
 }
 
@@ -535,6 +552,22 @@ mod tests {
         assert_eq!(all.diff_tool(None), Some("kdiff3"));
         assert_eq!(all.diff_tool(Some("meld")), Some("kdiff3"));
         assert_eq!(of(&[broken]).diff_tool(Some("meld")), None);
+        // DIFFTOOL goes before the settings.
+        let named = Features {
+            named_tool: Some("dplex".into()),
+            ..all
+        };
+        assert_eq!(named.diff_tool(Some("vim")), Some("dplex"));
+        let declared = Features {
+            named_tool: Some("vim".into()),
+            ..named
+        };
+        assert_eq!(declared.diff_tool(Some("kdiff3")), Some("vim"));
+        let broken = Features {
+            named_tool: Some("meld".into()),
+            ..declared
+        };
+        assert_eq!(broken.diff_tool(Some("vim")), Some("vim"));
     }
 
     #[test]

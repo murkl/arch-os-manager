@@ -105,6 +105,21 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     };
     assert!(list.contains(&json!(["gnome-arch-update", extension])));
     assert!(found["facts"].as_array().unwrap().contains(&json!("gnome")));
+    // DIFFTOOL names a program, by a path as one from where the program starts, as in a shell.
+    sandbox.file("etc/note", "");
+    sandbox.cwd = Some(sandbox.dir.join("etc"));
+    let named = |tool: &str| {
+        let probed = sandbox.op_at_once("features probe", &[("DIFFTOOL", tool)]);
+        told(&probed.out)[0].get("named_tool").cloned()
+    };
+    assert_eq!(named("vim"), Some(json!("vim")));
+    let path = sandbox.path("etc/../bin/vim");
+    for given in [&*path, "../bin/vim"] {
+        assert_eq!(named(given), Some(json!(path)), "{given}");
+    }
+    for none in ["", "nothing", "vim -d", "bin/vim"] {
+        assert_eq!(named(none), None, "{none}");
+    }
 }
 
 #[test]

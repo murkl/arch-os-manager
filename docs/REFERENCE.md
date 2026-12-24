@@ -112,7 +112,7 @@ An update runs the repositories, the AUR, then Flatpak.
 
 ## Config Updates
 
-**Merge** opens the diff tool and takes what is saved on the left.
+**Merge** opens the diff tool and takes what is saved on the left. `DIFFTOOL` names another program for it and goes before the setting, such as `DIFFTOOL=dplex system-manager pacnew`. A program not found is ignored. The value is a name or a path without arguments, a script holds those. The program gets the current and the new file, saves into the first and ends with 0. `meld`, `kdiff3` and `vim` keep their own arguments.
 
 | File | Behaviour |
 |---|---|
