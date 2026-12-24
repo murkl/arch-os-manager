@@ -72,9 +72,8 @@ op_merge() {
     sudo rm -f -- "$file"
 }
 
-# The diff tool chosen in the settings, as $SM_DIFF. Vim takes the terminal of
-# the run, which the runtime shows from the line `terminal on` on fd 3 until
-# `terminal off`.
+# The diff tool, as $SM_DIFF. Vim takes the terminal of the run, which the
+# runtime shows from the line `terminal on` on fd 3 until `terminal off`.
 diff_tool() {
     local status=0
     case "${SM_DIFF:-}" in
