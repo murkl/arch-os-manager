@@ -413,6 +413,55 @@ fn an_interrupt_leaves_the_end_to_the_program_that_runs() {
     assert_eq!(interrupted.calls.len(), 1, "{:?}", interrupted.calls);
 }
 
+#[test]
+fn an_interrupt_leaves_the_renewal_of_the_time_stamp_running() {
+    let mut renewal = std::process::Command::new(env!("CARGO_BIN_EXE_system-manager"))
+        .args(["sudo-renew", &std::process::id().to_string(), "60"])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = rustix::process::Pid::from_child(&renewal);
+    for signal in [rustix::process::Signal::INT, rustix::process::Signal::QUIT] {
+        // Its start takes a moment, in which either would end it.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rustix::process::kill_process(pid, signal).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let ended = renewal.try_wait().unwrap();
+    let _ = renewal.kill();
+    renewal.wait().unwrap();
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn the_password_reaches_only_what_takes_it() {
+    let sandbox = Sandbox::new("password-channels");
+    let held = r#"if [ "$1" = --list ]; then exit 0; fi
+for fd in 3 4 5; do
+    if [ -e "/proc/$$/fd/$fd" ]; then echo "holds fd $fd" >>"${0%/bin/*}/calls"; fi
+done
+echo looked >>"${0%/bin/*}/calls""#;
+    sandbox.stand_in("systemd-inhibit", held);
+    // Nobody waits for the inhibitor, so what takes the password waits until it has looked.
+    sandbox.stand_in(
+        "sudo",
+        r#"for _ in {1..40}; do
+    if /usr/bin/grep -qx looked "${0%/bin/*}/calls"; then exit 0; fi
+    /usr/bin/sleep 0.05
+done"#,
+    );
+    let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let ran = sandbox.op_given("system validate", &env, "secret\n");
+    assert_eq!(ran.code, Some(0));
+    assert!(ran.calls.iter().any(|call| call == "looked"));
+    let held: Vec<_> = ran
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("holds"))
+        .collect();
+    assert_eq!(held, Vec::<&String>::new());
+}
+
 /// What a stand-in notes about how it was started.
 const STARTED: &str = r#"
 read -r _ ignored < <(/usr/bin/grep SigIgn /proc/self/status)

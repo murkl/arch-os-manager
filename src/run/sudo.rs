@@ -52,13 +52,19 @@ pub fn hand(write: &mut UnixStream, password: &str) -> std::io::Result<()> {
     write.write_all(format!("{password}\n").as_bytes())
 }
 
-/// How often the renewal looks whether the shell that started it still lives.
+/// How often the renewal looks whether the operation that started it still lives.
 const TICK: Duration = Duration::from_secs(1);
 
 /// Keeps sudo's time stamp of a run fresh while `parent`, which started this, lives: sudo takes
 /// the password every `every`, read once from stdin, where the last line is the one sudo took.
 /// The first refusal ends it, as each counts towards the lock of pam_faillock.
 pub fn renew(parent: i32, every: Duration) -> ExitCode {
+    // An interrupt is for the program in the foreground, and the operation may go on after it.
+    // SAFETY: sets the disposition of two signals before any thread starts.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_IGN);
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+    }
     // No other process of the user reads the password out of this one, no core dump holds it.
     let _ = set_dumpable_behavior(DumpableBehavior::NotDumpable);
     let mut held = String::new();

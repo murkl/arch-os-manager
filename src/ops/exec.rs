@@ -140,11 +140,15 @@ impl Cx {
         // Ignored, not handled, so every program of the run inherits it: sudo passes pacman no
         // hangup.
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
-        take_signals();
         let env = |name| std::env::var(name).unwrap_or_default();
+        // First of all, before anything opened here could get one of these numbers and before a
+        // program starts that would inherit the password.
+        let events = owned(3).map(File::from);
+        let password = (env("SM_PASSWORD") == "on").then(|| (owned(4), owned(5)));
+        take_signals();
         let mut cx = Cx {
             op,
-            events: owned(3).map(File::from),
+            events,
             trace: Trace::Off,
             elevated: false,
             asks: env("SM_TERMINAL") == "on",
@@ -165,8 +169,10 @@ impl Cx {
             }
             inhibit(&run);
         }
-        if env("SM_PASSWORD") == "on" {
-            cx.elevate()?;
+        match password {
+            Some((Some(password), Some(renewal))) => cx.elevate(password, renewal)?,
+            Some(_) => return Err("fd 4 and 5").or_fail("no password"),
+            None => {}
         }
         Ok(cx)
     }
@@ -189,10 +195,7 @@ impl Cx {
     /// the line, so the program counts them against the passwords handed in. `last` on fd 3
     /// says that no other password is needed, or none helps, `refused` that sudo took none.
     /// sudo then asks on the terminal, but a locked account ends the run.
-    fn elevate(&mut self) -> Result {
-        let (Some(password), Some(renewal)) = (owned(4), owned(5)) else {
-            return Err("fd 4 and 5").or_fail("no password");
-        };
+    fn elevate(&mut self, password: OwnedFd, renewal: OwnedFd) -> Result {
         if locked() {
             self.event("last");
         }
