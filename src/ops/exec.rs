@@ -26,6 +26,9 @@ static RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// The interrupt or quit the terminal sent, 0 for none.
 static INTERRUPTED: AtomicUsize = AtomicUsize::new(0);
 
+/// The signal that ends the operation whatever its programs do, 0 for none.
+static ENDED: AtomicUsize = AtomicUsize::new(0);
+
 /// The scratch folders there are, which go where a signal ends the operation.
 static SCRATCH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
@@ -534,9 +537,11 @@ impl Cmd<'_> {
         drop(SCRATCH.lock());
         if RUNNING.fetch_add(1, Ordering::SeqCst) == 0 {
             // One that came between two programs.
-            interrupted(INTERRUPTED.load(Ordering::SeqCst));
+            ended_by(INTERRUPTED.load(Ordering::SeqCst));
         }
+        ended_by(ENDED.load(Ordering::SeqCst));
         let ended = wait(&mut self.inner);
+        ended_by(ENDED.load(Ordering::SeqCst));
         let signal = match RUNNING.fetch_sub(1, Ordering::SeqCst) {
             1 => INTERRUPTED.swap(0, Ordering::SeqCst),
             _ => INTERRUPTED.load(Ordering::SeqCst),
@@ -546,7 +551,7 @@ impl Cmd<'_> {
                 // A program that took the interrupt and went on to its end decides by its
                 // code. One that died of it takes the operation with it.
                 if status.signal() == Some(signal as i32) {
-                    interrupted(signal);
+                    ended_by(signal);
                 }
                 (crate::process::code(status), value)
             }
@@ -721,11 +726,11 @@ impl Drop for Scratch {
 fn take_signals() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let taken = crate::process::ending(&status, &[SIGTERM, SIGHUP, SIGINT, SIGQUIT]);
-    for signal in [SIGINT, SIGQUIT] {
-        if taken.contains(&signal) {
-            // By the handler itself: the thread below may come after the program has ended.
-            let _ = signal_hook::flag::register_usize(signal, &INTERRUPTED, signal as usize);
-        }
+    for &signal in &taken {
+        let interrupts = [SIGINT, SIGQUIT].contains(&signal);
+        let noted = if interrupts { &INTERRUPTED } else { &ENDED };
+        // By the handler itself: the thread below may come after the program has ended.
+        let _ = signal_hook::flag::register_usize(signal, noted, signal as usize);
     }
     let Ok(mut signals) = signal_hook::iterator::Signals::new(taken) else {
         return;
@@ -745,14 +750,14 @@ fn take_signals() {
             }
             if RUNNING.load(Ordering::SeqCst) == 0 {
                 // None where the program that got it has decided already.
-                interrupted(INTERRUPTED.load(Ordering::SeqCst));
+                ended_by(INTERRUPTED.load(Ordering::SeqCst));
             }
         }
     });
 }
 
-/// Ends the operation by the interrupt or quit there was, if any.
-fn interrupted(signal: usize) {
+/// Ends the operation by the signal noted, if any.
+fn ended_by(signal: usize) {
     if signal != 0 {
         end_by(signal as i32);
     }

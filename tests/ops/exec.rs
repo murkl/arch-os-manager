@@ -106,24 +106,26 @@ echo looked >>"${0%/bin/*}/calls""#;
 }
 
 #[test]
-fn an_interrupt_that_ends_a_program_always_ends_the_operation() {
+fn a_signal_that_ends_a_program_always_ends_the_operation() {
     // All laid out first: a stand-in still open for writing in a process just started is busy.
-    let laid_out = |at| {
-        let sandbox = Sandbox::new(&format!("interrupt-at-once-{at}"));
+    let laid_out = |at: usize| {
+        let signal = ["INT", "TERM"][at % 2];
+        let sandbox = Sandbox::new(&format!("signal-at-once-{at}"));
         sandbox.configured();
         sandbox.file("db/db.lck", "");
-        sandbox.stand_in("sudo", r#"exec /usr/bin/kill -INT "$PPID" $$"#);
+        let sudo = format!(r#"exec /usr/bin/kill -{signal} "$PPID" $$"#);
+        sandbox.stand_in("sudo", &sudo);
         sandbox
     };
-    let sandboxes: Vec<Sandbox> = (0..48).map(laid_out).collect();
+    let sandboxes: Vec<Sandbox> = (0..64).map(laid_out).collect();
     // Lost where the operation is faster than its own handler, so many run at once.
-    let interrupted = |sandbox: &Sandbox| {
+    let signalled = |sandbox: &Sandbox| {
         let ran = |_| sandbox.op("repair run", &[]);
         let went_on = |ran: &Outcome| ran.code.is_some();
         (0..8).map(ran).filter(went_on).collect::<Vec<_>>()
     };
     let went_on: Vec<Outcome> = std::thread::scope(|scope| {
-        let start = |sandbox| scope.spawn(move || interrupted(sandbox));
+        let start = |sandbox| scope.spawn(move || signalled(sandbox));
         let running: Vec<_> = sandboxes.iter().map(start).collect();
         running
             .into_iter()
