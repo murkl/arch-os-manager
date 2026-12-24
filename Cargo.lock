@@ -1950,6 +1950,7 @@ dependencies = [
  "signal-hook 0.4.6",
  "smithay-clipboard",
  "softbuffer",
+ "ttf-parser",
  "unicode-width",
  "vt100",
  "winit",

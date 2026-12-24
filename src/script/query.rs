@@ -20,6 +20,11 @@ pub fn query(op: Op, args: &[&str]) -> Result<String, Failure> {
     query_within(op, args, LIMIT)
 }
 
+/// As query, as it came, for files in whatever encoding.
+pub fn query_bytes(op: Op, args: &[&str]) -> Result<Vec<u8>, Failure> {
+    logged(op, args, LIMIT, &mut |_| {})
+}
+
 /// As query, for a script that waits on a person, such as a notification.
 pub fn query_within(op: Op, args: &[&str], limit: Duration) -> Result<String, Failure> {
     query_lines(op, args, limit, |_| {})
@@ -32,14 +37,24 @@ pub fn query_lines(
     limit: Duration,
     mut each: impl FnMut(&str),
 ) -> Result<String, Failure> {
+    let out = logged(op, args, limit, &mut each)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn logged(
+    op: Op,
+    args: &[&str],
+    limit: Duration,
+    each: &mut dyn FnMut(&str),
+) -> Result<Vec<u8>, Failure> {
     assert!(!op.meta().sudo, "{op} elevates and runs only as a run");
     let started = Instant::now();
-    let result = run(op, args, limit, &mut each);
+    let result = run(op, args, limit, each);
     let millis = started.elapsed().as_millis();
     match &result {
         Ok(out) => crate::info!(
             "{op} {args:?}: {} lines in {millis} ms",
-            out.lines().count()
+            out.split_inclusive(|b| *b == b'\n').count()
         ),
         Err(f) => crate::error!(
             "{op} {args:?}: {} after {millis} ms\n{}",
@@ -55,7 +70,7 @@ fn run(
     args: &[&str],
     limit: Duration,
     each: &mut dyn FnMut(&str),
-) -> Result<String, Failure> {
+) -> Result<Vec<u8>, Failure> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let cmd = command(op, &args).map_err(|e| Failure::new(op, e))?;
     collect(op, cmd, limit, each)
@@ -67,7 +82,7 @@ fn collect(
     mut cmd: Command,
     limit: Duration,
     each: &mut dyn FnMut(&str),
-) -> Result<String, Failure> {
+) -> Result<Vec<u8>, Failure> {
     let (events, events_w) = pipe().map_err(|e| Failure::new(op, e.to_string()))?;
     let raw = events_w.as_raw_fd();
     cmd.stdin(Stdio::null())
@@ -130,7 +145,7 @@ fn collect(
         return Err(f);
     }
     if status.success() {
-        return Ok(String::from_utf8_lossy(&out).into_owned());
+        return Ok(out);
     }
     let fail = events.lines().find(|l| l.starts_with("fail\t"));
     let code = status.code().or(status.signal().map(|s| 128 + s));

@@ -19,6 +19,8 @@ signal-hook = "0.4.6"
 # The release on the smithay-client-toolkit of winit, raised with it.
 smithay-clipboard = { version = "=0.7.2", default-features = false, features = ["dlopen"] }
 softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen"] }
+# The release fontdue is on, raised with it.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 unicode-width = "0.2"
 vt100 = "0.18.1"
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }

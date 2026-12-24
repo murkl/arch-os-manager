@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::run::{Builds, Job, ask};
 use crate::data::{aur, updates};
 use crate::i18n::{t, tf};
-use crate::script::{Failure, op, query};
+use crate::script::{Failure, op, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
@@ -36,13 +36,19 @@ fn script(name: &str) -> bool {
     name == "PKGBUILD" || name.ends_with(".install") || name.ends_with(".sh")
 }
 
+/// Lines without a sign in their margin.
+fn plain(lines: Vec<Vec<Span>>) -> Block {
+    let bare = lines.into_iter().map(|line| (Span::default(), line));
+    Block::File(bare.collect())
+}
+
 /// A file of a package in full, a script in the colours of Bash, and a note for what is no text.
 pub fn file(file: &aur::File) -> Block {
     match &file.text {
-        Some(text) if script(&file.name) => Block::File(highlight::bash(text)),
-        Some(text) => Block::File(
+        Some(text) if script(&file.name) => plain(highlight::bash(text)),
+        Some(text) => plain(
             aur::lines(text)
-                .map(|l| (Span::default(), vec![(l.to_string(), Tone::Normal, false)]))
+                .map(|l| vec![(l.to_string(), Tone::Normal, false)])
                 .collect(),
         ),
         None => Block::Text(t("Not a text file.").into(), Tone::Muted),
@@ -78,7 +84,7 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
     let (found, unknown) = resolve(&names, info, |needs| query(op::PACKAGES_UNMET, needs))?;
     let mut bases = Vec::new();
     for (name, version) in bases_of(&found) {
-        let out = query(op::PACKAGES_PKGBUILD, &[&name])?;
+        let out = query_bytes(op::PACKAGES_PKGBUILD, &[&name])?;
         bases.push(base(name, version, &out)?);
     }
     Ok(Plan {
@@ -89,7 +95,7 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
 }
 
 /// The PKGBUILD `packages pkgbuild` prints first, and the files beside it.
-pub fn files(out: &str) -> Result<(aur::File, Vec<aur::File>), Failure> {
+pub fn files(out: &[u8]) -> Result<(aur::File, Vec<aur::File>), Failure> {
     let mut files = aur::files(out).into_iter();
     match files.next() {
         Some(pkgbuild) => Ok((pkgbuild, files.collect())),
@@ -98,15 +104,16 @@ pub fn files(out: &str) -> Result<(aur::File, Vec<aur::File>), Failure> {
 }
 
 /// A base from what `packages pkgbuild` prints of it. Bash runs a script also where it is no text,
-/// so a base with one the page cannot show is not built.
-fn base(name: String, version: String, out: &str) -> Result<Base, Failure> {
+/// so a base with one the page cannot show byte for byte is not built.
+fn base(name: String, version: String, out: &[u8]) -> Result<Base, Failure> {
     let (pkgbuild, others) = files(out)?;
-    let unseen = others
-        .iter()
-        .find(|file| file.text.is_none() && script(&file.name));
-    let (Some(pkgbuild), None) = (pkgbuild.text, unseen) else {
-        let file = unseen.map_or("PKGBUILD", |file| &file.name);
-        let detail = format!("{name}: {file} is not a text file");
+    let unseen = std::iter::once(&pkgbuild)
+        .chain(others.iter().filter(|file| script(&file.name)))
+        .find(|file| file.text.is_none() || !file.utf8)
+        .map(|file| file.name.clone());
+    let (Some(pkgbuild), None) = (pkgbuild.text, &unseen) else {
+        let file = unseen.unwrap_or_default();
+        let detail = format!("{name}: {file} is not a UTF-8 text file");
         return Err(Failure::new(op::PACKAGES_PKGBUILD, detail));
     };
     Ok(Base {
@@ -258,7 +265,7 @@ impl ReviewPage {
 
     fn open(&self, at: usize, plan: &Plan) -> Mode {
         let text = self.edit(at).unwrap_or(&plan.bases[at].pkgbuild);
-        Mode::Editing(at, Editor::new(text).coloured(highlight::line), None)
+        Mode::Editing(at, Editor::new(text).coloured(highlight::bash), None)
     }
 
     fn body(&self, plan: &Plan, ctx: &Ctx) -> Vec<Block> {
@@ -284,7 +291,7 @@ impl ReviewPage {
                 }
                 None => {
                     body.push(Block::Heading(format!("{name} {version}")));
-                    body.push(Block::File(highlight::bash(text)));
+                    body.push(plain(highlight::bash(text)));
                 }
             }
             body.extend(others(&base.others));
@@ -539,7 +546,7 @@ mod tests {
         let lines: String = text.split('\n').map(|line| format!("\t{line}\n")).collect();
         let names = ["PKGBUILD", "foo.install", "fix.patch"];
         let out: String = names.map(|name| format!("file\t{name}\n{lines}")).concat();
-        let (pkgbuild, others) = files(&out).unwrap();
+        let (pkgbuild, others) = files(out.as_bytes()).unwrap();
         page_of(&pkgbuild.text.unwrap(), others)
     }
 
@@ -605,21 +612,29 @@ mod tests {
 
     #[test]
     fn a_script_that_is_no_text_is_not_built() {
-        let read = |files: &str| {
-            let out = format!("commit\t6a21\nfile\tPKGBUILD\n{files}");
+        let read = |files: &[u8]| {
+            let out = [b"commit\t6a21\nfile\tPKGBUILD\n", files].concat();
             base("foo".into(), "1-1".into(), &out)
         };
-        let picture = read("\tpkgver=1\nfile\tlogo.png\nbinary\n");
-        assert_eq!(picture.unwrap().pkgbuild, "pkgver=1\n");
-        let none = base("foo".into(), "1-1".into(), "commit\t6a21\n");
+        for other in [&b"logo.png\nbinary\n"[..], b"fix.patch\n\t+M\xfcller\n"] {
+            let base = read(&[b"\tpkgver=1\nfile\t", other].concat()).unwrap();
+            assert_eq!((&*base.pkgbuild, &*base.commit), ("pkgver=1\n", "6a21"));
+        }
+        let none = base("foo".into(), "1-1".into(), b"commit\t6a21\n");
         assert!(none.is_err());
         for (files, name) in [
-            ("binary\n", "PKGBUILD"),
-            ("\tpkgver=1\nfile\tfoo.install\nbinary\n", "foo.install"),
-            ("\tpkgver=1\nfile\tlib/build.sh\nbinary\n", "lib/build.sh"),
+            (&b"binary\n"[..], "PKGBUILD"),
+            (b"\tx=\xff\n", "PKGBUILD"),
+            (b"\tpkgver=1\nfile\tfoo.install\nbinary\n", "foo.install"),
+            (b"\tpkgver=1\nfile\tlib/build.sh\nbinary\n", "lib/build.sh"),
+            (
+                b"\tpkgver=1\nfile\tlib/build.sh\n\tx=\xff\n",
+                "lib/build.sh",
+            ),
         ] {
             let failure = read(files).err().unwrap();
-            assert_eq!(failure.detail, format!("foo: {name} is not a text file"));
+            let detail = format!("foo: {name} is not a UTF-8 text file");
+            assert_eq!(failure.detail, detail);
         }
     }
 
@@ -648,10 +663,20 @@ mod tests {
             ("\u{13441}", "<U+13441>"),
             ("\u{e9}\r", "\u{e9}<U+000D>"),
             ("\u{e9}\u{200d}", "\u{e9}<U+200D>"),
-            ("\u{26a0}\u{fe0f}", "\u{26a0}<U+FE0F>"),
+            ("\u{263a}\u{fe0f}", "\u{263a}<U+FE0F>"),
             ("\u{600};", "<U+0600>;"),
             ("\u{1f1e9}", "<U+1F1E9>"),
             ("\u{f0000}", "<U+F0000>"),
+            ("\u{6f22}", "<U+6F22>"),
+            ("\u{5d0}", "<U+05D0>"),
+            ("\u{1bc70}", "<U+1BC70>"),
+            ("\u{1f600}", "<U+1F600>"),
+            ("\u{ff3c}", "<U+FF3C>"),
+            ("\u{2216}", "<U+2216>"),
+            ("\u{29f5}", "<U+29F5>"),
+            ("\u{2572}", "<U+2572>"),
+            ("\u{37e}", "<U+037E>"),
+            ("\u{1fef}", "<U+1FEF>"),
             ("  ", "\u{b7}\u{b7} "),
             ("\t", "\u{2192} "),
             (" \t ", " \u{2192}"),
@@ -690,7 +715,7 @@ mod tests {
 
     #[test]
     fn what_shows_is_not_marked() {
-        let text = "  echo '\u{e9}  \u{6f22} \u{1f600}' \\";
+        let text = "  echo '\u{e9}  \u{3bb} \u{436}' \\";
         let read = shown(&mut page_with(text), 1);
         assert!(!read.contains("<U+") && !read.contains('\u{b7}'), "{read}");
     }
