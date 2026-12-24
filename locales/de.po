@@ -400,6 +400,9 @@ msgstr "sudo-Passwort eingeben."
 msgid "Sends Ctrl+C."
 msgstr "Sendet Strg+C."
 
+msgid "Ends it immediately."
+msgstr "Beendet ihn sofort."
+
 msgid "Keep the current version"
 msgstr "Aktuelle Version behalten"
 

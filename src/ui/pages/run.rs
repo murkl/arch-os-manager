@@ -1050,6 +1050,10 @@ impl Page for RunPage {
                     t("Leave anyway?"),
                     t("The operation ends in the background."),
                 ),
+                // At the question of sudo `Run::interrupt` sends no Ctrl+C.
+                None if self.run.as_ref().is_some_and(Run::refused) => {
+                    (t("Stop the operation?"), t("Ends it immediately."))
+                }
                 None => (t("Stop the operation?"), t("Sends Ctrl+C.")),
             };
             answer.ask(area, buf, question, follows, ctx);
@@ -1441,4 +1445,25 @@ fn slot(color: vt100::Color, s: &crate::ui::Style) -> Option<Color> {
         150..330 => s.accent,
         _ => s.error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {
+        let mut ctx = Ctx::detached();
+        let (run, events) = Run::asked_again();
+        let mut page = RunPage::new(Job::new(op::SYSTEM_VALIDATE, Vec::new()));
+        page.run = Some(run);
+        assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Stay));
+        let shown = ctx.shown(&mut page);
+        if let Some(run) = &page.run {
+            run.interrupt();
+        }
+        events.iter().for_each(drop);
+        script::sudo::forget();
+        assert!(shown.contains("Ends it immediately."), "{shown}");
+    }
 }

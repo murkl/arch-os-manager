@@ -495,6 +495,29 @@ fn pasted(text: &str, bracketed: bool) -> String {
 }
 
 #[cfg(test)]
+impl Run {
+    /// A run sudo asks for another password, with what it tells from then on. The script counts
+    /// where a signal reaches it.
+    pub fn asked_again() -> (Run, std::sync::mpsc::Receiver<Event>) {
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        let script = r#"trap 'echo counted' INT TERM HUP EXIT
+            echo "$0"; read -r first <&4; echo Sorry, try again.
+            echo "$0"; read -r next <&4"#;
+        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
+        let given = vec![sudo::holding("wrong").unwrap()];
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
+        let mut run = Run::with(super::op::SYSTEM_VALIDATE, session, (24, 80));
+        run.given = 1;
+        while !run.refused() {
+            run.on_event(events.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        (run, events)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -573,22 +596,10 @@ mod tests {
 
     #[test]
     fn a_check_left_at_its_question_ends_at_once() {
-        let mut cmd = std::process::Command::new("/usr/bin/bash");
-        let script = r#"trap 'echo counted' INT TERM HUP EXIT
-            echo "$0"; read -r first <&4; echo Sorry, try again.
-            echo "$0"; read -r next <&4"#;
-        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
-        let given = vec![sudo::holding("wrong").unwrap()];
-        let (tx, events) = std::sync::mpsc::channel();
-        let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
-        let mut run = Run::with(super::super::op::SYSTEM_VALIDATE, session, (24, 80));
-        run.given = 1;
+        let (mut run, events) = Run::asked_again();
+        run.interrupt();
         while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
             run.on_event(event);
-            if run.refused() {
-                run.interrupt();
-            }
         }
         sudo::forget();
         assert_eq!(run.exit.map(|(code, _)| code), Some(137));

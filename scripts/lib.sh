@@ -278,6 +278,7 @@ pin() {
     scratch
     install -m 755 -- "${BASH_SOURCE[0]%/*}/data/lib-makepkg.sh" "${work}/makepkg"
     export SM_PINS="${work}/pins"
+    mkdir "$SM_PINS"
     for base in "${!sm_pins[@]}"; do
         mkdir -p "${SM_PINS}/${base}"
         printf '%s' "${sm_pins[$base]}" >"${SM_PINS}/${base}/commit"

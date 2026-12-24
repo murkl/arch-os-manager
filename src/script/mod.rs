@@ -748,6 +748,51 @@ mod tests {
     }
 
     #[test]
+    fn an_update_builds_no_package_named_without_its_review() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = std::env::temp_dir().join(format!("sm-unseen-{}", std::process::id()));
+        let makepkg = runtime.join("bin/makepkg");
+        std::fs::create_dir_all(runtime.join("bin")).unwrap();
+        std::fs::write(&makepkg, "#!/usr/bin/bash\necho \"built ${PWD##*/}\"\n").unwrap();
+        std::fs::set_permissions(&makepkg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The helper builds each package in a folder of its name, with the makepkg it is given.
+        let stand_in = r#"export SM_AUR=paru PATH="$XDG_RUNTIME_DIR/bin" TMPDIR="$XDG_RUNTIME_DIR"
+            sudo() { echo "$*"; }
+            pgrep() { false; }
+            touch() { /usr/bin/touch "$@"; }
+            git() { :; }
+            paru() {
+                local makepkg=makepkg package
+                while [ $# -gt 0 ] && [ "$1" != -- ]; do
+                    if [ "$1" = --makepkg ]; then makepkg="$BASH $2"; fi
+                    shift
+                done
+                for package in "${@:2}"; do
+                    mkdir -p "$XDG_RUNTIME_DIR/${package#aur/}"
+                    (cd "$XDG_RUNTIME_DIR/${package#aur/}" && $makepkg) || return
+                done
+            }"#;
+        let update = |args: &str| outcome("upgrade", args, stand_in, &runtime);
+        let updates = [
+            update("run --reviewed foo"),
+            update("run --pin foo c0ffee '' --reviewed foo"),
+            update("run --pin foo c0ffee '' --reviewed foo bar"),
+        ];
+        let left = std::fs::read_dir(&runtime).unwrap().flatten();
+        let left: Vec<_> = left.map(|entry| entry.file_name()).collect();
+        std::fs::remove_dir_all(&runtime).unwrap();
+        assert!(
+            !left
+                .iter()
+                .any(|name| name.as_encoded_bytes().starts_with(b"tmp.")),
+            "{left:?}"
+        );
+        let ended = |code, built: &str| (Some(code), format!("pacman -Syu\n{built}"));
+        let built = "built foo\n";
+        assert_eq!(updates, [ended(16, ""), ended(0, built), ended(16, built)]);
+    }
+
+    #[test]
     fn a_locked_account_is_told_only_after_a_refused_password() {
         let check = |given: &str, attempts: &str| {
             let stand_in = format!(

@@ -1951,7 +1951,7 @@ dependencies = [
  "smithay-clipboard",
  "softbuffer",
  "ttf-parser",
- "unicode-width",
+ "unicode-segmentation",
  "vt100",
  "winit",
 ]
