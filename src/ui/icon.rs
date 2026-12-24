@@ -50,3 +50,8 @@ pub const KERNEL: &str = "\u{f0768}";
 pub const DESKTOP: &str = "\u{f0379}";
 pub const BOOT: &str = "\u{f0425}";
 pub const PROJECT: &str = "\u{f02a4}";
+
+/// Whether a symbol is one of these: the plane they lie in holds no text.
+pub fn is(c: char) -> bool {
+    ('\u{f0000}'..='\u{ffffd}').contains(&c)
+}

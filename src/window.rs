@@ -6,7 +6,7 @@ use std::io;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,66 @@ impl Backend for Grid {
     }
 }
 
+/// Text marked with the mouse, row by row as in a terminal, between two gaps: the one before
+/// the cell a position names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Selection {
+    from: Position,
+    to: Position,
+    /// The button is still down.
+    held: bool,
+}
+
+impl Selection {
+    fn is_empty(&self) -> bool {
+        self.from == self.to
+    }
+
+    /// The marked cells as rows with their columns, in a grid of `width`.
+    fn rows(&self, width: u16) -> impl Iterator<Item = (u16, std::ops::Range<u16>)> {
+        let (mut start, mut end) = (self.from, self.to);
+        if (end.y, end.x) < (start.y, start.x) {
+            std::mem::swap(&mut start, &mut end);
+        }
+        (start.y..=end.y).map(move |y| {
+            let left = if y == start.y { start.x } else { 0 };
+            let right = if y == end.y { end.x } else { width };
+            (y, left..right)
+        })
+    }
+
+    /// The marked text, without icons and the blanks that fill a row.
+    fn text(&self, grid: &Buffer) -> String {
+        let row = |(y, columns): (u16, std::ops::Range<u16>)| {
+            let mut text = String::new();
+            let mut covered = 0;
+            for x in columns {
+                if x < covered {
+                    continue;
+                }
+                let cell = &grid[(x, y)];
+                covered = x + cell.cell_width();
+                if !cell.symbol().starts_with(crate::ui::icon::is) {
+                    text.push_str(cell.symbol());
+                }
+            }
+            text.trim_end().to_string()
+        };
+        let rows: Vec<String> = self.rows(grid.area.width).map(row).collect();
+        rows.join("\n")
+    }
+
+    fn mark(&self, grid: &mut Buffer, style: &crate::ui::Style) {
+        for (y, columns) in self.rows(grid.area.width) {
+            for x in columns {
+                let cell = &mut grid[(x, y)];
+                (cell.fg, cell.bg) = (style.background, style.text);
+                cell.modifier.remove(Modifier::REVERSED);
+            }
+        }
+    }
+}
+
 /// A face parsed on a thread of its own, taken over when first drawn with.
 struct Face {
     bytes: &'static [u8],
@@ -282,6 +342,7 @@ struct Win {
     fonts: Fonts,
     modifiers: ModifiersState,
     pointer: PhysicalPosition<f64>,
+    selection: Option<Selection>,
     /// When the next tick is due.
     wake: Instant,
     /// The cursor was shown, not hidden, when the window was last painted.
@@ -298,7 +359,7 @@ struct Win {
     dirty: bool,
     /// The cells of a frame that dropped out of `shown`, kept for the next one.
     spare: Option<Buffer>,
-    /// The desktop's clipboard, read for a paste. None where the display hands none out.
+    /// The desktop's clipboard. None where the display hands none out.
     clipboard: Option<Arc<Mutex<smithay_clipboard::Clipboard>>>,
     /// Until when this turn of the loop takes messages, so a flood of them still gets drawn.
     due: Instant,
@@ -334,6 +395,7 @@ impl Win {
             fonts: Fonts::new(faces),
             modifiers: ModifiersState::empty(),
             pointer: PhysicalPosition::new(0.0, 0.0),
+            selection: None,
             wake: Instant::now(),
             blinked: false,
             error: None,
@@ -374,10 +436,8 @@ impl Win {
         let send = self.app.ctx.sender();
         std::thread::spawn(move || {
             // One read at a time: behind one that hangs, every further paste would wait too.
-            let clipboard = match clipboard.try_lock() {
-                Ok(clipboard) => clipboard,
-                Err(TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(TryLockError::WouldBlock) => return,
+            let Some(clipboard) = unlocked(&clipboard) else {
+                return;
             };
             match clipboard.load() {
                 Ok(text) => send(Msg::Paste(text)),
@@ -386,7 +446,51 @@ impl Win {
         });
     }
 
+    /// The marked text to the clipboard, which hands it out on a thread of its own.
+    fn copy(&mut self, event_loop: &ActiveEventLoop) {
+        let text = self.marked().filter(|text| !text.is_empty());
+        let (Some(text), Some(clipboard)) = (text, self.clipboard.clone()) else {
+            return;
+        };
+        match unlocked(&clipboard) {
+            Some(clipboard) => clipboard.store(text),
+            None => {
+                crate::warn!("not copied: a paste still waits for its text");
+                return;
+            }
+        }
+        self.handle(Msg::Copied, event_loop);
+    }
+
+    fn marked(&self) -> Option<String> {
+        let grid = &self.terminal.backend().buffer;
+        self.selection.map(|selection| selection.text(grid))
+    }
+
+    fn select(&mut self, selection: Option<Selection>) {
+        if self.selection != selection {
+            self.selection = selection;
+            self.terminal.backend_mut().changed = true;
+            self.dirty = true;
+        }
+    }
+
+    /// The gap between two cells nearest to the pointer.
+    fn gap(&self) -> Option<Position> {
+        let window = self.window.as_ref()?;
+        let size = window.inner_size();
+        let (ox, oy, area) = layout(size.width, size.height, &self.fonts, window.scale_factor());
+        let (cw, ch) = self.fonts.cell;
+        // A float saturates as it becomes a cell, so left and above end at 0.
+        let x = ((self.pointer.x - f64::from(ox)) / f64::from(cw)).round() as u16;
+        let y = ((self.pointer.y - f64::from(oy)) / f64::from(ch)) as u16;
+        Some(Position::new(x.min(area.width), y.min(area.height - 1)))
+    }
+
     fn handle(&mut self, msg: Msg, event_loop: &ActiveEventLoop) {
+        if matches!(msg, Msg::Key(_) | Msg::Held(_)) {
+            self.select(None);
+        }
         self.dirty = true;
         self.app.handle(msg);
         if self.app.done() {
@@ -406,11 +510,20 @@ impl Win {
         if self.terminal.backend().buffer.area != area {
             self.terminal.backend_mut().buffer = Buffer::empty(area);
             self.terminal.backend_mut().changed = true;
+            self.selection = None;
         }
+        // While text is being marked the grid stands still, so it does not move away.
+        if self.selection.is_some_and(|s| s.held && !s.is_empty()) {
+            return Ok(self.terminal.backend().changed);
+        }
+        let marked = self.marked();
         let app = &mut self.app;
         self.terminal
             .draw(|f| app.draw(f))
             .map_err(|e| e.to_string())?;
+        if self.marked() != marked {
+            self.selection = None;
+        }
         Ok(self.terminal.backend().changed)
     }
 
@@ -450,6 +563,9 @@ impl Win {
         let composed = &self.terminal.backend().buffer;
         grid.area = composed.area;
         grid.content.clone_from(&composed.content);
+        if let Some(selection) = &self.selection {
+            selection.mark(&mut grid, &self.app.ctx.style);
+        }
         let shown = Shown {
             grid,
             cursor,
@@ -613,6 +729,12 @@ impl ApplicationHandler<()> for Win {
             {
                 self.paste();
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && copies(&event.logical_key, event.physical_key, self.modifiers) =>
+            {
+                self.copy(event_loop);
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let (logical, physical) = (&event.logical_key, event.physical_key);
                 for key in keys(logical, physical, event.text.as_deref(), self.modifiers) {
@@ -626,6 +748,11 @@ impl ApplicationHandler<()> for Win {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = position;
+                if let Some(selection) = self.selection.filter(|s| s.held)
+                    && let Some(to) = self.gap()
+                {
+                    self.select(Some(Selection { to, ..selection }));
+                }
                 let icon = match self.edge() {
                     Some(ResizeDirection::East | ResizeDirection::West) => CursorIcon::EwResize,
                     Some(ResizeDirection::North | ResizeDirection::South) => CursorIcon::NsResize,
@@ -650,8 +777,23 @@ impl ApplicationHandler<()> for Win {
                 let _ = match self.edge() {
                     Some(direction) => w.drag_resize_window(direction),
                     None if self.pointer.y < header => w.drag_window(),
-                    None => Ok(()),
+                    None => {
+                        self.select(self.gap().map(|at| Selection {
+                            from: at,
+                            to: at,
+                            held: true,
+                        }));
+                        Ok(())
+                    }
                 };
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let marked = self.selection.filter(|s| !s.is_empty());
+                self.select(marked.map(|s| Selection { held: false, ..s }));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.wheel += match delta {
@@ -732,6 +874,27 @@ fn letter(key: &Named, physical: PhysicalKey) -> Option<char> {
         Some(i) => char::from(b'a' + i as u8),
         None => typed.to_ascii_lowercase(),
     })
+}
+
+/// The clipboard, none while another thread reads it.
+fn unlocked(
+    clipboard: &Mutex<smithay_clipboard::Clipboard>,
+) -> Option<MutexGuard<'_, smithay_clipboard::Clipboard>> {
+    match clipboard.try_lock() {
+        Ok(clipboard) => Some(clipboard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Whether a key press copies, as in a terminal: ctrl+shift+c or ctrl+insert.
+fn copies(key: &Named, physical: PhysicalKey, modifiers: ModifiersState) -> bool {
+    let (ctrl, shift) = (modifiers.control_key(), modifiers.shift_key());
+    match key {
+        Named::Character(_) => ctrl && shift && letter(key, physical) == Some('c'),
+        Named::Named(NamedKey::Insert) => ctrl && !shift,
+        _ => false,
+    }
 }
 
 /// Whether a key press pastes, as in a terminal: ctrl+shift+v or shift+insert.
@@ -1081,6 +1244,49 @@ impl Canvas<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn marked(from: (u16, u16), to: (u16, u16)) -> Selection {
+        Selection {
+            from: from.into(),
+            to: to.into(),
+            held: false,
+        }
+    }
+
+    #[test]
+    fn a_selection_takes_the_text_between_its_ends() {
+        let icon = crate::ui::icon::LOG;
+        let grid = Buffer::with_lines(["one two   ", "日本 x    ", &format!("{icon}  Log    ")]);
+        let text = |from, to| marked(from, to).text(&grid);
+        assert_eq!(text((4, 0), (7, 0)), "two");
+        assert_eq!(text((7, 0), (4, 0)), "two");
+        assert_eq!(text((4, 0), (4, 1)), "two\n日本");
+        assert_eq!(text((0, 2), (10, 2)), "  Log");
+        assert_eq!(text((8, 0), (10, 0)), "");
+    }
+
+    #[test]
+    fn a_selection_shows_on_the_cells_it_takes() {
+        let mut grid = Buffer::empty(Rect::new(0, 0, 3, 3));
+        let style = crate::ui::Ctx::detached().style;
+        marked((2, 0), (1, 2)).mark(&mut grid, &style);
+        let cells = grid.content().iter();
+        let shown: Vec<bool> = cells.map(|cell| cell.bg == style.text).collect();
+        let (on, off) = (true, false);
+        assert_eq!(shown, [off, off, on, on, on, on, on, off, off]);
+    }
+
+    #[test]
+    fn copy_and_paste_have_the_keys_of_a_terminal() {
+        let c = Named::Character("C".into());
+        let insert = Named::Named(NamedKey::Insert);
+        let place = PhysicalKey::Code(KeyCode::KeyC);
+        let (ctrl, shift) = (ModifiersState::CONTROL, ModifiersState::SHIFT);
+        assert!(copies(&c, place, ctrl | shift));
+        assert!(!copies(&c, place, ctrl));
+        assert!(copies(&insert, place, ctrl) && !pastes(&insert, place, ctrl));
+        assert!(pastes(&insert, place, shift) && !copies(&insert, place, shift));
+    }
 
     #[test]
     fn a_symbol_covers_the_cells_the_buffer_gives_it() {
