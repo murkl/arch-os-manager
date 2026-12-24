@@ -1,4 +1,4 @@
-//! Questions a run asks, recognised in the C locale the scripts run in.
+//! Questions a run asks, recognised in the C locale the operations run in.
 
 use super::sudo;
 use crate::i18n::{t, tf};

@@ -4,7 +4,7 @@ use super::list::Row;
 use super::pages;
 use super::{Ctx, Page, Tone};
 use crate::i18n::t;
-use crate::script::op;
+use crate::ops;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
@@ -178,13 +178,13 @@ impl Target {
         SETTINGS.iter().any(|group| group.contains(&self))
     }
 
-    /// The script whose optional packages decide whether this can open.
-    pub fn script(self) -> Option<crate::script::Op> {
+    /// The operation whose optional packages decide whether this can open.
+    pub fn op(self) -> Option<ops::Op> {
         match self {
-            Target::Pacnew => Some(op::PACNEW_LIST),
-            Target::Cleanup => Some(op::CLEANUP_PLAN),
-            Target::Firmware => Some(op::FIRMWARE_LIST),
-            Target::Notifications => Some(op::DESKTOP_NOTIFY),
+            Target::Pacnew => Some(ops::pacnew::LIST),
+            Target::Cleanup => Some(ops::cleanup::PLAN),
+            Target::Firmware => Some(ops::firmware::LIST),
+            Target::Notifications => Some(ops::desktop::NOTIFY),
             _ => None,
         }
     }
@@ -194,10 +194,10 @@ impl Target {
         let features = ctx.features()?;
         match self {
             Target::Flatpak => (!features.ok("flatpak")).then_some("flatpak"),
-            Target::AurReview => crate::script::aur()
+            Target::AurReview => crate::run::aur()
                 .is_none()
                 .then_some(crate::settings::AUR_HELPERS[0]),
-            _ => crate::script::missing(self.script()?, features),
+            _ => crate::run::missing(self.op()?, features),
         }
     }
 
@@ -225,7 +225,7 @@ impl Target {
         let page: Box<dyn Page> = match self {
             Target::Upgrade => Box::new(pages::upgrade::UpgradePage::new()),
             Target::Reboot => pages::run::start(
-                pages::run::Job::new(op::SYSTEM_REBOOT, Vec::new()).named(self.label()),
+                pages::run::Job::new(ops::system::REBOOT, Vec::new()).named(self.label()),
                 ctx,
             ),
             Target::News => Box::new(pages::news::NewsPage::new()),

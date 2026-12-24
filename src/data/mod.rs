@@ -1,4 +1,4 @@
-//! What the scripts and the kernel print, read into values. Pure functions, tested against real
+//! What the operations and the kernel print, read into values. Pure functions, tested against real
 //! output.
 
 pub mod aur;

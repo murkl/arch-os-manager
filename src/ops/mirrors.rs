@@ -3,7 +3,7 @@
 use std::os::unix::fs::MetadataExt;
 
 use super::exec::{OrFail, arg, tell};
-use super::{Area, Cx, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -32,7 +32,12 @@ pub static AREA: Area = Area {
     )
 };
 
-const LIST: &str = "/etc/pacman.d/mirrorlist";
+pub const LIST: Op = AREA.op("list");
+pub const RANK: Op = AREA.op("rank");
+pub const READ: Op = AREA.op("read");
+pub const SAVE: Op = AREA.op("save");
+
+const MIRRORLIST: &str = "/etc/pacman.d/mirrorlist";
 
 /// The address a line of the list names: `Server = https://…`.
 fn server(line: &str) -> Option<&str> {
@@ -46,14 +51,14 @@ fn server(line: &str) -> Option<&str> {
 }
 
 fn list(cx: &mut Cx, _: &[String]) -> Result {
-    let changed = std::fs::metadata(LIST).or_fail(LIST)?.mtime();
+    let changed = std::fs::metadata(MIRRORLIST).or_fail(MIRRORLIST)?.mtime();
     tell!("changed\t{changed}");
     let timer = cx
         .cmd("systemctl", ["is-enabled", "--quiet", "reflector.timer"])
         .quiet()
         .ok();
     tell!("timer\t{}", if timer { "on" } else { "off" });
-    let text = std::fs::read(LIST).or_fail(LIST)?;
+    let text = std::fs::read(MIRRORLIST).or_fail(MIRRORLIST)?;
     for url in String::from_utf8_lossy(&text).lines().filter_map(server) {
         tell!("server\t{url}");
     }
@@ -65,7 +70,7 @@ fn list(cx: &mut Cx, _: &[String]) -> Result {
 /// succeeds, so the list tells whether it ran.
 fn rank(cx: &mut Cx, _: &[String]) -> Result {
     let written = || {
-        std::fs::metadata(LIST)
+        std::fs::metadata(MIRRORLIST)
             .ok()
             .map(|m| (m.mtime(), m.mtime_nsec()))
     };
@@ -80,8 +85,8 @@ fn rank(cx: &mut Cx, _: &[String]) -> Result {
 }
 
 fn read(_: &mut Cx, _: &[String]) -> Result {
-    let mut list = std::fs::File::open(LIST).or_fail(LIST)?;
-    std::io::copy(&mut list, &mut std::io::stdout().lock()).or_fail(LIST)?;
+    let mut list = std::fs::File::open(MIRRORLIST).or_fail(MIRRORLIST)?;
+    std::io::copy(&mut list, &mut std::io::stdout().lock()).or_fail(MIRRORLIST)?;
     Ok(())
 }
 
@@ -97,10 +102,10 @@ fn save(cx: &mut Cx, args: &[String]) -> Result {
     if !std::fs::read(new).is_ok_and(serves) {
         return exit(12);
     }
-    let beside = format!("{LIST}.new");
+    let beside = format!("{MIRRORLIST}.new");
     cx.sudo("install", ["-m", "644", "-T", "--", new, &beside])
         .run()?;
-    cx.sudo("mv", ["-f", "--", &beside, LIST]).run()
+    cx.sudo("mv", ["-f", "--", &beside, MIRRORLIST]).run()
 }
 
 #[cfg(test)]

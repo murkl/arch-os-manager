@@ -6,7 +6,8 @@ use ratatui::layout::Rect;
 
 use super::run::{Job, start};
 use crate::i18n::t;
-use crate::script::{Op, op};
+use crate::ops::{self, Op};
+
 use crate::ui::icon;
 use crate::ui::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Page, Tone};
@@ -28,19 +29,19 @@ impl RepairPage {
     pub fn new() -> RepairPage {
         let repairs = [
             Repair {
-                op: op::REPAIR_RUN,
+                op: ops::repair::RUN,
                 name: t("Package management"),
                 icon: icon::REPAIR,
                 note: t("Removes a stale lock, updates the keyring and the system."),
             },
             Repair {
-                op: op::REPAIR_KEYRING,
+                op: ops::repair::KEYRING,
                 name: t("Keyring"),
                 icon: icon::KEYRING,
                 note: t("Rebuilds the keyring from the keyring packages."),
             },
             Repair {
-                op: op::REPAIR_FILES,
+                op: ops::repair::FILES,
                 name: t("Package files"),
                 icon: icon::VERIFY,
                 note: t("Finds packages with missing or altered files."),

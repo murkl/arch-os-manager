@@ -8,7 +8,7 @@ use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
 use super::exec::{OrFail, Scratch, arg, held, lock_path, pass};
-use super::{Area, Cx, Lock, Operation, Result, aur, exit};
+use super::{Area, Cx, Lock, Op, Operation, Result, aur, exit};
 
 pub static AREA: Area = Area {
     // One update at a time, waited for a moment, as a run may just end.
@@ -47,6 +47,12 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const LIST: Op = AREA.op("list");
+pub const AUR: Op = AREA.op("aur");
+pub const NEWS: Op = AREA.op("news");
+pub const IDLE: Op = AREA.op("idle");
+pub const RUN: Op = AREA.op("run");
 
 /// The first words of a line, each between `blanks`, then what is left of it without the blanks
 /// around it, whatever lies within.

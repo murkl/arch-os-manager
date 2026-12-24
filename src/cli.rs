@@ -7,7 +7,8 @@ use std::time::Duration;
 use crate::data::features::Features;
 use crate::data::updates::{self, Pending, Source};
 use crate::i18n::{self, Lang, t, tn};
-use crate::script::{self, Failure, op, query, query_within};
+use crate::ops;
+use crate::run::{self, Failure, query, query_within};
 use crate::settings::Settings;
 use crate::state::State;
 use crate::ui::Target;
@@ -111,7 +112,7 @@ pub fn main() -> ExitCode {
         && command == "sudo-renew"
         && let (Ok(parent), Ok(every)) = (parent.parse(), every.parse())
     {
-        return script::sudo::renew(parent, Duration::from_secs(every));
+        return run::sudo::renew(parent, Duration::from_secs(every));
     }
     let (window, target, command, only_new) = match parse(args) {
         Ok(Ask::Help) => {
@@ -187,7 +188,7 @@ pub fn main() -> ExitCode {
         }
     };
     // The interface stays with a run it left. Whatever still runs ends its work first.
-    script::wait();
+    run::wait();
     // What was chosen right before quitting may still be on its way to the disk.
     if !crate::ui::settle(WRITES) {
         crate::warn!(
@@ -199,11 +200,11 @@ pub fn main() -> ExitCode {
             WRITES.as_secs()
         );
     }
-    script::cleanup();
+    run::cleanup();
     code
 }
 
-/// Ends a command as the signal does, once the scripts it wrote out are gone. All but the
+/// Ends a command as the signal does, once the texts it wrote out are gone. All but the
 /// interrupt end the interface too.
 fn end_on_signals() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_else(|e| {
@@ -215,7 +216,7 @@ fn end_on_signals() {
             std::thread::spawn(move || {
                 if let Some(signal) = signals.forever().next() {
                     crate::info!("signal {signal}");
-                    script::cleanup();
+                    run::cleanup();
                     let _ = signal_hook::low_level::emulate_default_handler(signal);
                 }
             });
@@ -261,7 +262,7 @@ fn setup() -> Result<(Settings, Features), Failure> {
             .unwrap_or_else(Lang::detect),
     );
     let features = Features::load()?;
-    script::configure(&settings, Some(&features));
+    run::configure(&settings, Some(&features));
     Ok((settings, features))
 }
 
@@ -292,17 +293,17 @@ const UPGRADE: Duration = Duration::from_secs(60 * 60);
 /// The pending updates, with the AUR helper the settings choose, once an upgrade of this user has
 /// ended.
 fn pending(features: &Features) -> Result<Pending, Failure> {
-    if let Some(p) = script::missing(op::UPGRADE_LIST, features) {
-        return Err(Failure::new(op::UPGRADE_LIST, format!("needs {p}")));
+    if let Some(p) = run::missing(ops::upgrade::LIST, features) {
+        return Err(Failure::new(ops::upgrade::LIST, format!("needs {p}")));
     }
-    // The query outlasts the script's own wait, which says why it gave up.
+    // The query outlasts the operation's own wait, which says why it gave up.
     let wait = UPGRADE.as_secs().to_string();
     query_within(
-        op::UPGRADE_IDLE,
+        ops::upgrade::IDLE,
         &[&wait],
         UPGRADE + Duration::from_secs(60),
     )?;
-    Ok(updates::parse(&query(op::UPGRADE_LIST, &[])?))
+    Ok(updates::parse(&query(ops::upgrade::LIST, &[])?))
 }
 
 fn check() -> ExitCode {
@@ -330,7 +331,7 @@ fn check() -> ExitCode {
     }
 }
 
-/// What a notification came to: the handle the script gave it, and the answer.
+/// What a notification came to: the handle the operation gave it, and the answer.
 #[derive(Debug, Default, PartialEq)]
 struct Answer {
     shown: Option<String>,
@@ -413,11 +414,11 @@ fn notify(only_new: bool) -> ExitCode {
         list.len(),
         &[],
     );
-    // It waits for a click until the timer is due again, which then takes its place. The script
-    // stops waiting by itself, the limit catches one that does not.
+    // It waits for a click until the timer is due again, which then takes its place. The
+    // operation stops waiting by itself, the limit catches one that does not.
     let every = settings.every();
-    let shown = script::query_lines(
-        op::DESKTOP_NOTIFY,
+    let shown = run::query_lines(
+        ops::desktop::NOTIFY,
         &[
             t("System update"),
             &text,
@@ -449,7 +450,7 @@ fn notify(only_new: bool) -> ExitCode {
                 .unwrap_or_default()
                 .display()
                 .to_string();
-            if let Err(f) = query(op::DESKTOP_OPEN, &[&exe, Target::Upgrade.id()]) {
+            if let Err(f) = query(ops::desktop::OPEN, &[&exe, Target::Upgrade.id()]) {
                 crate::warn!("notify: {}", f.detail);
             }
             ExitCode::SUCCESS

@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::ops;
 use crate::ops::features::{FACTS, OPTIONAL, Optional};
-use crate::script::{Failure, op, query};
+use crate::run::{Failure, query};
 use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
 /// Every optional package as group, name and what is declared of it, by group and then by name.
@@ -44,7 +45,7 @@ impl Features {
             .chain(FACTS.iter().map(|fact| format!("@{}", fact.name)))
             .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(Features::parse(&query(op::FEATURES_PROBE, &args)?))
+        Ok(Features::parse(&query(ops::features::PROBE, &args)?))
     }
 
     pub fn parse(out: &str) -> Features {
@@ -98,7 +99,7 @@ impl Features {
             .any(|(p, s)| p == package && *s == Status::Broken)
     }
 
-    /// The helper scripts get: the chosen one, none where it is not installed. With none
+    /// The helper operations get: the chosen one, none where it is not installed. With none
     /// chosen the first that works, else the first installed. One that no longer starts, as
     /// after a pacman update until it is rebuilt, still counts, so the AUR fails with its error
     /// instead of being left out.
@@ -114,7 +115,7 @@ impl Features {
         }
     }
 
-    /// The diff tool scripts get: the chosen one where it works, else the first that works.
+    /// The diff tool operations get: the chosen one where it works, else the first that works.
     pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&'static str> {
         let works = || DIFF_TOOLS.into_iter().filter(|t| self.ok(t));
         works()
@@ -122,7 +123,7 @@ impl Features {
             .or_else(|| works().next())
     }
 
-    /// Whether scripts update Flatpak: as chosen where it is there.
+    /// Whether operations update Flatpak: as chosen where it is there.
     pub fn flatpak(&self, updates: bool) -> bool {
         updates && self.ok("flatpak")
     }

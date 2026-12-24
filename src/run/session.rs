@@ -1,4 +1,4 @@
-//! A script on its own pseudo terminal, so pacman and its kin behave as at a console.
+//! An operation on its own pseudo terminal, so pacman and its kin behave as at a console.
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -17,8 +17,8 @@ use super::{Op, attach, command, pipe};
 #[derive(Debug)]
 pub enum Event {
     Output(Vec<u8>),
-    /// A line lib.sh wrote to fd 3.
-    Script(String),
+    /// A line the operation wrote to fd 3.
+    Line(String),
     /// The exit code. A signal counts as 128 plus its number.
     Exit(i32),
 }
@@ -26,8 +26,8 @@ pub enum Event {
 /// What waits to be typed at most. More is dropped: the program does not read.
 const INPUT: usize = 64;
 
-/// Programs started that have not ended. The process outlives them, since a script writes its
-/// events and output to pipes only this process reads, and dies at the next write without it.
+/// Programs started that have not ended. The process outlives them, since an operation writes
+/// its events and output to pipes only this process reads, and dies at the next write without it.
 static LIVE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// Whether a program started here still runs.
@@ -79,8 +79,8 @@ impl Session {
         self.held.clear();
     }
 
-    /// Runs `cmd` on a new pseudo terminal, with fd 3 for lib.sh's events and what `given` reads
-    /// from at fd 4 and on.
+    /// Runs `cmd` on a new pseudo terminal, with fd 3 for its events and what `given` reads from
+    /// at fd 4 and on.
     pub(super) fn spawn_with(
         mut cmd: std::process::Command,
         (rows, cols): (u16, u16),
@@ -128,7 +128,7 @@ impl Session {
                 attach(&fds)
             });
         }
-        let mut child = cmd.spawn().map_err(|e| format!("bash: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("system-manager: {e}"))?;
         *LIVE.0.lock().unwrap() += 1;
         drop(cmd);
         drop((events_w, given));
@@ -205,9 +205,9 @@ impl Session {
     }
 }
 
-/// Reads the terminal and lib.sh's events, which never block, in one place. After each read of
-/// the terminal the events written meanwhile go first, so an event reaches the runtime before any
-/// output written after it, as the hand-over before the AUR helper's first question.
+/// Reads the terminal and the operation's events, which never block, in one place. After each
+/// read of the terminal the events written meanwhile go first, so an event reaches the runtime
+/// before any output written after it, as the hand-over before the AUR helper's first question.
 fn relay(terminal: BorrowedFd<'_>, events: OwnedFd, sink: &dyn Fn(Event)) {
     let mut events = Some(events);
     let (mut open, mut pending, mut buf) = (true, Vec::new(), [0u8; 8192]);
@@ -240,7 +240,7 @@ fn relay(terminal: BorrowedFd<'_>, events: OwnedFd, sink: &dyn Fn(Event)) {
         }
         while let Some(at) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..=at).collect();
-            sink(Event::Script(
+            sink(Event::Line(
                 String::from_utf8_lossy(&line[..at]).into_owned(),
             ));
         }
@@ -249,13 +249,11 @@ fn relay(terminal: BorrowedFd<'_>, events: OwnedFd, sink: &dyn Fn(Event)) {
         }
     }
     if !pending.is_empty() {
-        sink(Event::Script(
-            String::from_utf8_lossy(&pending).into_owned(),
-        ));
+        sink(Event::Line(String::from_utf8_lossy(&pending).into_owned()));
     }
 }
 
-/// Takes what lib.sh wrote, without waiting. False once its end is closed.
+/// Takes what the operation wrote, without waiting. False once its end is closed.
 fn drain(events: &OwnedFd, pending: &mut Vec<u8>) -> bool {
     let mut buf = [0u8; 4096];
     loop {
@@ -288,13 +286,10 @@ type Given = (OwnedFd, UnixStream);
 fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Given>), String> {
     let mut cmd = command(op, args)?;
     let mut given = Vec::new();
-    if op.meta().sudo {
+    if op.operation.sudo {
         cmd.env("SM_RUN", op.title());
         if let Some(password) = super::sudo::get() {
             cmd.env("SM_PASSWORD", "on");
-            if let Ok(program) = crate::paths::program() {
-                cmd.env("SM_PROGRAM", program);
-            }
             let holding = || super::sudo::holding(&password).map_err(|e| e.to_string());
             given = vec![holding()?, holding()?];
         }

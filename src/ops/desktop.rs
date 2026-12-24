@@ -7,7 +7,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 use super::exec::{ARCH_UPDATE, Cmd, OrFail, arch_update_dir, arg, base, tell};
-use super::{Area, Cx, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -50,8 +50,15 @@ pub static AREA: Area = Area {
     )
 };
 
-const ICON: &[u8] = include_bytes!("../../scripts/data/desktop-icon.svg");
-const SYMBOLIC: &[u8] = include_bytes!("../../scripts/data/desktop-icon-symbolic.svg");
+pub const APPLY: Op = AREA.op("apply");
+pub const NOTIFY: Op = AREA.op("notify");
+pub const CLOSE: Op = AREA.op("close");
+pub const OPEN: Op = AREA.op("open");
+pub const EXTENSION_INSTALL: Op = AREA.op("extension-install");
+pub const EXTENSION_REMOVE: Op = AREA.op("extension-remove");
+
+const ICON: &[u8] = include_bytes!("../../assets/icons/desktop-icon.svg");
+const SYMBOLIC: &[u8] = include_bytes!("../../assets/icons/desktop-icon-symbolic.svg");
 /// Notifications show the Arch Linux mark of the package filesystem, the menu entry its own
 /// icon.
 const LOGO: &str = "/usr/share/pixmaps/archlinux-logo.svg";

@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 
 use super::lines::Lines;
 use super::session::{Event, Session};
-use super::{Failure, Op, Progress, Prompt, prompt, sudo};
+use super::{Failure, Progress, Prompt, prompt, sudo};
 use crate::i18n::t;
+use crate::ops::{self, Op};
 
 const KEEP: usize = 300;
-/// How a line of verbose output names the next program, after its indent: PS4 of lib.sh.
+/// How a line of verbose output names the next program, after its indent.
 const TRACED: &str = "$ ";
 /// Output can trail the exit by a moment. The result waits for it.
 const SETTLE: Duration = Duration::from_millis(250);
@@ -27,11 +28,11 @@ pub struct Run {
     lines: Lines,
     recent: VecDeque<String>,
     pub progress: Progress,
-    /// The sentence of the step lib.sh announced last.
+    /// The sentence of the step the operation announced last.
     pub step: Option<String>,
-    /// The program the script started last, as xtrace names it.
+    /// The program the operation started last, as it names it on fd 3.
     pub command: Option<String>,
-    /// What lib.sh named as found, in order.
+    /// What the operation named as found, in order.
     pub found: Vec<String>,
     /// A question waiting for the person.
     pub prompt: Option<Prompt>,
@@ -41,7 +42,7 @@ pub struct Run {
     tried: bool,
     /// Verbose output: every prompt is typed.
     verbose: bool,
-    /// The script handed the terminal to the person, as for the AUR helper in verbose output,
+    /// The operation handed the terminal to the person, as for the AUR helper in verbose output,
     /// until it takes it back. Every prompt is typed meanwhile.
     pub handed: bool,
     /// The person said no to a question that defaults to yes, and which program got it, counted
@@ -200,10 +201,11 @@ impl Run {
                 }
                 self.check_prompt();
             }
-            Event::Script(line) => {
+            Event::Line(line) => {
                 if let Some(key) = line.strip_prefix("step\t") {
                     crate::info!("{}: step {key}", self.op);
-                    self.step = self.op.meta().steps.get(key).map(|s| t(s).to_string());
+                    let step = ops::text(self.op.operation.steps, key);
+                    self.step = step.map(|s| t(s).to_string());
                 } else if let Some(command) = line.strip_prefix("cmd\t") {
                     crate::log::write("RUN", &format!("{}| {command}", self.op));
                     self.trace(command);
@@ -396,7 +398,7 @@ impl Run {
         if self.refused() {
             return self.session.signal(Signal::KILL);
         }
-        // The interrupt for what the script's ignored hang-up never reaches, as makepkg, the
+        // The interrupt for what the operation's ignored hang-up never reaches, as makepkg, the
         // hang-up for an editor that reads the interrupt as a key.
         if self.handed {
             self.session.signal(Signal::INT);
@@ -419,7 +421,7 @@ impl Run {
         self.session.resize(rows, cols);
     }
 
-    /// Names `command` above its output after a blank line, as PS4 of lib.sh does in verbose
+    /// Names `command` above its output after a blank line, as an operation does in verbose
     /// output, so the history holds every program and a scroll through it finds each at a glance.
     fn trace(&mut self, command: &str) {
         let gap = match self.screen.screen().cursor_position() {
@@ -471,9 +473,9 @@ impl Run {
         }
         let mut failure = Failure::classify(self.op, Some(code), self.fail.as_deref(), tail);
         if self.declined.is_some()
-            && let Some(text) = super::meta(self.op.script).declined.get(&code)
+            && let Some(text) = ops::text(self.op.area.declined, code)
         {
-            failure.known = Some(text.as_str());
+            failure.known = Some(text);
         }
         Some(Err(failure))
     }
@@ -496,8 +498,8 @@ fn pasted(text: &str, bracketed: bool) -> String {
 
 #[cfg(test)]
 impl Run {
-    /// A run sudo asks for another password, with what it tells from then on. The script counts
-    /// where a signal reaches it.
+    /// A run sudo asks for another password, with what it tells from then on. Its program
+    /// counts where a signal reaches it.
     pub fn asked_again() -> (Run, std::sync::mpsc::Receiver<Event>) {
         let mut cmd = std::process::Command::new("/usr/bin/bash");
         let script = r#"trap 'echo counted' INT TERM HUP EXIT
@@ -508,7 +510,7 @@ impl Run {
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
         let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
-        let mut run = Run::with(super::op::SYSTEM_VALIDATE, session, (24, 80));
+        let mut run = Run::with(crate::ops::system::VALIDATE, session, (24, 80));
         run.given = 1;
         while !run.refused() {
             run.on_event(events.recv_timeout(Duration::from_secs(10)).unwrap());
@@ -533,7 +535,7 @@ mod tests {
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
         let session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
-        let mut run = Run::with(super::super::op::SYSTEM_VALIDATE, session, (24, 80));
+        let mut run = Run::with(crate::ops::system::VALIDATE, session, (24, 80));
         run.given = 1;
         let mut asked = 0;
         while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
@@ -551,33 +553,22 @@ mod tests {
         assert!(told, "{:?}", run.recent);
     }
 
-    /// `system validate` with a sudo that prints the question it is given as it stands, and
-    /// refuses in words of its own.
+    /// A run behind a sudo that prints the question it is given as it stands, and refuses in
+    /// words of its own.
     #[test]
     fn the_person_is_asked_only_for_a_password_sudo_refused() {
-        let sudo = r#"export SM_PASSWORD=on
-            id() { echo user; }
-            faillock() { false; }
-            sudo() {
-                local prompt="$SUDO_PROMPT" word
-                for word; do
-                    if [[ $word == --non-interactive ]]; then return 0; fi
-                    if [[ $word == --prompt=* ]]; then prompt="${word#--prompt=}"; fi
-                done
-                while printf %s "$prompt" && read -r word; do
-                    if [ "$word" = right ]; then return 0; fi
-                    echo Wrong, again.
-                done
-                return 1
-            }"#;
-        let nowhere = std::path::Path::new("/nowhere");
-        let mut cmd = super::super::tests::stood_in("system", "validate", sudo, nowhere);
-        cmd.env("SUDO_PROMPT", sudo::PROMPT);
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        let script = r#"while printf '%s\n' "$0" && read -r word <&4; do
+                if [ "$word" = right ]; then echo last >&3; exit 0; fi
+                echo Wrong, again.
+            done
+            echo refused >&3; exit 1"#;
+        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
         let given = vec![sudo::holding("wrong").unwrap()];
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
         let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
-        let mut run = Run::with(super::super::op::SYSTEM_VALIDATE, session, (24, 80));
+        let mut run = Run::with(crate::ops::system::VALIDATE, session, (24, 80));
         run.given = 1;
         let (mut asked, mut stray) = (0, false);
         while let Ok(event) = events.recv_timeout(Duration::from_secs(5)) {
@@ -616,7 +607,7 @@ mod tests {
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
         let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
-        let mut run = Run::with(super::super::op::PACKAGES_INSTALL, session, (24, 80));
+        let mut run = Run::with(crate::ops::packages::INSTALL, session, (24, 80));
         while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
             run.on_event(event);
             if run.prompt.is_some() {

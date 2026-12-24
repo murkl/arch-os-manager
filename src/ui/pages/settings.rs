@@ -7,7 +7,8 @@ use ratatui::layout::Rect;
 
 use super::features::FeaturesPage;
 use crate::i18n::{self, Lang, t, tf};
-use crate::script::{self, Failure, op};
+use crate::ops;
+use crate::run::{self, Failure};
 use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS, Settings, flipped};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
@@ -56,7 +57,7 @@ impl SettingsPage {
             ),
             Target::AurHelper | Target::DiffTool => {
                 let (value, chosen) = match target {
-                    Target::AurHelper => (script::aur(), &ctx.settings.aur_helper),
+                    Target::AurHelper => (run::aur(), &ctx.settings.aur_helper),
                     _ => (ctx.diff_tool().map(str::to_string), &ctx.settings.diff_tool),
                 };
                 let automatic = chosen.is_none() || (value.is_some() && value != *chosen);
@@ -82,7 +83,7 @@ impl SettingsPage {
                 (text.into(), tone, false)
             }
             Target::Notifications => {
-                let missing = ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY);
+                let missing = ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY);
                 if missing {
                     (
                         tf("needs {package}", &[("package", &"libnotify")]),
@@ -185,7 +186,7 @@ impl Page for SettingsPage {
         // Flatpak's row only once Flatpak is known to be installed, the review's only with an AUR
         // helper.
         let flatpak = ctx.features().is_some_and(|f| f.ok("flatpak"));
-        let aur = script::aur().is_some();
+        let aur = run::aur().is_some();
         let shown = |t: Target| match t {
             Target::Flatpak => flatpak,
             Target::AurReview => aur,
@@ -256,7 +257,7 @@ impl Page for SettingsPage {
             | Target::Status) => Flow::Push(choice(t, ctx)),
             Target::Notifications | Target::Desktop if target.lacks(ctx).is_some() => Flow::Stay,
             Target::Notifications
-                if ctx.features().is_some() && !ctx.available(op::DESKTOP_NOTIFY) =>
+                if ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY) =>
             {
                 Flow::Push(Box::new(FeaturesPage::new(Some("libnotify".into()))))
             }
@@ -274,14 +275,14 @@ impl Page for SettingsPage {
             Target::Flatpak => {
                 let on = flipped(ctx.settings.flatpak);
                 ctx.set(move |s| s.flatpak = on);
-                script::configure(&ctx.settings, ctx.features());
+                run::configure(&ctx.settings, ctx.features());
                 ctx.reload();
                 Flow::Stay
             }
             Target::AurReview => {
                 let on = flipped(ctx.settings.aur_review);
                 ctx.set(move |s| s.aur_review = on);
-                script::configure(&ctx.settings, ctx.features());
+                run::configure(&ctx.settings, ctx.features());
                 Flow::Stay
             }
             Target::Features => Flow::Push(Box::new(FeaturesPage::new(None))),
@@ -444,7 +445,7 @@ impl ChoicePage {
             Target::Notifications | Target::AurHelper => ctx.reload(),
             _ => {}
         }
-        script::configure(&ctx.settings, ctx.features());
+        run::configure(&ctx.settings, ctx.features());
     }
 
     fn preview(&self, ctx: &mut Ctx) {

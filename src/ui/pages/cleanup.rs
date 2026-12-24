@@ -8,7 +8,7 @@ use super::run::{Job, start};
 use crate::data::cleanup::{Engine, Part, Plan};
 use crate::data::format_size;
 use crate::i18n::{t, tf, tn};
-use crate::script::op;
+use crate::ops;
 use crate::ui::detail::loaded;
 use crate::ui::draw::{put, wrap};
 use crate::ui::icon;
@@ -238,7 +238,7 @@ impl Page for CleanupPage {
                 );
                 let args = removes.iter().map(|p| p.id().to_string()).collect();
                 Flow::Push(start(
-                    Job::new(op::CLEANUP_RUN, args)
+                    Job::new(ops::cleanup::RUN, args)
                         .confirm(text)
                         .named(t("Remove")),
                     ctx,

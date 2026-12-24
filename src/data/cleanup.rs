@@ -283,12 +283,9 @@ mod tests {
 
     #[test]
     fn every_part_is_a_step_of_the_run_and_every_step_a_part() {
-        let steps: Vec<&str> = crate::script::op::CLEANUP_RUN
-            .meta()
-            .steps
-            .keys()
-            .map(String::as_str)
-            .collect();
+        let steps = crate::ops::cleanup::RUN.operation.steps;
+        let mut steps: Vec<&str> = steps.iter().map(|(key, _)| *key).collect();
+        steps.sort();
         let mut ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
         ids.sort();
         assert_eq!(steps, ids);

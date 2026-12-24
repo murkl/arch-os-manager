@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arch_update_dir, arg, read, tell, which};
-use super::{Area, Cx, Hint, Operation, Result, aur, exit};
+use super::{Area, Cx, Hint, Op, Operation, Result, aur, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -32,6 +32,10 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const PROBE: Op = AREA.op("probe");
+pub const INSTALL: Op = AREA.op("install");
+pub const REMOVE: Op = AREA.op("remove");
 
 /// What a package may need of the system.
 pub struct Fact {
@@ -439,25 +443,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_optional_packages_and_facts_are_those_of_the_yaml() {
-        let (_, yaml) = crate::embedded::SCRIPTS
-            .iter()
-            .find(|(file, _)| *file == "features.yaml")
-            .unwrap();
-        let yaml = crate::script::parse_meta(yaml).unwrap();
-        let facts: Vec<_> = FACTS.iter().map(|fact| (fact.name, fact.why)).collect();
-        let wanted: Vec<_> = yaml.facts.iter().map(|(k, v)| (&**k, &**v)).collect();
-        assert_eq!(facts, wanted);
-        let groups: Vec<&str> = OPTIONAL.iter().map(|(group, _)| *group).collect();
-        assert_eq!(groups, yaml.optional.keys().collect::<Vec<_>>());
-        for (group, packages) in OPTIONAL {
-            let own = |p: &Optional| (p.name, p.adds, p.fact, p.extension);
-            let own: Vec<_> = packages.iter().map(own).collect();
-            let wanted = yaml.optional[*group].iter();
-            let wanted: Vec<_> = wanted
-                .map(|(name, p)| (&**name, &*p.adds, p.fact.as_deref(), p.extension))
-                .collect();
-            assert_eq!(own, wanted, "{group}");
+    fn every_fact_a_package_is_offered_on_is_declared() {
+        let packages = OPTIONAL.iter().flat_map(|(_, packages)| packages.iter());
+        for package in packages {
+            if let Some(fact) = package.fact {
+                assert!(
+                    FACTS.iter().any(|declared| declared.name == fact),
+                    "{} is offered on {fact}, which features does not declare",
+                    package.name
+                );
+            }
         }
     }
 

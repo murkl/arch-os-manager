@@ -2,7 +2,8 @@
 //! settings and the optional packages say.
 
 use crate::data::features::Features;
-use crate::script::{self, Failure, op, query};
+use crate::ops;
+use crate::run::{self, Failure, query};
 use crate::settings::Settings;
 use crate::state::State;
 
@@ -19,16 +20,16 @@ pub struct Applied {
 /// The update indicator, where it is installed, checks and updates through this program.
 pub fn apply(settings: &Settings, features: &Features) -> Result<Applied, Failure> {
     let exe =
-        crate::paths::program().map_err(|e| Failure::new(op::DESKTOP_APPLY, e.to_string()))?;
+        crate::paths::program().map_err(|e| Failure::new(ops::desktop::APPLY, e.to_string()))?;
     // Removed while running: an entry would point at nothing.
     if !exe.is_file() {
         let gone = format!("{} is gone", exe.display());
-        return Err(Failure::new(op::DESKTOP_APPLY, gone));
+        return Err(Failure::new(ops::desktop::APPLY, gone));
     }
     let applied = plan(settings, features);
     let on = |b: bool| if b { "on" } else { "off" };
     query(
-        op::DESKTOP_APPLY,
+        ops::desktop::APPLY,
         &[
             &exe.display().to_string(),
             on(applied.entry),
@@ -44,7 +45,7 @@ pub fn withdraw() {
     let Some(handle) = State::load().notification else {
         return;
     };
-    if let Err(f) = query(op::DESKTOP_CLOSE, &[&handle]) {
+    if let Err(f) = query(ops::desktop::CLOSE, &[&handle]) {
         crate::warn!("notification not closed: {}", f.detail);
     }
     // A notification shown meanwhile stays.
@@ -61,7 +62,7 @@ fn plan(settings: &Settings, features: &Features) -> Applied {
     let desktop = features.lacks("desktop").is_none();
     Applied {
         entry: settings.app_menu.unwrap_or(true) && features.lacks("wayland").is_none(),
-        timer: match desktop && script::available(op::DESKTOP_NOTIFY, features) {
+        timer: match desktop && run::available(ops::desktop::NOTIFY, features) {
             true => settings.notify(),
             false => "off",
         },

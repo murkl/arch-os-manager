@@ -3,18 +3,18 @@
 //! a time limit, an interrupt and a terminal reach it alone.
 
 mod aur;
-mod cleanup;
-mod desktop;
+pub mod cleanup;
+pub mod desktop;
 pub mod exec;
 pub mod features;
-mod firmware;
-mod mirrors;
-mod packages;
-mod pacnew;
-mod repair;
-mod services;
-mod system;
-mod upgrade;
+pub mod firmware;
+pub mod mirrors;
+pub mod packages;
+pub mod pacnew;
+pub mod repair;
+pub mod services;
+pub mod system;
+pub mod upgrade;
 
 pub use aur::makepkg;
 pub use exec::{Cx, Fail, Lock, Result, exit};
@@ -87,7 +87,149 @@ impl Area {
             hints: &[],
         }
     }
+
+    /// The operation with the name. One the area does not declare fails the build.
+    pub const fn op(&'static self, name: &str) -> Op {
+        let mut at = 0;
+        while at < self.ops.len() {
+            if same(self.ops[at].name, name) {
+                return Op {
+                    area: self,
+                    operation: &self.ops[at],
+                };
+            }
+            at += 1;
+        }
+        panic!("the area declares no operation of this name")
+    }
 }
+
+/// `a == b`, which a constant cannot ask of two texts.
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut at = 0;
+    while at < a.len() && at < b.len() && a[at] == b[at] {
+        at += 1;
+    }
+    at == a.len() && at == b.len()
+}
+
+/// An operation of an area: `upgrade run`, `packages install`.
+#[derive(Clone, Copy)]
+pub struct Op {
+    pub area: &'static Area,
+    pub operation: &'static Operation,
+}
+
+impl Op {
+    pub fn title(self) -> &'static str {
+        crate::i18n::t(self.operation.title)
+    }
+}
+
+impl PartialEq for Op {
+    fn eq(&self, other: &Op) -> bool {
+        std::ptr::eq(self.operation, other.operation)
+    }
+}
+
+impl Eq for Op {}
+
+impl std::hash::Hash for Op {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.operation, state);
+    }
+}
+
+impl std::fmt::Display for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} {}", self.area.name, self.operation.name)
+    }
+}
+
+impl std::fmt::Debug for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Op({self})")
+    }
+}
+
+/// The text declared for a key: a step, an exit code.
+pub fn text<K: PartialEq>(texts: &[(K, &'static str)], key: K) -> Option<&'static str> {
+    texts.iter().find(|(k, _)| *k == key).map(|(_, text)| *text)
+}
+
+/// Causes recognised in the output of any run, and the page that fixes them.
+pub static HINTS: &[Hint] = &[
+    Hint {
+        patterns: &["unable to lock database"],
+        text: "Package database locked",
+        page: Some("repair"),
+    },
+    Hint {
+        patterns: &["(PGP signature)", "is unknown trust"],
+        text: "Signature not verified\nRenew the keyring with Repair.\n",
+        page: Some("repair"),
+    },
+    Hint {
+        patterns: &["exists in filesystem"],
+        text: "File conflict\nRemove or move the file.\n",
+        page: None,
+    },
+    Hint {
+        patterns: &["failed retrieving file"],
+        text: "Download failed\nCheck the connection or rank the mirrors.\n",
+        page: Some("mirrors"),
+    },
+    Hint {
+        patterns: &["not enough free disk space", "No space left on device"],
+        text: "Disk full",
+        page: Some("cleanup"),
+    },
+    Hint {
+        patterns: &["breaks dependency"],
+        text: "Dependency would break",
+        page: None,
+    },
+    Hint {
+        patterns: &["invalid or corrupted database"],
+        text: "Package database not verified",
+        page: Some("mirrors"),
+    },
+    Hint {
+        patterns: &["could not satisfy dependencies"],
+        text: "Missing dependency",
+        page: None,
+    },
+    Hint {
+        patterns: &["Could not resolve host"],
+        text: "No internet connection",
+        page: None,
+    },
+    Hint {
+        patterns: &[
+            "is not in the sudoers file",
+            "may not run sudo on",
+            "is not allowed to run sudo on",
+        ],
+        text: "User not in sudoers\nAdd the user to wheel and allow wheel with visudo.\n",
+        page: None,
+    },
+    Hint {
+        patterns: &["account locked by pam_faillock"],
+        text: "Account locked\nTry again later.\n",
+        page: None,
+    },
+    Hint {
+        patterns: &["3 incorrect password attempts"],
+        text: "Wrong password three times",
+        page: None,
+    },
+    Hint {
+        patterns: &["error while loading shared libraries: libalpm"],
+        text: "AUR helper built for an older pacman\nRebuild it.\n",
+        page: Some("features"),
+    },
+];
 
 pub static AREAS: &[&Area] = &[
     &cleanup::AREA,
@@ -103,9 +245,14 @@ pub static AREAS: &[&Area] = &[
     &upgrade::AREA,
 ];
 
-pub fn find(area: &str, name: &str) -> Option<(&'static Area, &'static Operation)> {
-    let area = AREAS.iter().find(|a| a.name == area)?;
-    Some((area, area.ops.iter().find(|o| o.name == name)?))
+/// Every operation of every area.
+pub fn all() -> impl Iterator<Item = Op> {
+    let of = |area: &'static Area| area.ops.iter().map(move |operation| Op { area, operation });
+    AREAS.iter().copied().flat_map(of)
+}
+
+pub fn find(area: &str, name: &str) -> Option<Op> {
+    all().find(|op| op.area.name == area && op.operation.name == name)
 }
 
 /// `system-manager op <area> <name> [--pin <base> <commit> <PKGBUILD>]… [argument]…`: 0, the
@@ -115,7 +262,7 @@ pub fn main(args: &[String]) -> ExitCode {
         [area, name, ..] => find(area, name),
         _ => None,
     };
-    let Some((area, op)) = found else {
+    let Some(op) = found else {
         eprintln!("no operation '{}'", args.join(" "));
         return ExitCode::from(2);
     };
@@ -126,7 +273,7 @@ pub fn main(args: &[String]) -> ExitCode {
             return ExitCode::from(code);
         }
     };
-    let result = Cx::enter(area).and_then(|mut cx| {
+    let result = Cx::enter(op).and_then(|mut cx| {
         // Behind the password, so a run left at its question has laid out nothing.
         let pinned = if pins.is_empty() {
             Ok(())
@@ -135,7 +282,7 @@ pub fn main(args: &[String]) -> ExitCode {
         };
         let result = pinned.and_then(|()| {
             cx.trace();
-            (op.run)(&mut cx, args)
+            (op.operation.run)(&mut cx, args)
         });
         if let Err(Fail::Failed { code, at, command }) = &result {
             cx.failed(*code, at, command);
@@ -153,55 +300,24 @@ pub fn main(args: &[String]) -> ExitCode {
 mod tests {
     use super::*;
 
-    /// Until the scripts are gone, an area says what its yaml says.
     #[test]
-    fn an_area_declares_what_its_yaml_declares() {
-        for area in AREAS {
-            let file = format!("{}.yaml", area.name);
-            let (_, yaml) = crate::embedded::SCRIPTS
-                .iter()
-                .find(|(f, _)| *f == file)
-                .unwrap();
-            let yaml = crate::script::parse_meta(yaml).unwrap();
-            let names = |ops: &[Operation]| ops.iter().map(|o| o.name).collect::<Vec<_>>();
-            let mut declared = names(area.ops);
-            declared.sort_unstable();
-            assert_eq!(
-                declared,
-                yaml.ops.keys().collect::<Vec<_>>(),
-                "{}",
-                area.name
-            );
-            for op in area.ops {
-                let meta = &yaml.ops[op.name];
-                let at = format!("{} {}", area.name, op.name);
-                assert_eq!(op.title, meta.title, "{at}");
-                assert_eq!(op.confirm, meta.confirm.as_deref(), "{at}");
-                assert_eq!(op.sudo, meta.sudo, "{at}");
-                assert_eq!(op.needs, meta.needs, "{at}");
-                let mut steps = op.steps.to_vec();
-                steps.sort_unstable();
-                let wanted: Vec<_> = meta.steps.iter().map(|(k, v)| (&**k, &**v)).collect();
-                assert_eq!(steps, wanted, "{at}");
+    fn needs_name_only_optional_packages_and_hints_only_pages() {
+        for op in all() {
+            for package in op.operation.needs {
+                assert!(
+                    crate::data::features::package(package).is_some(),
+                    "{op} needs {package}, which features does not declare"
+                );
             }
-            let texts = |map: &std::collections::BTreeMap<i32, String>| {
-                map.iter()
-                    .map(|(code, text)| (*code, text.clone()))
-                    .collect::<Vec<_>>()
-            };
-            let own = |texts: &[(i32, &str)]| {
-                texts
-                    .iter()
-                    .map(|(code, text)| (*code, text.to_string()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(own(area.errors), texts(&yaml.errors), "{}", area.name);
-            assert_eq!(own(area.declined), texts(&yaml.declined), "{}", area.name);
-            assert_eq!(area.hints.len(), yaml.hints.len(), "{}", area.name);
-            for (hint, meta) in area.hints.iter().zip(&yaml.hints) {
-                assert_eq!(hint.patterns, meta.patterns, "{}", area.name);
-                assert_eq!(hint.text, meta.text, "{}", area.name);
-                assert_eq!(hint.page, meta.page.as_deref(), "{}", area.name);
+        }
+        let own = AREAS.iter().flat_map(|area| area.hints);
+        for hint in own.chain(HINTS) {
+            if let Some(page) = hint.page {
+                assert!(
+                    crate::ui::Target::from_id(page).is_some(),
+                    "hint {:?} names {page}, no page",
+                    hint.patterns
+                );
             }
         }
     }

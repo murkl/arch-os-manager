@@ -1,4 +1,4 @@
-//! One log for the runtime and every script it runs, rotated at 2 MiB.
+//! One log for the runtime and every operation it runs, rotated at 2 MiB.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;

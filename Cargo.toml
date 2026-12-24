@@ -26,10 +26,6 @@ unicode-segmentation = "1"
 vt100 = "0.18.1"
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }
 
-[build-dependencies]
-serde = { version = "1", features = ["derive"] }
-serde-saphyr = "2.0.0"
-
 [profile.release]
 lto = true
 codegen-units = 1

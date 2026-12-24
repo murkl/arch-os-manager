@@ -12,7 +12,8 @@ use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_s
 use crate::data::versions::{Version, parse as parse_versions, unreachable};
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
-use crate::script::{self, Failure, op, query, query_bytes};
+use crate::ops;
+use crate::run::{self, Failure, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::{Fetch, Task};
 use crate::ui::icon;
@@ -30,7 +31,7 @@ const KEPT: usize = 32;
 
 /// Whether the AUR is asked for `q`.
 fn asks_aur(q: &str) -> bool {
-    script::aur().is_some() && q.chars().count() >= AUR_LETTERS
+    run::aur().is_some() && q.chars().count() >= AUR_LETTERS
 }
 
 /// What one source answered for one text.
@@ -223,14 +224,15 @@ impl PackagesPage {
         if asks_aur(&q) {
             let q = q.clone();
             self.searches.push(Task::start(ctx, move || {
-                let found = query(op::PACKAGES_AUR_SEARCH, &[&q]).and_then(|o| {
-                    aur::parse(&o).map_err(|e| Failure::new(op::PACKAGES_AUR_SEARCH, e))
+                let found = query(ops::packages::AUR_SEARCH, &[&q]).and_then(|o| {
+                    aur::parse(&o).map_err(|e| Failure::new(ops::packages::AUR_SEARCH, e))
                 });
                 Answer::Aur(q, found)
             }));
         }
         self.searches.push(Task::start(ctx, move || {
-            let found = query(op::PACKAGES_SEARCH, &[&escape_regex(&q)]).map(|o| parse_search(&o));
+            let found =
+                query(ops::packages::SEARCH, &[&escape_regex(&q)]).map(|o| parse_search(&o));
             Answer::Repo(q, found)
         }));
     }
@@ -429,7 +431,7 @@ impl PackagePage {
     fn new(name: &str, source: Source, seen: Option<Info>) -> PackagePage {
         let n = name.to_string();
         let info = |from: &str, id: &str| {
-            query(op::PACKAGES_INFO, &[from, id])
+            query(ops::packages::INFO, &[from, id])
                 .ok()
                 .map(|o| parse_info(&o))
         };
@@ -440,7 +442,7 @@ impl PackagePage {
                     Source::Repo(id) => (info("sync", id), None),
                     Source::Aur => (
                         None,
-                        query(op::PACKAGES_AUR_INFO, &[&n])
+                        query(ops::packages::AUR_INFO, &[&n])
                             .ok()
                             .and_then(|o| aur::parse(&o).ok())
                             .and_then(|mut v| v.pop()),
@@ -453,7 +455,7 @@ impl PackagePage {
             });
             if local.is_none() && sync.is_none() && aur.is_none() {
                 return Err(Failure::classify(
-                    op::PACKAGES_INFO,
+                    ops::packages::INFO,
                     Some(11),
                     None,
                     Vec::new(),
@@ -595,7 +597,7 @@ impl PackagePage {
                         &[("name", &name)],
                     );
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_REMOVE, vec![name.clone()]).confirm(text),
+                        Job::new(ops::packages::REMOVE, vec![name.clone()]).confirm(text),
                         ctx,
                     ))
                 })
@@ -616,7 +618,7 @@ impl PackagePage {
             acts.push(
                 Act::new(t("Install"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_INSTALL, vec!["repo".into(), id.clone()]),
+                        Job::new(ops::packages::INSTALL, vec!["repo".into(), id.clone()]),
                         ctx,
                     ))
                 })
@@ -624,13 +626,13 @@ impl PackagePage {
             );
         } else if info.aur.is_some() {
             let name = n.clone();
-            let helper = script::aur()
+            let helper = run::aur()
                 .is_none()
                 .then(|| t("needs paru or yay").to_string());
             acts.push(
                 Act::new(t("Install from the AUR"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(op::PACKAGES_INSTALL, vec!["aur".into(), name.clone()])
+                        Job::new(ops::packages::INSTALL, vec!["aur".into(), name.clone()])
                             .named(t("Install"))
                             .builds(Builds::Named(vec![name.clone()])),
                         ctx,
@@ -753,12 +755,12 @@ impl MarkedPage {
                 .chain(from_aur.iter().map(|p| format!("aur:{p}")))
                 .chain(local.iter().map(|p| format!("remove:{p}")))
                 .collect();
-            let helper = (!from_aur.is_empty() && script::aur().is_none())
+            let helper = (!from_aur.is_empty() && run::aur().is_none())
                 .then(|| t("needs paru or yay").to_string());
             let aur_names = from_aur.clone();
             acts.push(
                 Act::new(label, move |ctx: &mut Ctx| {
-                    let mut job = Job::new(op::PACKAGES_CHANGE, args.clone())
+                    let mut job = Job::new(ops::packages::CHANGE, args.clone())
                         .confirm(text.clone())
                         .named(t("Change"));
                     if !aur_names.is_empty() {
@@ -777,7 +779,7 @@ impl MarkedPage {
                     move |ctx: &mut Ctx| {
                         Flow::Push(start(
                             Job::new(
-                                op::PACKAGES_INSTALL,
+                                ops::packages::INSTALL,
                                 [vec!["repo".to_string()], repo.clone()].concat(),
                             )
                             .named(t("Install")),
@@ -789,7 +791,7 @@ impl MarkedPage {
             );
         }
         if !from_aur.is_empty() {
-            let helper = script::aur()
+            let helper = run::aur()
                 .is_none()
                 .then(|| t("needs paru or yay").to_string());
             acts.push(
@@ -798,7 +800,7 @@ impl MarkedPage {
                     move |ctx: &mut Ctx| {
                         Flow::Push(start(
                             Job::new(
-                                op::PACKAGES_INSTALL,
+                                ops::packages::INSTALL,
                                 [vec!["aur".to_string()], from_aur.clone()].concat(),
                             )
                             .named(t("Install"))
@@ -821,7 +823,7 @@ impl MarkedPage {
                             &[("names", &local.join(", "))],
                         );
                         Flow::Push(start(
-                            Job::new(op::PACKAGES_REMOVE, local.clone())
+                            Job::new(ops::packages::REMOVE, local.clone())
                                 .confirm(text)
                                 .named(t("Remove")),
                             ctx,
@@ -865,7 +867,7 @@ impl VersionsPage {
     pub fn new(name: &str) -> VersionsPage {
         let n = name.to_string();
         let fetch = Fetch::new(move || {
-            query(op::PACKAGES_VERSIONS, &[&n]).map(|o| (parse_versions(&o), unreachable(&o)))
+            query(ops::packages::VERSIONS, &[&n]).map(|o| (parse_versions(&o), unreachable(&o)))
         });
         VersionsPage {
             name: name.to_string(),
@@ -953,7 +955,7 @@ impl Page for VersionsPage {
                     &[("name", &self.name), ("version", &version)],
                 );
                 Flow::Push(start(
-                    Job::new(op::PACKAGES_DOWNGRADE, vec![location])
+                    Job::new(ops::packages::DOWNGRADE, vec![location])
                         .confirm(text)
                         .named(t("Install")),
                     ctx,
@@ -988,7 +990,7 @@ impl PkgbuildPage {
     pub fn new(base: &str) -> PkgbuildPage {
         let b = base.to_string();
         PkgbuildPage {
-            fetch: Fetch::new(move || review::files(&query_bytes(op::PACKAGES_PKGBUILD, &[&b])?)),
+            fetch: Fetch::new(move || review::files(&query_bytes(ops::packages::PKGBUILD, &[&b])?)),
             detail: Detail::default(),
             shown: false,
         }

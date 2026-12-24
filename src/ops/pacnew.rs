@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, which};
-use super::{Area, Cx, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -40,9 +40,15 @@ pub static AREA: Area = Area {
     )
 };
 
+pub const LIST: Op = AREA.op("list");
+pub const DIFF: Op = AREA.op("diff");
+pub const TAKE: Op = AREA.op("take");
+pub const KEEP: Op = AREA.op("keep");
+pub const MERGE: Op = AREA.op("merge");
+
 /// An account database or sudoers as packaged locks the people out who are in the own one, so
 /// it is merged only.
-const MERGE_ONLY: [&str; 5] = [
+pub const MERGE_ONLY: [&str; 5] = [
     "/etc/passwd",
     "/etc/group",
     "/etc/shadow",
@@ -188,14 +194,7 @@ fn pending(cx: &Cx, file: &str) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{MERGE_ONLY, configuration};
-
-    /// Until the scripts are gone, the list is the one their test reads.
-    #[test]
-    fn what_is_merged_only_is_what_the_file_names() {
-        let file = include_str!("../../scripts/data/pacnew-merge-only");
-        assert_eq!(MERGE_ONLY.to_vec(), file.lines().collect::<Vec<_>>());
-    }
+    use super::configuration;
 
     #[test]
     fn a_configuration_is_named_without_the_last_ending_of_pacman() {

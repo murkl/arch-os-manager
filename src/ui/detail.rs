@@ -13,7 +13,8 @@ use super::list::{Lead, List, Picked, Row, draw_row};
 use super::style::{Glyphs, UNICODE};
 use super::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 use crate::i18n::t;
-use crate::script::{Failure, Op};
+use crate::ops::Op;
+use crate::run::Failure;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {

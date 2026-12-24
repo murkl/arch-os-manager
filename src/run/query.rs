@@ -1,4 +1,4 @@
-//! A script that only reads: no terminal, no questions, a time limit.
+//! An operation that only reads: no terminal, no questions, a time limit.
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::fd::AsRawFd;
@@ -15,7 +15,7 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// The nice value of a query: it reads in the background, a run is what the person waits for.
 const NICE: i32 = 10;
 
-/// Runs a script and returns what it printed. A script that elevates is refused.
+/// Runs an operation and returns what it printed. One that elevates is refused.
 pub fn query(op: Op, args: &[&str]) -> Result<String, Failure> {
     query_within(op, args, LIMIT)
 }
@@ -25,12 +25,12 @@ pub fn query_bytes(op: Op, args: &[&str]) -> Result<Vec<u8>, Failure> {
     logged(op, args, LIMIT, &mut |_| {})
 }
 
-/// As query, for a script that waits on a person, such as a notification.
+/// As query, for an operation that waits on a person, such as a notification.
 pub fn query_within(op: Op, args: &[&str], limit: Duration) -> Result<String, Failure> {
     query_lines(op, args, limit, |_| {})
 }
 
-/// As query_within, telling each line of the output as it comes, before the script ends.
+/// As query_within, telling each line of the output as it comes, before the operation ends.
 pub fn query_lines(
     op: Op,
     args: &[&str],
@@ -47,7 +47,7 @@ fn logged(
     limit: Duration,
     each: &mut dyn FnMut(&str),
 ) -> Result<Vec<u8>, Failure> {
-    assert!(!op.meta().sudo, "{op} elevates and runs only as a run");
+    assert!(!op.operation.sudo, "{op} elevates and runs only as a run");
     let started = Instant::now();
     let result = run(op, args, limit, each);
     let millis = started.elapsed().as_millis();
@@ -101,7 +101,7 @@ fn collect(
     };
     let mut child = cmd
         .spawn()
-        .map_err(|e| Failure::new(op, format!("bash: {e}")))?;
+        .map_err(|e| Failure::new(op, format!("system-manager: {e}")))?;
     drop(events_w);
 
     let stderr = child.stderr.take().map(read_thread);

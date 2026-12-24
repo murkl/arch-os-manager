@@ -1,6 +1,6 @@
 //! The firmware of the device, through fwupd.
 
-use super::{Area, Cx, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[(10, "Firmware metadata not loaded")],
@@ -24,6 +24,9 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const LIST: Op = AREA.op("list");
+pub const UPDATE: Op = AREA.op("update");
 
 /// fwupdmgr ends with 2 when nothing is to update. Old metadata is refreshed by
 /// fwupd-refresh.timer, which installing fwupd here enables, and asking about it here would

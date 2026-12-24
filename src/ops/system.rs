@@ -1,7 +1,7 @@
 //! The machine as a whole: its state, sudo, a restart and the errors of this boot.
 
 use super::exec::{read, tell, which};
-use super::{Area, Cx, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[(10, "sudo password required")],
@@ -21,6 +21,11 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const STATE: Op = AREA.op("state");
+pub const VALIDATE: Op = AREA.op("validate");
+pub const REBOOT: Op = AREA.op("reboot");
+pub const ERRORS: Op = AREA.op("errors");
 
 fn state(cx: &mut Cx, _: &[String]) -> Result {
     let set = |name| {

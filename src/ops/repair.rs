@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use super::exec::{OrFail, tell};
-use super::{Area, Cx, Hint, Operation, Result, exit};
+use super::{Area, Cx, Hint, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -50,6 +50,11 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const RUN: Op = AREA.op("run");
+pub const KEYRING: Op = AREA.op("keyring");
+pub const FILES: Op = AREA.op("files");
+pub const REINSTALL: Op = AREA.op("reinstall");
 
 fn run(cx: &mut Cx, _: &[String]) -> Result {
     // libalpm holds its lock open while it works, whichever front end runs it, so only a lock

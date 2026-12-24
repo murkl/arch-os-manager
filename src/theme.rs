@@ -51,6 +51,39 @@ pub struct Theme {
 
 pub const DEFAULT: &str = "nord";
 
+/// The files of `themes/` by id, each with its text.
+macro_rules! built_in {
+    ($($id:literal,)*) => {
+        &[$(($id, include_str!(concat!("../themes/", $id, ".yaml")))),*]
+    };
+}
+
+const BUILT_IN: &[(&str, &str)] = built_in![
+    "adwaita-dark",
+    "adwaita-light",
+    "ayu-mirage",
+    "catppuccin-frappe",
+    "catppuccin-latte",
+    "catppuccin-macchiato",
+    "catppuccin-mocha",
+    "dracula",
+    "everforest",
+    "github-dark",
+    "gruvbox-dark",
+    "gruvbox-light",
+    "kanagawa",
+    "monokai-pro",
+    "nightfox",
+    "nord-light",
+    "nord",
+    "one-dark",
+    "palenight",
+    "rose-pine",
+    "solarized-dark",
+    "solarized-light",
+    "tokyo-night",
+];
+
 fn parse(id: &str, src: &str) -> Result<Theme, String> {
     let f: File = serde_saphyr::from_str(src).map_err(|e| e.to_string())?;
     Ok(Theme {
@@ -63,12 +96,9 @@ fn parse(id: &str, src: &str) -> Result<Theme, String> {
 /// Built-in themes and the user's, by name, a user file replacing the built-in of its id. The
 /// second list names the skipped user files and why.
 pub fn all() -> (Vec<Theme>, Vec<String>) {
-    let mut themes: Vec<Theme> = crate::embedded::THEMES
+    let mut themes: Vec<Theme> = BUILT_IN
         .iter()
-        .filter_map(|(file, bytes)| {
-            let id = file.strip_suffix(".yaml")?;
-            Some(parse(id, std::str::from_utf8(bytes).ok()?).expect("built-in theme"))
-        })
+        .map(|(id, text)| parse(id, text).expect("built-in theme"))
         .collect();
     let mut skipped = Vec::new();
     let mut files: Vec<_> = std::fs::read_dir(crate::paths::themes())
@@ -98,4 +128,27 @@ pub fn all() -> (Vec<Theme>, Vec<String>) {
     }
     themes.sort_by_key(|t| t.name.to_lowercase());
     (themes, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUILT_IN, parse};
+
+    #[test]
+    fn every_file_of_themes_is_built_in_and_reads() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/themes");
+        let mut files: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        let listed: Vec<String> = BUILT_IN
+            .iter()
+            .map(|(id, _)| format!("{id}.yaml"))
+            .collect();
+        assert_eq!(listed, files);
+        for (id, text) in BUILT_IN {
+            parse(id, text).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+    }
 }

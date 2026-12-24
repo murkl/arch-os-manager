@@ -1,8 +1,9 @@
 SHELL       := bash
 .SHELLFLAGS := -eu -o pipefail -c
 
-# Bash: the scripts the runtime runs and the release.
-BASH_SCRIPTS := $(wildcard scripts/*.sh scripts/data/*.sh aur/*.sh)
+# A build without a version is a pre-release of the patch after the last release tag, and
+# without a tag in reach the program names none.
+export SM_VERSION ?= $(shell git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | awk -F. '{ print $$1 "." $$2 "." $$3 + 1 "-dev" }')
 
 .PHONY: all deps build run test lint clean
 
@@ -30,16 +31,16 @@ run:
 	fi; \
 	cargo run -- $(ARGS)
 
-# Every script against its declaration, every text against its translation, and
-# what a mistake in would cost a system.
+# Every operation against stand-ins for what it runs, every text against its
+# translation, and what a mistake in would cost a system.
 test:
 	cargo test --locked
 
 lint:
 	cargo fmt --check
-	shfmt -d $(BASH_SCRIPTS)
+	shfmt -d aur/release.sh
 	cargo clippy --all-targets --locked -- -D warnings
-	shellcheck -S style $(BASH_SCRIPTS)
+	shellcheck -S style aur/release.sh
 
 clean:
 	cargo clean

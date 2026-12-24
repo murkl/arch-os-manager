@@ -1,7 +1,7 @@
 //! The services of systemd, the system's and this user's.
 
 use super::exec::{OrFail, arg, tell};
-use super::{Area, Cx, Operation, Result};
+use super::{Area, Cx, Op, Operation, Result};
 
 pub static AREA: Area = Area::new(
     "services",
@@ -15,6 +15,11 @@ pub static AREA: Area = Area::new(
         Operation::new("user", "Changing the service", user),
     ],
 );
+
+pub const LIST: Op = AREA.op("list");
+pub const LOG: Op = AREA.op("log");
+pub const SYSTEM: Op = AREA.op("system");
+pub const USER: Op = AREA.op("user");
 
 /// system or user: the loaded units with their state, then the unit files with theirs. The
 /// system's also names the units the graphical session cannot do without, the display manager

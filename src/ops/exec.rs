@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use signal_hook::consts::SIGINT;
 
-use super::Area;
+use super::Op;
 
 /// The programs of the operation that run now.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -111,6 +111,7 @@ pub const PINS: &str = "pins";
 
 /// What an operation works with.
 pub struct Cx {
+    op: Op,
     events: Option<File>,
     trace: Trace,
     /// sudo took the password, so makepkg asks it the same way.
@@ -134,7 +135,7 @@ pub struct Cx {
 impl Cx {
     /// What comes before every operation: a closed terminal stops none, a run holds its lock
     /// and shutdown off, and sudo has the password before the first program asks.
-    pub fn enter(area: &Area) -> Result<Cx> {
+    pub fn enter(op: Op) -> Result<Cx> {
         // SAFETY: sets the disposition of one signal before any thread starts.
         // Ignored, not handled, so every program of the run inherits it: sudo passes pacman no
         // hangup.
@@ -142,6 +143,7 @@ impl Cx {
         take_signals();
         let env = |name| std::env::var(name).unwrap_or_default();
         let mut cx = Cx {
+            op,
             events: owned(3).map(File::from),
             trace: Trace::Off,
             elevated: false,
@@ -155,16 +157,16 @@ impl Cx {
         };
         let run = env("SM_RUN");
         if !run.is_empty() {
-            if let Some(path) = lock_path(area.name) {
+            if let Some(path) = lock_path(op.area.name) {
                 let file = File::options().append(true).create(true).open(path);
                 let file = file.or_fail("lock")?;
-                cx.taken = !take(&file, &area.lock).or_fail("lock")?;
+                cx.taken = !take(&file, &op.area.lock).or_fail("lock")?;
                 cx._lock = Some(file);
             }
             inhibit(&run);
         }
         if env("SM_PASSWORD") == "on" {
-            cx.elevate(!env("SM_PROGRAM").is_empty())?;
+            cx.elevate()?;
         }
         Ok(cx)
     }
@@ -187,7 +189,7 @@ impl Cx {
     /// the line, so the program counts them against the passwords handed in. `last` on fd 3
     /// says that no other password is needed, or none helps, `refused` that sudo took none.
     /// sudo then asks on the terminal, but a locked account ends the run.
-    fn elevate(&mut self, renews: bool) -> Result {
+    fn elevate(&mut self) -> Result {
         let (Some(password), Some(renewal)) = (owned(4), owned(5)) else {
             return Err("fd 4 and 5").or_fail("no password");
         };
@@ -209,18 +211,16 @@ impl Cx {
             }
         } else {
             self.event("last");
-            if renews {
-                let spawned = Command::new("/proc/self/exe")
-                    .arg0("system-manager")
-                    .args(["sudo-renew", &std::process::id().to_string(), "60"])
-                    .env_remove("SM_PASSWORD")
-                    .stdin(renewal)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                if let Err(e) = spawned {
-                    eprintln!("sudo-renew: {e}");
-                }
+            let spawned = Command::new("/proc/self/exe")
+                .arg0("system-manager")
+                .args(["sudo-renew", &std::process::id().to_string(), "60"])
+                .env_remove("SM_PASSWORD")
+                .stdin(renewal)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            if let Err(e) = spawned {
+                eprintln!("sudo-renew: {e}");
             }
         }
         self.elevated = true;
@@ -234,11 +234,7 @@ impl Cx {
         args: impl IntoIterator<Item = S>,
     ) -> Cmd<'_> {
         let mut inner = Command::new(program);
-        // Every tool answers in the words the operations read.
-        inner
-            .args(args)
-            .env("LC_ALL", "C.UTF-8")
-            .env_remove("SM_PASSWORD");
+        inner.args(args).env_remove("SM_PASSWORD");
         if self.elevated {
             // makepkg else runs pacman through `sudo -k`, which asks each time.
             inner.env("PACMAN_AUTH", "sudo");
@@ -263,6 +259,11 @@ impl Cx {
         program: &str,
         args: impl IntoIterator<Item = S>,
     ) -> Cmd<'_> {
+        debug_assert!(
+            self.op.operation.sudo,
+            "{} calls sudo and does not declare it",
+            self.op
+        );
         let args = args.into_iter().map(|a| a.as_ref().to_os_string());
         self.cmd("sudo", std::iter::once(program.into()).chain(args))
     }
@@ -455,7 +456,7 @@ impl Cmd<'_> {
         // and the command keeps the fd open until then.
         unsafe {
             self.inner
-                .pre_exec(move || crate::script::attach(&[(fd.as_raw_fd(), number)]))
+                .pre_exec(move || crate::run::attach(&[(fd.as_raw_fd(), number)]))
         };
         self
     }

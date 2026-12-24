@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::run::{Builds, Job, start};
 use crate::data::features::{self, Status};
 use crate::i18n::{t, tf};
-use crate::script::op;
+use crate::ops;
 use crate::settings::AUR_HELPERS;
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::icon;
@@ -133,18 +133,18 @@ impl Page for FeaturePage {
         let adds = known
             .map(|(_, p)| t(p.adds).to_string())
             .unwrap_or_default();
-        // An extension is no package: the desktop script sets it up for this user.
+        // An extension is no package: the desktop area sets it up for this user.
         let extension = known.is_some_and(|(_, p)| p.extension);
         let (install, remove, args) = if extension {
             (
-                op::DESKTOP_EXTENSION_INSTALL,
-                op::DESKTOP_EXTENSION_REMOVE,
+                ops::desktop::EXTENSION_INSTALL,
+                ops::desktop::EXTENSION_REMOVE,
                 Vec::new(),
             )
         } else {
             (
-                op::FEATURES_INSTALL,
-                op::FEATURES_REMOVE,
+                ops::features::INSTALL,
+                ops::features::REMOVE,
                 vec![self.package.clone()],
             )
         };

@@ -6,7 +6,8 @@ use ratatui::layout::Rect;
 use super::run::{Job, start};
 use crate::data::{ago, date};
 use crate::i18n::t;
-use crate::script::{self, Failure, op, query};
+use crate::ops;
+use crate::run::{self, Failure, query};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
@@ -57,12 +58,12 @@ impl Page for MirrorsPage {
                 Vec::new(),
             ));
         }
-        let ranks = |features: &_| script::available(op::MIRRORS_RANK, features);
+        let ranks = |features: &_| run::available(ops::mirrors::RANK, features);
         let missing = ctx.shared.features.lacking(ranks, t("needs reflector"));
         let acts = vec![
             Act::new(t("Refresh now"), |ctx: &mut Ctx| {
                 Flow::Push(start(
-                    Job::new(op::MIRRORS_RANK, Vec::new()).named(t("Refresh")),
+                    Job::new(ops::mirrors::RANK, Vec::new()).named(t("Refresh")),
                     ctx,
                 ))
             })
@@ -116,7 +117,7 @@ impl Page for EditPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         if self.read.is_none() {
-            self.read = Some(Task::start(ctx, || query(op::MIRRORS_READ, &[])));
+            self.read = Some(Task::start(ctx, || query(ops::mirrors::READ, &[])));
         }
         if loaded(&self.editor, area, buf, ctx).is_none() {
             return;
@@ -166,9 +167,9 @@ impl Page for EditPage {
                 Flow::Stay
             }
             Key::Ctrl('s') if editor.changed() => {
-                match script::handed(op::MIRRORS_SAVE, &editor.text()) {
+                match run::handed(ops::mirrors::SAVE, &editor.text()) {
                     Ok(file) => Flow::Push(start(
-                        Job::new(op::MIRRORS_SAVE, vec![file]).named(t("Save")),
+                        Job::new(ops::mirrors::SAVE, vec![file]).named(t("Save")),
                         ctx,
                     )),
                     Err(f) => {

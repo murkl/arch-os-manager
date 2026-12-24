@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::exec::{OrFail, base, tell};
-use super::{Area, Cx, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[(
@@ -35,6 +35,9 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const PLAN: Op = AREA.op("plan");
+pub const RUN: Op = AREA.op("run");
 
 /// paccache's own choice: three versions of what is installed, none of what is not.
 const KEPT: [&[&str]; 2] = [&["--keep", "3"], &["--uninstalled", "--keep", "0"]];

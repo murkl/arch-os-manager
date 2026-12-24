@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::{Ctx, Loaded};
-use crate::script::Failure;
+use crate::run::Failure;
 
 type Job<T> = Arc<dyn Fn() -> Result<T, Failure> + Send + Sync>;
 

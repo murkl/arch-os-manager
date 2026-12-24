@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, pass, tell};
-use super::{Area, Cx, Hint, Operation, Result, aur, exit};
+use super::{Area, Cx, Hint, Op, Operation, Result, aur, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -65,6 +65,19 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+pub const INSTALLED: Op = AREA.op("installed");
+pub const SEARCH: Op = AREA.op("search");
+pub const AUR_SEARCH: Op = AREA.op("aur-search");
+pub const AUR_INFO: Op = AREA.op("aur-info");
+pub const INFO: Op = AREA.op("info");
+pub const VERSIONS: Op = AREA.op("versions");
+pub const UNMET: Op = AREA.op("unmet");
+pub const PKGBUILD: Op = AREA.op("pkgbuild");
+pub const INSTALL: Op = AREA.op("install");
+pub const REMOVE: Op = AREA.op("remove");
+pub const CHANGE: Op = AREA.op("change");
+pub const DOWNGRADE: Op = AREA.op("downgrade");
 
 /// The AUR's own interface, without a helper. https://wiki.archlinux.org/title/Aurweb_RPC_interface
 const RPC: &str = "https://aur.archlinux.org/rpc/";
