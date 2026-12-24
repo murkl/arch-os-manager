@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use super::features::FeaturesPage;
 use crate::i18n::{self, Lang, t, tf};
 use crate::script::{self, Failure, op};
-use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS};
+use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS, Settings, flipped};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
@@ -127,8 +127,8 @@ impl SettingsPage {
         if self.applying.is_some() {
             return;
         }
-        crate::settings::flip(&mut ctx.settings.app_menu);
-        ctx.save_settings();
+        let on = flipped(ctx.settings.app_menu);
+        ctx.set(move |s| s.app_menu = on);
         let Some(features) = ctx.features().cloned() else {
             return;
         };
@@ -265,22 +265,22 @@ impl Page for SettingsPage {
                 Flow::Stay
             }
             Target::Usage => {
-                crate::settings::flip(&mut ctx.settings.usage);
-                ctx.save_settings();
+                let on = flipped(ctx.settings.usage);
+                ctx.set(move |s| s.usage = on);
                 Flow::Stay
             }
             // The check, the update and the notification follow at once.
             Target::Flatpak => {
-                crate::settings::flip(&mut ctx.settings.flatpak);
+                let on = flipped(ctx.settings.flatpak);
+                ctx.set(move |s| s.flatpak = on);
                 script::configure(&ctx.settings, ctx.features());
                 ctx.reload();
-                ctx.save_settings();
                 Flow::Stay
             }
             Target::AurReview => {
-                crate::settings::flip(&mut ctx.settings.aur_review);
+                let on = flipped(ctx.settings.aur_review);
+                ctx.set(move |s| s.aur_review = on);
                 script::configure(&ctx.settings, ctx.features());
-                ctx.save_settings();
                 Flow::Stay
             }
             Target::Features => Flow::Push(Box::new(FeaturesPage::new(None))),
@@ -426,29 +426,24 @@ impl ChoicePage {
         if id == self.current {
             return;
         }
+        let (key, default): (fn(&mut Settings) -> &mut Option<String>, _) = match self.target {
+            Target::Language => (|s| &mut s.language, ""),
+            Target::Theme => (|s| &mut s.theme, ""),
+            Target::Notifications => (|s| &mut s.notify, NOTIFY[0]),
+            Target::Output => (|s| &mut s.output, OUTPUT[0]),
+            Target::Status => (|s| &mut s.status, STATUS[0]),
+            Target::DiffTool => (|s| &mut s.diff_tool, "auto"),
+            _ => (|s| &mut s.aur_helper, "auto"),
+        };
+        let value = (id != default).then(|| id.to_string());
+        ctx.set(move |s| *key(s) = value.clone());
         match self.target {
-            Target::Language => {
-                ctx.settings.language = Some(id.to_string());
-                i18n::set(Lang::from_code(id).unwrap_or(Lang::En));
-            }
-            Target::Theme => ctx.settings.theme = Some(id.to_string()),
+            Target::Language => i18n::set(Lang::from_code(id).unwrap_or(Lang::En)),
             // The timer follows at the reading, which puts it in place after the packages.
-            Target::Notifications => {
-                ctx.settings.notify = (id != NOTIFY[0]).then(|| id.to_string());
-                ctx.reload();
-            }
-            Target::Output => {
-                ctx.settings.output = (id != OUTPUT[0]).then(|| id.to_string());
-            }
-            Target::Status => ctx.settings.status = (id != STATUS[0]).then(|| id.to_string()),
-            Target::DiffTool => ctx.settings.diff_tool = (id != "auto").then(|| id.to_string()),
-            _ => {
-                ctx.settings.aur_helper = (id != "auto").then(|| id.to_string());
-                ctx.reload();
-            }
+            Target::Notifications | Target::AurHelper => ctx.reload(),
+            _ => {}
         }
         script::configure(&ctx.settings, ctx.features());
-        ctx.save_settings();
     }
 
     fn preview(&self, ctx: &mut Ctx) {

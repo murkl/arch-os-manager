@@ -32,20 +32,21 @@ operation() {
     fi
     shift
     # What was reviewed comes first, each as --pin <base> <commit> <PKGBUILD>, the
-    # last empty where the person left it as it is.
+    # last the file as the person edited it, else empty.
     declare -gA sm_pins=() sm_pkgbuilds=()
     while [ "${1:-}" = --pin ]; do
         if [ $# -lt 4 ]; then
-            echo "--pin needs a base, a commit and a text" >&2
+            echo "--pin needs a base, a commit and a file" >&2
             exit 2
         fi
         sm_pins["$2"]="$3"
         sm_pkgbuilds["$2"]="$4"
         shift 4
     done
-    if [ "${#sm_pins[@]}" -gt 0 ]; then pin; fi
     sm_hold
     sm_sudo
+    # Behind the password, as a check left at its question ends without its traps.
+    if [ "${#sm_pins[@]}" -gt 0 ]; then pin; fi
     sm_commands
     "op_${name//-/_}" "$@"
 }
@@ -85,19 +86,28 @@ sm_hold() {
 # A run that elevates with the password held gets it on fd 4 and fd 5, never on
 # the terminal, where any program of the run could ask for it in sudo's words.
 # sudo takes it from fd 4, and the program renews sudo's time stamp from fd 5
-# each minute while this shell lives. A refusal goes to fd 3 as `refused`, and
-# sudo then asks the person.
+# each minute while this shell lives. After a wrong one the same sudo gets the
+# next the person types, since a prompt left without one counts towards the lock
+# of pam_faillock too. Its question ends the line, so the program counts them
+# against the passwords handed in. `last` on fd 3 says that no other password is
+# needed, or none helps, `refused` that sudo took none. sudo then asks on the
+# terminal, but a locked account ends the run.
 sm_sudo() {
-    local attempts
     if [ "${SM_PASSWORD:-}" != on ]; then return 0; fi
     unset SM_PASSWORD
-    attempts="$(failed_attempts)"
-    if ! sudo --stdin --prompt= --validate <&4; then
-        if [ -n "$attempts" ] && [ "$attempts" = "$(failed_attempts)" ]; then sm_locked=1; fi
+    if locked; then printf 'last\n' >&3; fi
+    if ! sudo --stdin --prompt="${SUDO_PROMPT:-}"$'\n' --validate <&4; then
         printf 'refused\n' >&3
-    elif [ -n "${SM_PROGRAM:-}" ]; then
-        "$SM_PROGRAM" sudo-renew "$$" 60 "${BASH_SOURCE[0]%/*}/system.sh" \
-            <&5 >/dev/null 2>&1 3>&- 4<&- 5<&- &
+        if locked; then
+            echo 'account locked by pam_faillock' >&2
+            exit 1
+        fi
+    else
+        printf 'last\n' >&3
+        if [ -n "${SM_PROGRAM:-}" ]; then
+            "$SM_PROGRAM" sudo-renew "$$" 60 "${BASH_SOURCE[0]%/*}/system.sh" \
+                <&5 >/dev/null 2>&1 3>&- 4<&- 5<&- &
+        fi
     fi
     exec 4<&- 5<&-
     # makepkg else runs pacman through `sudo -k`, which asks each time.
@@ -109,15 +119,31 @@ taken() {
     [ -n "${sm_taken:-}" ]
 }
 
-# The attempts pam_faillock still counts against the user.
-failed_attempts() {
-    faillock --user "$(id -un)" 2>/dev/null | grep ' V$' || true
+# Whether pam_faillock turns the user away whatever the password is. sudo keeps that
+# to itself, the attempts that count tell it, until `unlock_time` after the last. A
+# `deny` of 0 locks nobody, an `unlock_time` of 0 for good. A sudo without
+# pam_faillock still takes the password, so only a refusal makes it an error.
+locked() {
+    local attempts deny unlock last
+    attempts="$(faillock --user "$(id -un)" 2>/dev/null | grep ' V$' | sort)" || return 1
+    deny="$(faillock_setting deny 3)"
+    unlock="$(faillock_setting unlock_time 600)"
+    if [ "$deny" -eq 0 ] || [ "$(grep -c '' <<<"$attempts")" -lt "$deny" ]; then return 1; fi
+    if [ "$unlock" -eq 0 ]; then return 0; fi
+    last="${attempts##*$'\n'}"
+    last="$(date --date="${last:0:19}" +%s)"
+    [ "$((last + unlock))" -ge "$EPOCHSECONDS" ]
 }
 
-# Whether pam_faillock turned the user away whatever the password held is. sudo keeps
-# that to itself, but then the refusal is not counted as one more attempt.
-locked() {
-    [ -n "${sm_locked:-}" ]
+# A number pam_faillock is set to, else its default. PAM's own goes before the one
+# of faillock.conf, and `never` is 0.
+faillock_setting() {
+    local value
+    value="$(sed -n "s/^[^#]*\<$1[[:space:]]*=[[:space:]]*\([0-9]\+\|never\).*/\1/p" \
+        /etc/security/faillock.conf /etc/pam.d/system-auth /etc/pam.d/sudo 2>/dev/null)" || true
+    value="${value##*$'\n'}"
+    if [ "$value" = never ]; then value=0; fi
+    echo "${value:-$2}"
 }
 
 # The lock a run of this script holds, for a query to wait on, in this user's
@@ -256,7 +282,7 @@ pin() {
         mkdir -p "${SM_PINS}/${base}"
         printf '%s' "${sm_pins[$base]}" >"${SM_PINS}/${base}/commit"
         if [ -n "${sm_pkgbuilds[$base]}" ]; then
-            printf '%s' "${sm_pkgbuilds[$base]}" >"${SM_PINS}/${base}/PKGBUILD"
+            install -m 644 -T -- "${sm_pkgbuilds[$base]}" "${SM_PINS}/${base}/PKGBUILD"
         fi
     done
 }

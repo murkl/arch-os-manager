@@ -93,13 +93,7 @@ impl PacnewPage {
 }
 
 /// What pacnew.sh merges only and never replaces. The reason stands there.
-const MERGE_ONLY: [&str; 5] = [
-    "/etc/passwd",
-    "/etc/group",
-    "/etc/shadow",
-    "/etc/gshadow",
-    "/etc/sudoers",
-];
+const MERGE_ONLY: &str = include_str!("../../../scripts/data/pacnew-merge-only");
 
 struct FilePage {
     file: String,
@@ -208,7 +202,8 @@ impl Page for FilePage {
         let mut acts = vec![
             apply(op::PACNEW_TAKE, take, took, taken, self.file.clone()).unless(
                 MERGE_ONLY
-                    .contains(&target.as_str())
+                    .lines()
+                    .any(|file| file == target)
                     .then(|| t("merge required").to_string()),
             ),
             apply(

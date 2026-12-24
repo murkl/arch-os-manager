@@ -4,9 +4,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Job, start};
+use crate::data::features::Features;
 use crate::data::{ago, date};
 use crate::i18n::t;
-use crate::script::{Failure, op, query};
+use crate::script::{self, Failure, op, query};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
@@ -57,7 +58,7 @@ impl Page for MirrorsPage {
                 Vec::new(),
             ));
         }
-        let missing = (!ctx.available(op::MIRRORS_RANK)).then(|| t("needs reflector").to_string());
+        let missing = unranked(&ctx.shared.features);
         let acts = vec![
             Act::new(t("Refresh now"), |ctx: &mut Ctx| {
                 Flow::Push(start(
@@ -66,7 +67,7 @@ impl Page for MirrorsPage {
                 ))
             })
             .icon(icon::MIRRORS)
-            .unless(missing),
+            .unless(missing.map(str::to_string)),
             Act::new(t("Edit list"), |_: &mut Ctx| {
                 Flow::Push(Box::new(EditPage::new()))
             })
@@ -86,6 +87,16 @@ impl Page for MirrorsPage {
 
     fn animating(&self, ctx: &Ctx) -> bool {
         matches!(ctx.shared.mirrors, Loaded::Loading)
+    }
+}
+
+/// Why the list cannot be ranked, which only the optional packages tell once they are read.
+fn unranked(features: &Loaded<Features>) -> Option<&'static str> {
+    match features {
+        Loaded::Ready(f) if script::available(op::MIRRORS_RANK, f) => None,
+        Loaded::Ready(_) => Some(t("needs reflector")),
+        Loaded::Loading => Some(t("checking")),
+        _ => Some(t("unknown")),
     }
 }
 
@@ -164,10 +175,18 @@ impl Page for EditPage {
                 self.discard = Some(NoYes::default());
                 Flow::Stay
             }
-            Key::Ctrl('s') if editor.changed() => Flow::Push(start(
-                Job::new(op::MIRRORS_SAVE, vec![editor.text()]).named(t("Save")),
-                ctx,
-            )),
+            Key::Ctrl('s') if editor.changed() => {
+                match script::handed(op::MIRRORS_SAVE, &editor.text()) {
+                    Ok(file) => Flow::Push(start(
+                        Job::new(op::MIRRORS_SAVE, vec![file]).named(t("Save")),
+                        ctx,
+                    )),
+                    Err(f) => {
+                        self.editor = Loaded::Failed(f);
+                        Flow::Stay
+                    }
+                }
+            }
             _ if editor.key(key) => Flow::Stay,
             _ => Flow::Ignored,
         }
@@ -192,5 +211,21 @@ impl Page for EditPage {
 
     fn typing(&self) -> bool {
         matches!(self.editor, Loaded::Ready(_)) && self.discard.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_reflector_is_told_only_once_it_is_known() {
+        let failed = Loaded::Failed(Failure::new(op::FEATURES_PROBE, "offline"));
+        assert_eq!(unranked(&Loaded::Loading), Some("checking"));
+        assert_eq!(unranked(&failed), Some("unknown"));
+        assert_eq!(
+            unranked(&Loaded::Ready(Features::default())),
+            Some("needs reflector")
+        );
     }
 }

@@ -85,6 +85,8 @@ Asked once per session before the first elevated run and checked with `sudo --va
 | Case | Behaviour |
 |---|---|
 | `NOPASSWD` | Not asked |
+| Wrong password | Asked again, one failed attempt for `pam_faillock` |
+| Account locked by `pam_faillock` | Run refused |
 | AUR helper | Not asked, sudo's time stamp is renewed during the run |
 
 ## Update
@@ -100,6 +102,8 @@ An update runs the repositories, the AUR, then Flatpak.
 | Tab, blank at the end of a line | Shown as `→`, `·` |
 | Line wider than the review page | Continues below after `↪` |
 | Script not a UTF-8 text file, or a link | Build refused for a PKGBUILD, `.install` or `.sh` file |
+| Update with a refused package | Left out with the packages that need it |
+| None of the packages in the AUR | Build refused |
 | After the review | Built at the commit shown, a package not shown is refused |
 | AUR package not readable | Repositories and Flatpak can still be updated |
 | Other build running | AUR left out while makepkg runs |

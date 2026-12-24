@@ -149,6 +149,9 @@ pub fn main() -> ExitCode {
         crate::version(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
+    if command.is_some() {
+        end_on_signals();
+    }
     let code = match command {
         Some("init") => init(),
         Some("check") => check(),
@@ -185,6 +188,24 @@ pub fn main() -> ExitCode {
     }
     script::cleanup();
     code
+}
+
+/// Ends a command as the signal does, once the scripts it wrote out are gone. The same signals
+/// end the interface.
+fn end_on_signals() {
+    use signal_hook::consts::{SIGHUP, SIGTERM};
+    match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) {
+        Ok(mut signals) => {
+            std::thread::spawn(move || {
+                if let Some(signal) = signals.forever().next() {
+                    crate::info!("signal {signal}");
+                    script::cleanup();
+                    let _ = signal_hook::low_level::emulate_default_handler(signal);
+                }
+            });
+        }
+        Err(e) => crate::warn!("signals: {e}"),
+    }
 }
 
 /// How long the end waits for the settings and the state to be written.

@@ -42,6 +42,14 @@ errors:
     AUR package not reviewed
     Try again.
 hints:
+  - match: [is not a UTF-8 text file]
+    text: |
+      Script not readable
+      Report it to the maintainer in the AUR.
+  - match: ["Not in the AUR:"]
+    text: |
+      Package not found
+      Refresh the package list.
   - match: ["The requested URL returned error: 404"]
     text: Package no longer on the server
     page: upgrade

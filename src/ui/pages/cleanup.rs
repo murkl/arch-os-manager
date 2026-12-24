@@ -220,8 +220,7 @@ impl Page for CleanupPage {
         match picked {
             Picked::Open(Item::Part(part)) => {
                 let marked = ctx.settings.cleans(part);
-                ctx.settings.set_cleans(part, !marked);
-                ctx.save_settings();
+                ctx.set(move |s| s.set_cleans(part, !marked));
                 Flow::Stay
             }
             Picked::Open(Item::Remove) => {

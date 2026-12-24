@@ -78,6 +78,26 @@ pub fn write_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<(
     written
 }
 
+/// The lock beside a file, held exclusively until it is dropped. Without one, as on a folder that
+/// cannot be written, the update goes ahead unguarded.
+pub fn hold(path: &std::path::Path) -> Option<std::fs::File> {
+    let lock = path.with_extension("lock");
+    if let Some(dir) = lock.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
+        .ok()?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
+        .ok()?;
+    Some(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

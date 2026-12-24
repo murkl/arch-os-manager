@@ -338,6 +338,13 @@ impl Page for PasswordPage {
         vec![("⏎", Does::Answer), ("esc", Does::Back)]
     }
 
+    /// Nobody is left to type the password sudo waits for.
+    fn unattended(&mut self) {
+        if let Some(run) = self.auth.as_ref().filter(|run| run.refused()) {
+            run.interrupt();
+        }
+    }
+
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         if self.failed.is_some() {
             return match key.nav(false) {
@@ -358,6 +365,11 @@ impl Page for PasswordPage {
                 let password = self.input.take();
                 self.checking = Some((Instant::now(), password.chars().count()));
                 self.rejected = false;
+                // The sudo that refused the one before takes the next.
+                if let Some(run) = &mut self.auth {
+                    run.answer(&password);
+                    return Flow::Stay;
+                }
                 // Held for the run, which hands it to sudo through a socket.
                 script::sudo::set(password);
                 match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
@@ -417,6 +429,7 @@ impl Page for PasswordPage {
             return Flow::Stay;
         };
         let refused = run.rejected;
+        self.rejected |= run.refused();
         match run.result() {
             Some(Ok(())) => self.authorized(ctx),
             // sudo refused it, which lib.sh tells as `refused`: the person types it anew.
@@ -557,6 +570,12 @@ impl RunPage {
         }
     }
 
+    /// Whether the terminal shows and takes the keys, but not a password for sudo, which waits for
+    /// it elsewhere.
+    fn terminal(&self) -> bool {
+        (self.details || script::terminal()) && !self.run.as_ref().is_some_and(Run::refused)
+    }
+
     /// The script gave the terminal to the person, who then gets every key, tab included.
     fn handed(&self) -> bool {
         self.outcome.is_none() && self.run.as_ref().is_some_and(|r| r.handed)
@@ -692,7 +711,8 @@ impl RunPage {
         let Some(prompt) = self.prompt().cloned() else {
             return;
         };
-        self.input.masked = prompt == Prompt::Password;
+        let hides = self.run.as_ref().is_some_and(Run::hides);
+        self.input.masked = prompt == Prompt::Password || hides;
         self.input.placeholder = prompt.placeholder().to_string();
         if prompt == Prompt::Password {
             let rejected = self.run.as_ref().is_some_and(|r| r.rejected);
@@ -1007,7 +1027,6 @@ impl Page for RunPage {
                 Err(f) => self.outcome = Some((Err(f), Instant::now())),
             }
         }
-        let terminal = ctx.settings.terminal();
         if self.outcome.is_some() {
             // Done stands once the system is read again, not while the spinner still turns.
             if self.output.get() {
@@ -1017,7 +1036,7 @@ impl Page for RunPage {
             } else {
                 self.draw_outcome(area, buf, ctx);
             }
-        } else if (self.details || terminal) && self.run.is_some() {
+        } else if self.terminal() && self.run.is_some() {
             self.draw_details(area, buf, ctx);
         } else if self.prompt().is_some() {
             self.draw_progress(area, buf, ctx);
@@ -1123,7 +1142,7 @@ impl Page for RunPage {
             self.details = !self.details;
             return Flow::Stay;
         }
-        let details = self.details || terminal;
+        let details = self.terminal() || self.handed();
         let typing = matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. }));
         let asks_to_stop = key == Key::Ctrl('c')
             || (!details && (key == Key::Esc || (key == Key::Char('q') && !typing)));
@@ -1191,11 +1210,11 @@ impl Page for RunPage {
 
     /// In the terminal pasted text goes to the program as a whole. Under the question to stop it
     /// goes nowhere, as it answers neither.
-    fn paste(&mut self, text: &str, ctx: &mut Ctx) -> bool {
+    fn paste(&mut self, text: &str, _: &mut Ctx) -> bool {
         if self.cancel.is_some() {
             return true;
         }
-        let terminal = self.details || ctx.settings.terminal();
+        let terminal = self.terminal();
         match self.run.as_mut() {
             Some(run) if terminal && self.outcome.is_none() => {
                 run.paste(text);
@@ -1266,8 +1285,7 @@ impl Page for RunPage {
     /// The terminal takes every key, the compact view only in the box of a question in words.
     fn typing(&self) -> bool {
         self.outcome.is_none()
-            && (self.details
-                || script::terminal()
+            && (self.terminal()
                 || matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. })))
     }
 

@@ -906,6 +906,19 @@ msgstr ""
 "Erneut versuchen.\n"
 
 msgid ""
+"Script not readable\n"
+"Report it to the maintainer in the AUR.\n"
+msgstr ""
+"Skript nicht lesbar\n"
+"Dem Maintainer im AUR melden.\n"
+
+msgid "{name} left out: {why}."
+msgstr "{name} ausgelassen: {why}."
+
+msgid "{file} not readable"
+msgstr "{file} nicht lesbar"
+
+msgid ""
 "AUR updates left out\n"
 "Everything else is up to date.\n"
 msgstr ""

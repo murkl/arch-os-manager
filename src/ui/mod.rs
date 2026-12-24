@@ -489,7 +489,7 @@ fn chosen<'a>(themes: &'a [Theme], settings: &Settings) -> &'a Theme {
 
 pub struct Ctx {
     pub settings: Settings,
-    /// Why settings.yaml was not used. It is then never written.
+    /// Why settings.yaml was not used at the start.
     pub settings_error: Option<String>,
     /// Why the settings chosen last could not be written, until a write succeeds.
     pub settings_unsaved: Option<String>,
@@ -720,15 +720,11 @@ impl Ctx {
         fetch::serial(move || send(job()));
     }
 
-    /// Writes the settings as they are now, behind the interface. A failure shows in Settings.
-    /// A file not parsed stays as it is, with all it holds besides the error.
-    pub fn save_settings(&mut self) {
-        if let Some(e) = &self.settings_error {
-            self.settings_unsaved = Some(e.clone());
-            return;
-        }
-        let settings = self.settings.clone();
-        self.store(move || Fresh::Saved(settings.save().map_err(|e| e.to_string())));
+    /// Changes the settings here and, behind the interface, in their file, which another window
+    /// may have changed meanwhile. A failure shows in Settings.
+    pub fn set(&mut self, change: impl Fn(&mut Settings) + Send + 'static) {
+        change(&mut self.settings);
+        self.store(move || Fresh::Saved(Settings::update(change)));
     }
 
     pub fn theme(&self) -> &Theme {

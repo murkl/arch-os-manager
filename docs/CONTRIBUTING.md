@@ -27,7 +27,7 @@ sudo pacman -S --needed git make
 |---|---|
 | `scripts/<area>.sh`, `<area>.yaml` | Script that reads or changes the system, and its declaration |
 | `scripts/lib.sh`, `lib.yaml` | Functions and hints more than one script needs |
-| `scripts/data/` | Files a script puts in place, `<area>-<name>` |
+| `scripts/data/` | Files a script reads or puts in place, `<area>-<name>` |
 | `src/ui/`, `src/data/` | Interface, parsers. Nothing in `src/` runs a command |
 | `locales/de.po` | German, English is in the code |
 | `themes/`, `aur/PKGBUILD` | Themes, AUR package |
