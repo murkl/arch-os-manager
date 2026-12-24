@@ -10,13 +10,17 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_system-manager");
 
 /// Programs of the system that only read, or write where they are told, which a script calls.
 const TOOLS: &[&str] = &[
-    "awk", "basename", "cat", "chmod", "cmp", "comm", "cp", "cut", "date", "du", "env", "find",
-    "flock", "grep", "id", "install", "ln", "mkdir", "mkfifo", "mktemp", "mv", "realpath", "rm",
-    "sed", "sort", "stat", "tail", "touch", "tr", "uname",
+    "awk", "basename", "bash", "cat", "chmod", "cmp", "comm", "cp", "cut", "date", "du", "env",
+    "find", "flock", "grep", "id", "install", "ln", "mkdir", "mkfifo", "mktemp", "mv", "readlink",
+    "realpath", "rm", "sed", "sort", "stat", "tail", "touch", "tr", "true", "uname", "xargs",
 ];
 
 struct Sandbox {
     dir: PathBuf,
+    /// Where its commands run, for one that works in the folder it is started in.
+    cwd: Option<PathBuf>,
+    /// Whether an operation has something to read on its stdin.
+    input: bool,
 }
 
 #[derive(Debug)]
@@ -72,7 +76,11 @@ impl Sandbox {
         for folder in ["bin", "runtime", "home", "tmp"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
         }
-        let sandbox = Sandbox { dir };
+        let sandbox = Sandbox {
+            dir,
+            cwd: None,
+            input: false,
+        };
         for tool in TOOLS {
             let link = sandbox.dir.join("bin").join(tool);
             std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), link).unwrap();
@@ -122,6 +130,12 @@ impl Sandbox {
             .envs([("LC_ALL", "C.UTF-8"), ("SM_AUR", ""), ("SM_FLATPAK", "off")])
             .env("SUDO_PROMPT", "[sudo] password (system-manager): ")
             .envs(env.iter().copied());
+        if let Some(cwd) = &self.cwd {
+            wrapped.current_dir(cwd);
+        }
+        if self.input {
+            wrapped.stdin(std::fs::File::open(&password).unwrap());
+        }
         wrapped
     }
 
@@ -180,10 +194,11 @@ impl Sandbox {
         program
     }
 
-    /// As `both`, for an operation that starts two programs at once, whichever comes first.
-    fn both_at_once(&self, op: &str) -> Outcome {
-        let [script, program] = [self.bash(op, &[], ""), self.rust(op, &[], "")].map(|mut o| {
+    /// As `both`, for an operation that starts programs at once, whichever comes first.
+    fn both_at_once(&self, op: &str, env: &[(&str, &str)]) -> Outcome {
+        let [script, program] = [self.bash(op, env, ""), self.rust(op, env, "")].map(|mut o| {
             o.calls.sort();
+            o.events.sort();
             o
         });
         assert_eq!(program, script, "{op}: the program, then the script");
@@ -826,7 +841,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
 
     let socket = sandbox.file("docker.sock", "").display().to_string();
     unit("exit 0", &format!("echo '{socket} (Stream)'"));
-    let ready = sandbox.both_at_once("cleanup plan");
+    let ready = sandbox.both_at_once("cleanup plan", &[]);
     assert_eq!(
         ready.out,
         "docker\tready\ndocker-df\t{\"Type\":\"Images\"}\ndocker-df\t{\"Type\":\"Build Cache\"}\n\
@@ -846,7 +861,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     for failing in ["*--verbose*", "*system*"] {
         let fails = format!(r#"case "$*" in {failing}) exit 1 ;; esac; echo '{{}}'"#);
         sandbox.stand_in("docker", &fails);
-        let failed = sandbox.both_at_once("cleanup plan");
+        let failed = sandbox.both_at_once("cleanup plan", &[]);
         assert_eq!((failed.code, &*failed.out), (Some(0), "docker\tfailed\n"));
     }
 }
@@ -2379,4 +2394,2627 @@ fn the_extension_comes_and_goes_through_the_running_shell() {
         (&failed.events[..], failed.calls.len()),
         (&["fail\t5".to_string()][..], 1)
     );
+}
+
+/// The programs of an operation named on fd 3, without a run around it.
+const TRACED: &[(&str, &str)] = &[("SM_TERMINAL", "off")];
+
+/// What comes before the arguments of every request that leaves the machine.
+const FETCH: &str =
+    "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60";
+
+#[test]
+fn the_installed_packages_come_as_three_lists() {
+    let sandbox = Sandbox::new("packages-installed");
+    let lists = |all: &str, explicit: &str, foreign: &str| {
+        let answers = r#"case "$1" in
+            -Q) ALL ;;
+            -Qqe) EXPLICIT ;;
+            -Qqm) FOREIGN ;;
+        esac"#;
+        let answers = answers.replace("ALL", all).replace("EXPLICIT", explicit);
+        sandbox.stand_in("pacman", &answers.replace("FOREIGN", foreign));
+        sandbox.both_at_once("packages installed", &[])
+    };
+    let all = r"printf '%s\n' 'a 1.0-1' 'b 2:1.0-3' 'c d e'";
+    let pkg = "pkg\ta\t1.0-1\npkg\tb\t2:1.0-3\npkg\tc\td e\n";
+    let listed = lists(all, "echo a", "echo b; echo c");
+    assert_eq!((listed.code, &*listed.err), (Some(0), ""));
+    assert_eq!(
+        listed.out,
+        format!("{pkg}explicit\ta\nforeign\tb\nforeign\tc\n")
+    );
+    assert_eq!(listed.calls, ["pacman -Q", "pacman -Qqe", "pacman -Qqm"]);
+
+    // pacman ends with 1 when a list is empty.
+    let alone = lists(all, "exit 1", "exit 1");
+    assert_eq!((alone.code, &*alone.out), (Some(0), pkg));
+    let none = lists("true", "exit 1", "exit 1");
+    assert_eq!((none.code, &*none.out), (Some(0), ""));
+
+    let failed = lists("echo 'a 1-1'; exit 3", "echo a", "echo b");
+    assert_eq!((failed.code, &*failed.out), (Some(1), "pkg\ta\t1-1\n"));
+    assert_eq!(failed.events, ["fail\t3"]);
+    assert_eq!(failed.calls, ["pacman -Q", "pacman -Qqm"]);
+
+    let failed = lists(all, "echo a; exit 2", "echo b");
+    assert_eq!(failed.out, format!("{pkg}explicit\ta\n"));
+    assert_eq!(failed.events, ["fail\t2"]);
+
+    let failed = lists(all, "echo a", "echo b; exit 4");
+    assert_eq!(failed.out, format!("{pkg}explicit\ta\n"));
+    assert_eq!(failed.events, ["fail\t4"]);
+}
+
+#[test]
+fn a_search_that_finds_nothing_is_no_failure() {
+    let sandbox = Sandbox::new("packages-search");
+    sandbox.stand_in("pacman", "echo 'core/foo 1.0-1'; echo '    Foo'");
+    let found = sandbox.both_of("packages search", &["^fo+ bar$"], TRACED, &|| ());
+    assert_eq!(
+        (found.code, &*found.out),
+        (Some(0), "core/foo 1.0-1\n    Foo\n")
+    );
+    assert_eq!(found.calls, ["pacman -Ss -- ^fo+ bar$"]);
+    assert_eq!(found.events, ["cmd\tpacman -Ss -- '^fo+ bar$'"]);
+
+    sandbox.stand_in("pacman", "exit 1");
+    let nothing = sandbox.both("packages search foo", &[]);
+    assert_eq!(
+        (nothing.code, &*nothing.out, nothing.events.len()),
+        (Some(0), "", 0)
+    );
+    sandbox.stand_in("pacman", "exit 2");
+    let failed = sandbox.both("packages search foo", &[]);
+    assert_eq!(
+        (failed.code, &failed.events[..]),
+        (Some(1), &["fail\t2".to_string()][..])
+    );
+
+    // A script ends at a missing argument without saying where.
+    let unasked = sandbox.rust("packages search", &[], "");
+    assert_eq!(
+        (unasked.calls.len(), &unasked.events[..]),
+        (0, &["fail\t1".to_string()][..])
+    );
+    assert_eq!(sandbox.bash("packages search", &[], "").code, Some(1));
+}
+
+#[test]
+fn the_aur_is_asked_a_hundred_names_at_a_time() {
+    let sandbox = Sandbox::new("packages-aur");
+    let rpc = "https://aur.archlinux.org/rpc/";
+    sandbox.stand_in("curl", r#"printf '{"resultcount":0}'"#);
+    let found = sandbox.both_of("packages aur-search", &["foo bar"], TRACED, &|| ());
+    assert_eq!(
+        (found.code, &*found.out),
+        (Some(0), "{\"resultcount\":0}\n")
+    );
+    let search = "-G --data-urlencode v=5 --data-urlencode type=search \
+                  --data-urlencode by=name-desc --data-urlencode";
+    assert_eq!(found.calls, [format!("{FETCH} {search} arg=foo bar {rpc}")]);
+    assert_eq!(
+        found.events,
+        [format!("cmd\t{FETCH} {search} 'arg=foo bar' {rpc}")]
+    );
+
+    let names: Vec<String> = (0..201).map(|n| format!("p{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let told = sandbox.both_of("packages aur-info", &names, &[], &|| ());
+    assert_eq!(
+        (told.code, &*told.out),
+        (Some(0), &*"{\"resultcount\":0}\n".repeat(3))
+    );
+    let info = "-G --data-urlencode v=5 --data-urlencode type=info --data-urlencode";
+    let asked = |call: &String| call.matches(" --data-urlencode arg[]=").count();
+    assert_eq!(
+        told.calls.iter().map(asked).collect::<Vec<_>>(),
+        [100, 100, 1]
+    );
+    assert!(
+        told.calls[0].starts_with(&format!(
+            "{FETCH} {info} arg[]=p0 --data-urlencode arg[]=p1 "
+        )),
+        "{}",
+        told.calls[0]
+    );
+    assert!(
+        told.calls[1].ends_with(&format!(" --data-urlencode arg[]=p199 {rpc}")),
+        "{}",
+        told.calls[1]
+    );
+    assert_eq!(told.calls[2], format!("{FETCH} {info} arg[]=p200 {rpc}"));
+    let one = sandbox.both_of("packages aur-info", &["a b"], TRACED, &|| ());
+    assert_eq!(
+        one.events,
+        [format!("cmd\t{FETCH} {info} 'arg[]=a b' {rpc}")]
+    );
+    let nothing = sandbox.both("packages aur-info", &[]);
+    assert_eq!(
+        (nothing.code, &*nothing.out, nothing.calls.len()),
+        (Some(0), "", 0)
+    );
+
+    // What the first request brought is told, the rest is not asked.
+    let refused = r#"case "$*" in *'arg[]=p100 '*) echo offline >&2; exit 6 ;; esac; printf x"#;
+    sandbox.stand_in("curl", refused);
+    let broken = sandbox.both_of("packages aur-info", &names, &[], &|| ());
+    assert_eq!(
+        (broken.code, &*broken.out, broken.calls.len()),
+        (Some(10), "x\n", 2)
+    );
+    assert_eq!(broken.events.len(), 0);
+    sandbox.stand_in("curl", "printf partial; exit 22");
+    let unreachable = sandbox.both("packages aur-search foo", &[]);
+    assert_eq!((unreachable.code, &*unreachable.out), (Some(10), "partial"));
+}
+
+#[test]
+fn the_details_of_a_package_are_of_that_package_only() {
+    let sandbox = Sandbox::new("packages-info");
+    let answers = r#"case "$1 $3" in
+        "-Si core/foo") echo 'Repository      : core' ;;
+        "-Qq foo") echo foo ;;
+        "-Qq sh") echo bash ;;
+        "-Qq half") echo half ;;
+        "-Qi foo") echo 'Name            : foo' ;;
+        *) echo "error: package '$3' was not found" >&2; exit 1 ;;
+    esac"#;
+    sandbox.stand_in("pacman", answers);
+    let sync = sandbox.both("packages info sync core/foo", TRACED);
+    assert_eq!(
+        (sync.code, &*sync.out),
+        (Some(0), "Repository      : core\n")
+    );
+    assert_eq!(sync.calls, ["pacman -Si -- core/foo"]);
+    assert_eq!(sync.events, ["cmd\tpacman -Si -- core/foo"]);
+    let gone = sandbox.both("packages info sync core/gone", &[]);
+    assert_eq!((gone.code, gone.events.len()), (Some(11), 0));
+
+    let local = sandbox.both("packages info local foo", &[]);
+    assert_eq!(
+        (local.code, &*local.out),
+        (Some(0), "Name            : foo\n")
+    );
+    assert_eq!(local.calls, ["pacman -Qq -- foo", "pacman -Qi -- foo"]);
+    // A package that provides the name is another.
+    let provided = sandbox.both("packages info local sh", &[]);
+    assert_eq!((provided.code, &*provided.out), (Some(11), ""));
+    assert_eq!(provided.calls, ["pacman -Qq -- sh"]);
+    let missing = sandbox.both("packages info local gone", &[]);
+    assert_eq!((missing.code, &*missing.err), (Some(11), ""));
+    assert_eq!(sandbox.bash("packages info local gone", &[], "").err, "");
+    let unread = sandbox.both("packages info local half", &[]);
+    assert_eq!(unread.code, Some(11));
+    assert_eq!(unread.calls, ["pacman -Qq -- half", "pacman -Qi -- half"]);
+
+    let neither = sandbox.both("packages info remote foo", &[]);
+    assert_eq!((neither.code, neither.calls.len()), (Some(0), 0));
+}
+
+/// pacsort as it is called, in an order that does not depend on the one of its input.
+const SORTED: &str = "LC_ALL=C /usr/bin/sort --reverse";
+
+#[test]
+fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
+    let sandbox = Sandbox::new("packages-versions");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.configured().stand_in("pacsort", SORTED);
+    for file in [
+        "foo-1.0-1-x86_64.pkg.tar.zst",
+        "foo-1.0-1-x86_64.pkg.tar.zst.sig",
+        "foo-0.7-1-any.pkg.tar.zst.sig",
+        "foo-1.0-1-any.pkg.tar.xz",
+        "foo-2:1.1-1-x86_64.pkg.tar.zst",
+        "foo-bar-3.0-1-any.pkg.tar.zst",
+        "foo-0.9-any.pkg.tar.zst",
+        "foo-0.8-1-x86_64.pkg.tar",
+        "foobar-1-1-any.pkg.tar.zst",
+        "bar-1-1-any.pkg.tar.zst",
+    ] {
+        sandbox.file(&format!("pkg/{file}"), "");
+    }
+    let page = |status: &str, code: &str| {
+        let lines = [
+            r#"<a href="../">../</a>"#,
+            r#"<a href="foo-1.0-1-x86_64.pkg.tar.zst">a</a><a href="foo-1.0-1-x86_64.pkg.tar.zst.sig">b</a>"#,
+            r#"<a href="foo-1%3A0.9-2-x86_64.pkg.tar.zst">c</a> <a href="foo-1.2%2Bgit-1-any.pkg.tar.xz">d</a>"#,
+            r#"<a href="foo-bar-3.0-1-any.pkg.tar.zst">e</a> <a href="foo-7-1-any.pkg.tar.Z">f</a>"#,
+        ];
+        let lines: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
+        let body = format!(
+            "printf '%s\\n' {}; printf '\\n{status}'; exit {code}",
+            lines.join(" ")
+        );
+        sandbox.stand_in("curl", &body);
+    };
+    let archive = "https://archive.archlinux.org/packages/f/foo/";
+    let cached = format!(
+        "2:1.1-1\tcache\t{dir}/pkg/foo-2:1.1-1-x86_64.pkg.tar.zst\n\
+         1.0-1\tcache\t{dir}/pkg/foo-1.0-1-any.pkg.tar.xz\n"
+    );
+
+    page("200", "0");
+    let both = sandbox.both("packages versions foo", TRACED);
+    assert_eq!(both.code, Some(0));
+    assert_eq!(
+        both.out,
+        format!(
+            "2:1.1-1\tcache\t{dir}/pkg/foo-2:1.1-1-x86_64.pkg.tar.zst\n\
+             1:0.9-2\tarchive\t{archive}foo-1%3A0.9-2-x86_64.pkg.tar.zst\n\
+             1.2+git-1\tarchive\t{archive}foo-1.2%2Bgit-1-any.pkg.tar.xz\n\
+             1.0-1\tcache\t{dir}/pkg/foo-1.0-1-any.pkg.tar.xz\n"
+        )
+    );
+    assert_eq!(
+        both.calls,
+        [
+            "pacman-conf CacheDir".to_string(),
+            format!("{FETCH} --write-out \\n%{{http_code}} {archive}"),
+            "pacsort --reverse --separator \t --key 1".to_string(),
+        ]
+    );
+    assert_eq!(
+        both.events,
+        [
+            "cmd\tpacman-conf CacheDir".to_string(),
+            format!("cmd\t{FETCH} --write-out '\\n%{{http_code}}' {archive}"),
+            "cmd\tpacsort --reverse --separator $'\\t' --key 1".to_string(),
+        ]
+    );
+
+    // Not found means the package was never in an official repository.
+    page("404", "22");
+    let never = sandbox.both("packages versions foo", &[]);
+    assert_eq!((never.code, &*never.out), (Some(0), &*cached));
+    for (status, code) in [("500", "22"), ("000", "6"), ("404", "7")] {
+        page(status, code);
+        let unreachable = sandbox.both("packages versions foo", &[]);
+        assert_eq!(unreachable.code, Some(0), "{status}");
+        assert_eq!(
+            unreachable.out,
+            format!("failed\tarchive\n{cached}"),
+            "{status}"
+        );
+    }
+
+    page("404", "22");
+    let unknown = sandbox.both("packages versions fo", &[]);
+    assert_eq!((unknown.code, &*unknown.out), (Some(0), ""));
+    assert_eq!(unknown.calls.len(), 2, "{:?}", unknown.calls);
+    assert!(unknown.calls[1].ends_with(" https://archive.archlinux.org/packages/f/fo/"));
+
+    sandbox.stand_in("pacsort", "exit 3");
+    let unsorted = sandbox.both("packages versions foo", &[]);
+    assert_eq!(
+        (unsorted.code, &*unsorted.out, &unsorted.events[..]),
+        (Some(1), "", &["fail\t3".to_string()][..])
+    );
+    // A cache that cannot be listed leaves the archive. A script says `fail` on fd 3 for it,
+    // and goes on all the same.
+    sandbox.stand_in("pacman-conf", "exit 1");
+    sandbox.stand_in("pacsort", SORTED);
+    page("200", "0");
+    let remote = sandbox.rust("packages versions foo", &[], "");
+    assert_eq!((remote.code, remote.events.len()), (Some(0), 0));
+    let script = sandbox.bash("packages versions foo", &[], "");
+    assert_eq!((script.code, &script.out), (Some(0), &remote.out));
+    assert_eq!(remote.out.lines().count(), 3, "{}", remote.out);
+    assert!(
+        remote.out.starts_with("1:0.9-2\tarchive\t"),
+        "{}",
+        remote.out
+    );
+}
+
+#[test]
+fn unmet_dependencies_are_those_no_repository_provides() {
+    let mut sandbox = Sandbox::new("packages-unmet");
+    sandbox.input = true;
+    let answers = r#"case "$1" in
+        -T) MISSING ;;
+        -Sddp)
+            /usr/bin/readlink /proc/self/fd/0 >>"${0%/bin/*}/calls"
+            echo noise; echo noise >&2
+            [ "${!#}" = 'b>=2' ]
+            ;;
+    esac"#;
+    let missing = |told: &str| sandbox.stand_in("pacman", &answers.replace("MISSING", told));
+    missing(r"printf '%s\n' 'b>=2' 'c: d'; exit 127");
+    let deps = ["a", "b>=2", "c: d"];
+    let unmet = sandbox.both_of("packages unmet", &deps, TRACED, &|| ());
+    assert_eq!(
+        (unmet.code, &*unmet.out, &*unmet.err),
+        (Some(0), "c: d\n", "")
+    );
+    let provided = "pacman -Sddp --noconfirm --print-format %n --";
+    assert_eq!(
+        unmet.calls,
+        [
+            "pacman -T -- a b>=2 c: d",
+            &format!("{provided} b>=2"),
+            "/dev/null",
+            &format!("{provided} c: d"),
+            "/dev/null",
+        ]
+    );
+    assert_eq!(
+        unmet.events,
+        [
+            "cmd\tpacman -T -- a 'b>=2' 'c: d'",
+            &format!("cmd\t{provided} 'b>=2'"),
+            &format!("cmd\t{provided} 'c: d'"),
+        ]
+    );
+
+    missing("true");
+    let met = sandbox.both_of("packages unmet", &deps, &[], &|| ());
+    assert_eq!((met.code, &*met.out, met.calls.len()), (Some(0), "", 1));
+    missing("echo c; exit 1");
+    let failed = sandbox.both_of("packages unmet", &deps, &[], &|| ());
+    assert_eq!(
+        (failed.code, &*failed.out, &failed.events[..]),
+        (Some(1), "c\n", &["fail\t1".to_string()][..])
+    );
+}
+
+/// The tree with no file in it, as git names it.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// How git is called for the files of the package `foo`, as stored at a commit.
+fn cloned(work: &str, tree: &str) -> String {
+    format!(
+        "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null \
+         GIT_TERMINAL_PROMPT=0 git --attr-source={tree} -c core.attributesFile=/dev/null \
+         -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD \
+         https://aur.archlinux.org/foo.git {work}/foo"
+    )
+}
+
+/// The AUR package `foo` as a folder of the sandbox, its commits made by `commands` with
+/// `commit`, of every file or the one named. Operations run where git fails, with git settings
+/// of the user that change files, and clone the folder in place of the AUR. Returns what they
+/// get as their environment for that.
+fn aur_package(sandbox: &mut Sandbox, commands: &str) -> Vec<(&'static str, String)> {
+    let aur = sandbox.dir.join("aur");
+    std::fs::create_dir_all(&aur).unwrap();
+    let script = format!(
+        r#"set -e
+        commit() {{ git add -- "${{1:-.}}"; git -c user.name=a -c user.email=a commit --quiet -m a; }}
+        git init --quiet broken
+        echo '[' >broken/.git/config
+        mkdir git
+        echo '* text eol=crlf' >git/attributes
+        git init --quiet foo.git
+        cd foo.git
+        {commands}"#
+    );
+    let mut made = Command::new("/usr/bin/bash");
+    made.args(["-c", &script]).current_dir(&aur);
+    made.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    assert!(made.status().unwrap().success());
+    let own = "[core]\nautocrlf = true\n\
+        [url \"ssh://nowhere/\"]\ninsteadOf = https://aur.archlinux.org/foo";
+    std::fs::write(aur.join("gitconfig"), own).unwrap();
+    sandbox.stand_in("git", r#"exec /usr/bin/git "$@""#);
+    let local = r#"[ "$4" = GIT_ALLOW_PROTOCOL=https ] || exit 1
+        PATH=/usr/bin exec /usr/bin/env GIT_ALLOW_PROTOCOL=file "${@:5}""#;
+    sandbox.stand_in("timeout", local);
+    sandbox.cwd = Some(aur.join("broken"));
+    let aur = aur.display().to_string();
+    vec![
+        ("XDG_CONFIG_HOME", aur.clone()),
+        ("GIT_CONFIG_GLOBAL", format!("{aur}/gitconfig")),
+        ("GIT_CONFIG_COUNT", "1".to_string()),
+        ("GIT_CONFIG_KEY_0", format!("url.file://{aur}/.insteadOf")),
+        (
+            "GIT_CONFIG_VALUE_0",
+            "https://aur.archlinux.org/".to_string(),
+        ),
+    ]
+}
+
+/// The commit `rev` of the package in the sandbox.
+fn commit_of(sandbox: &Sandbox, rev: &str) -> String {
+    let mut git = Command::new("/usr/bin/git");
+    git.args(["rev-parse", rev])
+        .current_dir(sandbox.dir.join("aur/foo.git"));
+    let out = String::from_utf8(git.output().unwrap().stdout).unwrap();
+    out.trim().to_string()
+}
+
+/// An environment with `more` after it, as an operation takes it.
+fn with<'a>(
+    env: &'a [(&'static str, String)],
+    more: &[(&'a str, &'a str)],
+) -> Vec<(&'a str, &'a str)> {
+    let env = env.iter().map(|(name, value)| (*name, value.as_str()));
+    env.chain(more.iter().copied()).collect()
+}
+
+#[test]
+fn a_review_shows_every_file_as_it_is_built() {
+    let mut sandbox = Sandbox::new("packages-review");
+    let hostile = aur_package(
+        &mut sandbox,
+        r#"echo '# $Format:evil$ ¥' >PKGBUILD
+        echo hidden >foo.install
+        echo dash >-
+        echo break >$'logo.png\nx.install'
+        ln -s foo.install link.install
+        { yes | head -n 100000; printf '\0'; } >late.sh
+        : >empty
+        echo 'install = .SRCINFO' >.SRCINFO
+        echo a >sub-a
+        mkdir sub
+        printf 'no end\r\n\nof line' >sub/PKGBUILD
+        commit
+        echo '* export-ignore export-subst working-tree-encoding=SHIFT_JIS' >.gitattributes
+        commit .gitattributes
+        ln -s foo.git ../clone.git"#,
+    );
+    let dir = sandbox.dir.display().to_string();
+    let commit = commit_of(&sandbox, "HEAD");
+    let files = [
+        "PKGBUILD\n\t# $Format:evil$ ¥",
+        "-\n\tdash",
+        ".SRCINFO\n\tinstall = .SRCINFO",
+        ".gitattributes\n\t* export-ignore export-subst working-tree-encoding=SHIFT_JIS",
+        "empty",
+        "foo.install\n\thidden",
+        "late.sh\nbinary",
+        "link.install\nbinary",
+        "logo.png?x.install\n\tbreak",
+        "sub-a\n\ta",
+        "sub/PKGBUILD\n\tno end\r\n\t\n\tof line",
+    ];
+    let files: String = files.iter().map(|f| format!("file\t{f}\n")).collect();
+    let env = with(&hostile, TRACED);
+    let work = format!("{dir}/tmp/tmp.*");
+    for name in ["foo", "clone"] {
+        let shown = sandbox.both_of("packages pkgbuild", &[name], &env, &|| ());
+        assert_eq!(shown.code, Some(0), "{}", shown.err);
+        assert_eq!(shown.out, format!("commit\t{commit}\n{files}"), "{name}");
+        let calls = [
+            format!("git -C {work} hash-object -t tree /dev/null"),
+            cloned(&work, EMPTY_TREE).replace("foo", name),
+            "git rev-parse HEAD".to_string(),
+        ];
+        assert_eq!(shown.calls, calls, "{name}");
+        assert_eq!(shown.events, calls.map(|call| format!("cmd\t{call}")));
+        assert_eq!(sandbox.tree(), []);
+    }
+
+    // A package the AUR does not have.
+    let unknown = sandbox.both_of("packages pkgbuild", &["bar"], &env, &|| ());
+    assert_eq!((unknown.code, &*unknown.out), (Some(10), ""));
+    assert!(unknown.err.contains("bar.git"), "{}", unknown.err);
+    assert_eq!(unknown.calls.len(), 2, "{:?}", unknown.calls);
+    assert_eq!(sandbox.tree(), []);
+}
+
+/// `timeout` ends git, but not the program git leaves the request to.
+#[test]
+fn a_clone_without_an_answer_ends_at_its_limit() {
+    let mut sandbox = Sandbox::new("packages-clone");
+    sandbox.input = true;
+    let dir = sandbox.dir.display().to_string();
+    let work = format!("{dir}/tmp/tmp.*");
+    sandbox.stand_in("git", "echo 4b825dc");
+    let unanswered = r#"/usr/bin/readlink /proc/self/fd/0 >>"${0%/bin/*}/calls"
+        /usr/bin/sleep 9 &
+        echo no answer; echo at all >&2; exit 124"#;
+    sandbox.stand_in("timeout", unanswered);
+    let started = std::time::Instant::now();
+    let ended = sandbox.both_of("packages pkgbuild", &["foo"], TRACED, &|| ());
+    assert!(started.elapsed().as_secs() < 5);
+    assert_eq!(
+        (ended.code, &*ended.out, &*ended.err),
+        (Some(10), "", "no answer\nat all\n")
+    );
+    let calls = [
+        format!("git -C {work} hash-object -t tree /dev/null"),
+        cloned(&work, "4b825dc"),
+    ];
+    assert_eq!(ended.calls[..2], calls);
+    assert_eq!(ended.calls[2..], ["/dev/null"]);
+    assert_eq!(ended.events, calls.map(|call| format!("cmd\t{call}")));
+    assert_eq!(sandbox.tree(), []);
+
+    // A clone that left no folder, and one that is no repository.
+    sandbox.stand_in("timeout", "exit 0");
+    let absent = sandbox.both_of("packages pkgbuild", &["foo"], &[], &|| ());
+    assert_eq!(
+        (absent.code, &*absent.out, &absent.events[..]),
+        (Some(1), "", &["fail\t1".to_string()][..])
+    );
+    assert_eq!(absent.calls.len(), 2, "{:?}", absent.calls);
+    sandbox.stand_in("timeout", r#"/usr/bin/mkdir "${!#}""#);
+    let refuses = r#"if [ "$1" = rev-parse ]; then exit 128; fi; echo 4b825dc"#;
+    sandbox.stand_in("git", refuses);
+    let empty = sandbox.both_of("packages pkgbuild", &["foo"], &[], &|| ());
+    assert_eq!(
+        (empty.code, &*empty.out, &empty.events[..]),
+        (Some(1), "", &["fail\t128".to_string()][..])
+    );
+    assert_eq!(empty.calls[2..], ["git rev-parse HEAD"]);
+    assert_eq!(sandbox.tree(), []);
+}
+
+/// pacman with nothing pending and two packages installed, unless `-Qu` is told otherwise.
+fn up_to_date(sandbox: &Sandbox, pending: &str) {
+    let answers = r#"case "$1" in
+        -Qu) PENDING ;;
+        -Qq) printf '%s\n' c x ;;
+    esac"#;
+    sandbox.stand_in("pacman", &answers.replace("PENDING", pending));
+}
+
+#[test]
+fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
+    let sandbox = Sandbox::new("packages-install");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    for helper in ["paru", "yay"] {
+        sandbox.stand_in(
+            helper,
+            r#"echo "pins ${SM_PINS-none}" >>"${0%/bin/*}/calls""#,
+        );
+    }
+    up_to_date(&sandbox, "echo 'linux 6.1 -> 6.2'");
+    for source in ["repo", "aur", "flatpak"] {
+        let behind = sandbox.both(&format!("packages install {source} a"), &[]);
+        assert_eq!(
+            (behind.code, behind.events.len()),
+            (Some(13), 0),
+            "{source}"
+        );
+        assert_eq!(behind.calls, ["pacman -Qu"], "{source}");
+    }
+
+    up_to_date(&sandbox, "exit 1");
+    let repo = sandbox.both("packages install repo core/a b", RUN);
+    assert_eq!(repo.code, Some(0));
+    let installed = "sudo pacman -S --needed -- core/a b";
+    assert_eq!(repo.calls[1..], ["pacman -Qu", installed]);
+    assert_eq!(
+        repo.events,
+        ["cmd\tpacman -Qu", &format!("cmd\t{installed}")]
+    );
+    let other = sandbox.both("packages install flatpak a", &[]);
+    assert_eq!(
+        (other.code, &other.calls[..]),
+        (Some(0), &["pacman -Qu".to_string()][..])
+    );
+
+    let paru = [("SM_AUR", "paru")];
+    sandbox.stand_in("pgrep", "echo 4711");
+    let building = sandbox.both("packages install aur a", &paru);
+    assert_eq!((building.code, &*building.out), (Some(14), ""));
+    assert_eq!(building.calls, ["pacman -Qu", "pgrep -x makepkg"]);
+    sandbox.stand_in("pgrep", "exit 2");
+    let unknown = sandbox.both("packages install aur a", &paru);
+    assert_eq!(unknown.events, ["fail\t2"]);
+
+    sandbox.stand_in("pgrep", "exit 1");
+    let built = sandbox.both("packages install aur a b", &[paru[0], TRACED[0]]);
+    assert_eq!(built.code, Some(0));
+    let asked = ["pacman -Qu", "pgrep -x makepkg"];
+    let sync = "paru --skipreview -S -- aur/a aur/b";
+    assert_eq!(built.calls[..2], asked);
+    assert_eq!(built.calls[2..], [sync, "pins none"]);
+    assert_eq!(
+        built.events,
+        [asked[0], asked[1], sync].map(|call| format!("cmd\t{call}"))
+    );
+    let yay = sandbox.both("packages install aur a", &[("SM_AUR", "yay")]);
+    assert_eq!(
+        yay.calls[2],
+        "yay --answerclean None --answerdiff None --answeredit None -S -- aur/a"
+    );
+
+    // In verbose output the person answers the helper on the terminal of the run.
+    let asking = [paru[0], ("SM_TERMINAL", "on")];
+    let answered = sandbox.both("packages install aur a", &asking);
+    assert_eq!(answered.events, ["terminal\ton", "terminal\toff"]);
+    sandbox.stand_in("paru", "exit 5");
+    let failed = sandbox.both("packages install aur a", &asking);
+    assert_eq!(failed.code, Some(1));
+    assert_eq!(failed.events, ["terminal\ton", "terminal\toff", "fail\t5"]);
+    let failed = sandbox.both("packages install aur a", &[paru[0], TRACED[0]]);
+    assert_eq!(
+        failed.events[2..],
+        ["cmd\tparu --skipreview -S -- aur/a", "fail\t5"]
+    );
+    // No helper chosen.
+    let none = sandbox.both("packages install aur a", &[]);
+    assert_eq!(
+        (none.code, &none.events[..]),
+        (Some(1), &["fail\t127".to_string()][..])
+    );
+
+    sandbox.stand_in("sudo", "exit 6");
+    let refused = sandbox.both("packages install repo a", &[]);
+    assert_eq!(refused.events, ["fail\t6"]);
+    let kept = sandbox.both("packages remove a b", RUN);
+    assert_eq!(kept.calls[1..], ["sudo pacman -Rns -- a b"]);
+    assert_eq!(kept.events, ["cmd\tsudo pacman -Rns -- a b", "fail\t6"]);
+    sandbox.stand_in("sudo", "exit 0");
+    let removed = sandbox.both("packages remove a", &[]);
+    assert_eq!(
+        (removed.code, &removed.calls[..]),
+        (Some(0), &["sudo pacman -Rns -- a".to_string()][..])
+    );
+}
+
+#[test]
+fn a_change_installs_first_and_removes_only_what_is_still_there() {
+    let sandbox = Sandbox::new("packages-change");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("paru", "exit 0");
+    up_to_date(&sandbox, "exit 1");
+    let paru = [("SM_AUR", "paru"), TRACED[0]];
+    let all = "packages change remove:c repo:core/a aur:b other:e remove:gone repo:d remove:x";
+    let changed = sandbox.both(all, &paru);
+    assert_eq!(changed.code, Some(0));
+    let ran = [
+        "pacman -Qu",
+        "pgrep -x makepkg",
+        "sudo pacman -S --needed -- core/a d",
+        "paru --skipreview -S -- aur/b",
+        "pacman -Qq",
+        "sudo pacman -Rns -- c x",
+    ];
+    assert_eq!(changed.calls, ran);
+    assert_eq!(changed.events, ran.map(|call| format!("cmd\t{call}")));
+
+    // Removing alone asks neither for pending updates nor for a build.
+    let removed = sandbox.both("packages change remove:c", &[]);
+    assert_eq!(removed.calls, [ran[4], "sudo pacman -Rns -- c"]);
+    let gone = sandbox.both("packages change remove:gone remove:", &[]);
+    assert_eq!(
+        (gone.code, &gone.calls[..]),
+        (Some(0), &[ran[4].to_string()][..])
+    );
+    let nothing = sandbox.both("packages change", &[]);
+    assert_eq!(
+        (nothing.code, &nothing.calls[..]),
+        (Some(0), &[ran[4].to_string()][..])
+    );
+
+    sandbox.stand_in("pgrep", "exit 0");
+    let repo = sandbox.both("packages change repo:a remove:c", &[]);
+    assert_eq!(
+        repo.calls,
+        [
+            ran[0],
+            "sudo pacman -S --needed -- a",
+            ran[4],
+            "sudo pacman -Rns -- c"
+        ]
+    );
+    let building = sandbox.both("packages change repo:a aur:b remove:c", &paru);
+    assert_eq!(
+        (building.code, &building.calls[..]),
+        (
+            Some(14),
+            &ran[..2].iter().map(|c| c.to_string()).collect::<Vec<_>>()[..]
+        )
+    );
+    sandbox.stand_in("pgrep", "exit 3");
+    let unknown = sandbox.both("packages change aur:b", &paru);
+    assert_eq!(unknown.events[2..], ["fail\t3"]);
+
+    sandbox.stand_in("pgrep", "exit 1");
+    up_to_date(&sandbox, "echo 'linux 6.1 -> 6.2'");
+    for change in ["repo:a remove:c", "aur:b"] {
+        let behind = sandbox.both(&format!("packages change {change}"), &paru);
+        assert_eq!(
+            (behind.code, &behind.calls[..]),
+            (Some(13), &[ran[0].to_string()][..])
+        );
+    }
+    let removed = sandbox.both("packages change remove:c", &[]);
+    assert_eq!(removed.code, Some(0));
+
+    // What fails ends the change before anything is removed.
+    up_to_date(&sandbox, "exit 1");
+    sandbox.stand_in("paru", "exit 5");
+    let unbuilt = sandbox.both("packages change repo:a aur:b remove:c", &paru);
+    assert_eq!(unbuilt.code, Some(1));
+    assert_eq!(unbuilt.events[4..], ["fail\t5"]);
+    assert_eq!(unbuilt.calls.len(), 4, "{:?}", unbuilt.calls);
+    sandbox.stand_in("sudo", "exit 6");
+    let refused = sandbox.both("packages change repo:a aur:b remove:c", &paru);
+    assert_eq!(refused.events[3..], ["fail\t6"]);
+    sandbox.stand_in("pacman", "exit 7");
+    let unlisted = sandbox.both("packages change remove:c", &[]);
+    assert_eq!(
+        (unlisted.code, &unlisted.events[..]),
+        (Some(1), &["fail\t7".to_string()][..])
+    );
+}
+
+#[test]
+fn a_downgrade_takes_only_files_of_the_cache_and_the_archive() {
+    let sandbox = Sandbox::new("packages-downgrade");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pacman-conf", r"printf '%s\n' /old ' /cache/pkg/ '");
+    let downgrade = |file: &str| sandbox.both_of("packages downgrade", &[file], TRACED, &|| ());
+    let cached = "/cache/pkg/foo-1:1-1-any.pkg.tar.zst";
+    let taken = downgrade(cached);
+    assert_eq!(taken.code, Some(0));
+    let installed = format!("sudo pacman -U -- {cached}");
+    assert_eq!(taken.calls, ["pacman-conf CacheDir", &installed]);
+    assert_eq!(
+        taken.events,
+        ["cmd\tpacman-conf CacheDir", &format!("cmd\t{installed}")]
+    );
+    let archived = "https://archive.archlinux.org/packages/f/foo/foo-1-1-any.pkg.tar.zst";
+    let taken = downgrade(archived);
+    assert_eq!(taken.code, Some(0));
+    assert_eq!(taken.calls, [format!("sudo pacman -U -- {archived}")]);
+    assert_eq!(downgrade("/old/foo-1-1-any.pkg.tar.zst").calls.len(), 2);
+
+    for file in [
+        "/tmp/foo-1-1-any.pkg.tar.zst",
+        "foo-1-1-any.pkg.tar.zst",
+        "/cache/pkg/new/foo-1-1-any.pkg.tar.zst",
+        "/cache/pkg/../foo-1-1-any.pkg.tar.zst",
+        "/cache/pkg//foo-1-1-any.pkg.tar.zst",
+        "/cache/pkg",
+        "/cache/foo-1-1-any.pkg.tar.zst",
+        "/tmp/new\n/cache/pkg/foo-1-1-any.pkg.tar.zst",
+        "/cache/pkg\n/foo-1-1-any.pkg.tar.zst",
+        "http://archive.archlinux.org/packages/f/foo/foo-1-1-any.pkg.tar.zst",
+        "https://archive.archlinux.org.example.org/packages/f/foo/foo-1-1-any.pkg.tar.zst",
+        "https://archive.archlinux.org/package/foo-1-1-any.pkg.tar.zst",
+        "",
+    ] {
+        let refused = downgrade(file);
+        assert_eq!(refused.code, Some(1), "{file}");
+        assert_eq!(
+            refused.events,
+            ["cmd\tpacman-conf CacheDir", "fail\t1"],
+            "{file}"
+        );
+        assert_eq!(refused.calls, ["pacman-conf CacheDir"], "{file}");
+    }
+
+    // No cache named, none offered.
+    sandbox.stand_in("pacman-conf", "exit 1");
+    assert_eq!(downgrade(cached).calls, ["pacman-conf CacheDir"]);
+    assert_eq!(downgrade(archived).code, Some(0));
+    sandbox.stand_in("sudo", "exit 6");
+    assert_eq!(downgrade(archived).events[1..], ["fail\t6"]);
+}
+
+/// A helper that notes what it finds laid out for its builds.
+const LAID_OUT: &str = r#"{
+    echo "pins ${SM_PINS-none}"
+    [ -n "${SM_PINS:-}" ] || exit 0
+    cd "$SM_PINS" || exit 1
+    while IFS= read -r file; do
+        if [ -d "$file" ]; then echo "$file/"; else echo "$file $(/usr/bin/cat "$file")"; fi
+    done < <(/usr/bin/find . -mindepth 1 | LC_ALL=C /usr/bin/sort)
+    /usr/bin/stat -c 'mode %a' */PKGBUILD
+    if [ -x ../makepkg ]; then echo "makepkg beside"; fi
+} >>"${0%/bin/*}/calls" 2>&1"#;
+
+#[test]
+fn what_was_reviewed_is_laid_out_for_the_helper() {
+    let sandbox = Sandbox::new("packages-pins");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    up_to_date(&sandbox, "exit 1");
+    for helper in ["paru", "yay", "pikaur"] {
+        sandbox.stand_in(helper, LAID_OUT);
+    }
+    let edited = sandbox.file("edited", "mine");
+    std::fs::set_permissions(&edited, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let edited = edited.display().to_string();
+    let reviewed = [
+        "--pin", "foo", "c0ffee", &edited, "--pin", "bar", "1234", &edited, "--pin", "foo", "beef",
+        "",
+    ];
+    let install = |packages: &[&str], env: &[(&str, &str)]| {
+        let args = [&reviewed[..], packages].concat();
+        sandbox.both_of("packages install", &args, env, &|| ())
+    };
+    let paru = [("SM_AUR", "paru"), TRACED[0]];
+    let built = install(&["aur", "foo", "bar"], &paru);
+    assert_eq!(built.code, Some(0), "{}", built.err);
+    let work = format!("{dir}/tmp/tmp.*");
+    let sync = format!(
+        "paru --skipreview --makepkg {work}/makepkg --redownload=all -S -- aur/foo aur/bar"
+    );
+    assert_eq!(
+        built.calls[2..],
+        [
+            &*sync,
+            &format!("pins {work}/pins"),
+            "./bar/",
+            "./bar/PKGBUILD mine",
+            "./bar/commit 1234",
+            "./foo/",
+            "./foo/commit beef",
+            "mode 644",
+            "makepkg beside",
+        ]
+    );
+    assert_eq!(built.events[2..], [format!("cmd\t{sync}")]);
+    assert_eq!(sandbox.tree(), []);
+    let yay = install(&["aur", "foo"], &[("SM_AUR", "yay")]);
+    assert_eq!(
+        yay.calls[2],
+        format!(
+            "yay --answerclean None --answerdiff None --answeredit None \
+             --makepkg {work}/makepkg --redownloadall -S -- aur/foo"
+        )
+    );
+    // Every program started after it finds what was reviewed, a repository install too.
+    sandbox.stand_in(
+        "sudo",
+        r#"echo "pins ${SM_PINS-none}" >>"${0%/bin/*}/calls""#,
+    );
+    let repo = install(&["repo", "a"], &[]);
+    assert_eq!(
+        repo.calls[1..],
+        ["sudo pacman -S --needed -- a", &format!("pins {work}/pins")]
+    );
+
+    // A helper that came to a package nobody reviewed ends the operation, however it ended.
+    for ended in ["exit 0", "exit 5"] {
+        let unreviewed = format!(r#"/usr/bin/touch "$SM_PINS/.unreviewed"; {ended}"#);
+        sandbox.stand_in("paru", &unreviewed);
+        let refused = install(&["aur", "foo", "baz"], &paru);
+        assert_eq!((refused.code, &*refused.out), (Some(15), ""), "{ended}");
+        assert_eq!(refused.events.len(), 3, "{:?}", refused.events);
+        assert_eq!(sandbox.tree(), []);
+    }
+    let changed = [&reviewed[..], &["aur:foo", "remove:c"]].concat();
+    let refused = sandbox.both_of("packages change", &changed, &paru, &|| ());
+    assert_eq!(refused.code, Some(15));
+    assert_eq!(refused.calls.len(), 3, "{:?}", refused.calls);
+
+    // A helper that is neither builds nothing where a review came with it. A script ends there
+    // without saying where.
+    let other = [("SM_AUR", "pikaur")];
+    let args = [&reviewed[..], &["aur", "foo"]].concat();
+    let unbuilt = |command: Vec<String>| {
+        let args = args.iter().map(|arg| arg.to_string());
+        let command: Vec<String> = command.into_iter().chain(args).collect();
+        sandbox.run(&command, &other, "")
+    };
+    let program = unbuilt(as_program("packages install"));
+    assert_eq!(
+        (program.code, &program.events[..]),
+        (Some(1), &["fail\t1".to_string()][..])
+    );
+    assert_eq!(program.calls, ["pacman -Qu", "pgrep -x makepkg"]);
+    let script = unbuilt(as_script("packages install"));
+    assert_eq!((script.code, script.calls), (Some(1), program.calls));
+    let plain = sandbox.both("packages install aur foo", &other);
+    assert_eq!(plain.calls[2..], ["pikaur -S -- aur/foo", "pins none"]);
+}
+
+#[test]
+fn what_was_reviewed_is_laid_out_behind_the_password() {
+    let sandbox = Sandbox::new("packages-pins-order");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("paru", "exit 0");
+    up_to_date(&sandbox, "exit 1");
+    let env = [RUN, &[("SM_PASSWORD", "on"), ("SM_AUR", "paru")]].concat();
+    let validated = [
+        "systemd-inhibit --list",
+        "sudo --stdin --prompt=[sudo] password (system-manager): ",
+        " --validate",
+    ];
+    // A file that is not there ends the run before its first program.
+    let missing = ["--pin", "foo", "c0ffee", "/nowhere/PKGBUILD", "aur", "foo"];
+    let unlaid = sandbox.both_of("packages install", &missing, &env, &|| ());
+    assert_eq!(unlaid.code, Some(1));
+    assert_eq!(unlaid.events, ["last", "fail\t1"]);
+    assert_eq!(unlaid.calls, validated);
+    assert_eq!(sandbox.tree(), []);
+
+    let lacking: [&[&str]; 4] = [
+        &["--pin"],
+        &["--pin", "foo"],
+        &["--pin", "foo", "c0ffee"],
+        &["--pin", "foo", "c0ffee", "", "--pin", "bar", "1234"],
+    ];
+    // A package without a name is none. The script says so in the words of its shell.
+    for program in [as_script, as_program] {
+        let mut nameless = program("packages install");
+        nameless.extend(["--pin", "", "c0ffee", "", "aur", "foo"].map(str::to_string));
+        let refused = sandbox.run(&nameless, &env, "");
+        assert_eq!(
+            (refused.code, refused.calls.len(), refused.events.len()),
+            (Some(1), 0, 0),
+            "{}",
+            refused.err
+        );
+        assert_eq!(sandbox.tree(), []);
+    }
+    for words in lacking {
+        let refused = sandbox.both_of("packages install", words, &env, &|| ());
+        assert_eq!(
+            (refused.code, refused.calls.len(), refused.events.len()),
+            (Some(2), 0, 0),
+            "{words:?}"
+        );
+        assert_eq!(refused.err, "--pin needs a base, a commit and a file\n");
+    }
+    let script = sandbox.bash("packages install --pin foo", &env, "");
+    assert_eq!(script.err, "--pin needs a base, a commit and a file\n");
+    // An operation that is none is told first.
+    let unknown = sandbox.both("packages nothing --pin foo", &env);
+    assert_eq!(unknown.code, Some(2));
+    assert!(unknown.err.contains("no operation"), "{}", unknown.err);
+
+    let pinned = ["--pin", "foo", "c0ffee", "", "aur", "foo"];
+    let built = sandbox.both_of("packages install", &pinned, &env, &|| ());
+    assert_eq!(built.code, Some(0));
+    assert_eq!(built.calls[..3], validated);
+    assert_eq!(built.events[0], "last");
+    assert_eq!(built.events.len(), 4, "{:?}", built.events);
+}
+
+/// An AUR helper that builds each package in a folder of its name, a clone of it where the
+/// sandbox has one, with the makepkg it is given: it asks for the archives, then builds.
+const HELPER: &str = r#"makepkg=makepkg
+while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    if [ "$1" = --makepkg ]; then makepkg="$2"; fi
+    shift
+done
+shift
+aur="${0%/bin/*}/aur"
+for package; do
+    package="${package#aur/}"
+    /usr/bin/rm -rf "$aur/build/$package"
+    if [ -d "$aur/$package.git" ]; then
+        GIT_CONFIG_GLOBAL=/dev/null /usr/bin/git clone --quiet "$aur/$package.git" "$aur/build/$package" || exit
+    else
+        /usr/bin/mkdir -p "$aur/build/$package"
+    fi
+    cd "$aur/build/$package" || exit
+    echo stale >"$package-1-1-any.pkg.tar.zst"
+    "$makepkg" --packagelist || exit
+    if [ ! -e "$package-1-1-any.pkg.tar.zst" ]; then echo "archive gone" >>"${0%/bin/*}/calls"; fi
+    "$makepkg" --syncdeps || exit
+done"#;
+
+/// makepkg that names an archive or shows the PKGBUILD it would build, and notes how pacman
+/// would be given the password.
+const MAKEPKG: &str = r#"echo "auth ${PACMAN_AUTH-none}" >>"${0%/bin/*}/calls"
+case "$1" in
+    --packagelist) echo "$PWD/${PWD##*/}-1-1-any.pkg.tar.zst" ;;
+    *) /usr/bin/cat PKGBUILD ;;
+esac"#;
+
+#[test]
+fn a_helper_builds_through_the_program_from_the_commit_shown() {
+    let mut sandbox = Sandbox::new("packages-build");
+    let hostile = aur_package(
+        &mut sandbox,
+        r#"echo '# $Format:evil$' >PKGBUILD
+        echo 'PKGBUILD export-subst' >.gitattributes
+        commit
+        echo unseen >PKGBUILD
+        commit"#,
+    );
+    let dir = sandbox.dir.display().to_string();
+    let shown = commit_of(&sandbox, "HEAD~");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("paru", HELPER);
+    sandbox.stand_in("makepkg", MAKEPKG);
+    up_to_date(&sandbox, "exit 1");
+    let mine = sandbox.file("mine", "mine\n").display().to_string();
+    let env = with(&hostile, &[("SM_AUR", "paru"), ("SM_PASSWORD", "on")]);
+    let install = |args: &[&str]| sandbox.both_of("packages install", args, &env, &|| ());
+    let archive = |name: &str| format!("{dir}/aur/build/{name}/{name}-1-1-any.pkg.tar.zst\n");
+    let listed = ["makepkg --packagelist", "auth sudo"];
+    let made = ["makepkg --syncdeps", "auth sudo"];
+    let checked_out = [
+        format!("git reset --quiet --hard {shown}"),
+        "git read-tree --empty".to_string(),
+        "git hash-object -t tree /dev/null".to_string(),
+        format!(
+            "git --attr-source={EMPTY_TREE} -c core.attributesFile=/dev/null reset --quiet --hard"
+        ),
+    ];
+
+    // Without a review the helper builds what it loaded, as this user's git settings wrote it.
+    let latest = install(&["aur", "foo"]);
+    assert_eq!(latest.code, Some(0), "{}", latest.err);
+    assert_eq!(latest.out, format!("{}unseen\r\n", archive("foo")));
+    assert_eq!(latest.calls[5..], [&listed[..], &made].concat());
+
+    let pinned = install(&["--pin", "foo", &shown, "", "aur", "foo"]);
+    assert_eq!(pinned.code, Some(0), "{}", pinned.err);
+    assert_eq!(pinned.out, format!("{}# $Format:evil$\n", archive("foo")));
+    assert!(pinned.calls[4].starts_with("paru --skipreview --makepkg "));
+    assert_eq!(pinned.calls[5..9], checked_out);
+    let rest = [&listed[..], &listed, &["archive gone"], &made].concat();
+    assert_eq!(pinned.calls[9..], rest);
+    assert_eq!(sandbox.tree(), []);
+
+    // What only the edit needs is loaded, and what makepkg prints then is no part of the answer.
+    let edited = install(&["--pin", "foo", &shown, &mine, "aur", "foo"]);
+    assert_eq!(edited.code, Some(0), "{}", edited.err);
+    assert_eq!(edited.out, format!("{}mine\n", archive("foo")));
+    assert_eq!(
+        edited.calls[9..11],
+        [
+            "makepkg --force --syncdeps --verifysource --noconfirm",
+            "auth sudo"
+        ]
+    );
+    assert_eq!(edited.calls[11..], rest);
+    assert!(edited.err.contains("mine\n"), "{}", edited.err);
+
+    // A package beside the reviewed one is refused, and the operation says so.
+    let beside = install(&["--pin", "foo", &shown, "", "aur", "foo", "bar"]);
+    assert_eq!(beside.code, Some(15));
+    assert_eq!(beside.out, format!("{}# $Format:evil$\n", archive("foo")));
+    assert!(
+        beside.err.ends_with("bar: not reviewed\n"),
+        "{}",
+        beside.err
+    );
+    assert_eq!(beside.calls[9..], rest);
+    assert_eq!(sandbox.tree(), []);
+}
+
+/// makepkg as an AUR helper runs it where a review came with the build, in the folder the
+/// sandbox runs its commands in: the script, then the program under that name, each after
+/// `before` and from the state `prepare` leaves. Both must do the same and leave the same files.
+fn as_makepkg(
+    sandbox: &Sandbox,
+    before: &[&str],
+    args: &[&str],
+    env: &[(&str, &str)],
+    prepare: &dyn Fn(),
+) -> Outcome {
+    let link = sandbox.dir.join("link/makepkg");
+    if !link.exists() {
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(PROGRAM, &link).unwrap();
+    }
+    let script = format!("{}/scripts/data/lib-makepkg.sh", env!("CARGO_MANIFEST_DIR"));
+    let link = link.display().to_string();
+    let run = |makepkg: &[&str]| {
+        let words = before.iter().chain(makepkg).chain(args);
+        let command: Vec<String> = words.map(|word| word.to_string()).collect();
+        prepare();
+        (sandbox.run(&command, env, ""), sandbox.tree())
+    };
+    let script = run(&["/usr/bin/bash", &script]);
+    let program = run(&[&link]);
+    assert_eq!(
+        program, script,
+        "makepkg {args:?}: the program, then the script"
+    );
+    program.0
+}
+
+/// The helper's copy has them as `.gitattributes` and this user's git settings say, and may be
+/// of a commit before. makepkg refuses what it has built already, unless told to.
+#[test]
+fn a_build_takes_the_files_as_shown() {
+    let mut sandbox = Sandbox::new("makepkg-shown");
+    let hostile = aur_package(
+        &mut sandbox,
+        r#"echo 'true ¥; evil' >PKGBUILD
+        echo old >foo.install
+        commit
+        echo 'PKGBUILD working-tree-encoding=SHIFT_JIS' >.gitattributes
+        commit .gitattributes
+        git rm --quiet foo.install
+        commit .gitattributes"#,
+    );
+    let aur = sandbox.dir.join("aur");
+    sandbox.cwd = Some(aur.join("foo"));
+    let commit = commit_of(&sandbox, "HEAD");
+    let reviewed = |edit: Option<&str>, ready: bool| {
+        // The helper's copy of the commit before, which git takes for written.
+        let copy = r#"rm -rf foo
+            git clone --quiet foo.git foo
+            git -C foo reset --quiet --hard HEAD~
+            touch -d '1 hour ago' foo/PKGBUILD
+            git -C foo update-index --refresh"#;
+        let mut copied = Command::new("/usr/bin/bash");
+        copied.args(["-ec", copy]).current_dir(&aur);
+        copied.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        assert!(copied.status().unwrap().success());
+        sandbox.restore(&[]);
+        sandbox.file("tmp/pins/foo/commit", &commit);
+        if let Some(edit) = edit {
+            sandbox.file("tmp/pins/foo/PKGBUILD", edit);
+        }
+        if ready {
+            sandbox.file("tmp/pins/foo/ready", "");
+        }
+    };
+    reviewed(None, false);
+    let copy = std::fs::read_to_string(aur.join("foo/PKGBUILD")).unwrap();
+    assert_eq!(copy, "true \\; evil\n");
+
+    let real = r#"if [ $# -eq 0 ]; then /usr/bin/cat PKGBUILD; /usr/bin/ls; else [[ $* == *--force* ]] || exit 9; fi
+        [ "${GIT_CONFIG_GLOBAL##*/}" = gitconfig ]"#;
+    sandbox.stand_in("makepkg", real);
+    let pins = sandbox.path("tmp/pins");
+    let env = with(&hostile, &[("SM_PINS", &pins)]);
+    let checked_out = [
+        format!("git reset --quiet --hard {commit}"),
+        "git read-tree --empty".to_string(),
+        "git hash-object -t tree /dev/null".to_string(),
+        format!(
+            "git --attr-source={EMPTY_TREE} -c core.attributesFile=/dev/null reset --quiet --hard"
+        ),
+    ];
+    let pin = |files: &[(&str, &str)]| -> Vec<(String, String)> {
+        let file = |(name, held): &(&str, &str)| (format!("tmp/pins/foo/{name}"), held.to_string());
+        files.iter().map(file).collect()
+    };
+
+    let shown = as_makepkg(&sandbox, &[], &[], &env, &|| reviewed(None, false));
+    assert_eq!(
+        (shown.code, &*shown.out),
+        (Some(0), "true ¥; evil\nPKGBUILD\n")
+    );
+    assert_eq!(shown.calls[..4], checked_out);
+    assert_eq!(shown.calls[4..], ["makepkg "]);
+    assert_eq!(sandbox.tree(), pin(&[("commit", &commit), ("ready", "")]));
+
+    let edited = as_makepkg(&sandbox, &[], &[], &env, &|| {
+        reviewed(Some("mine\n"), false)
+    });
+    assert_eq!((edited.code, &*edited.out), (Some(0), "mine\nPKGBUILD\n"));
+    assert_eq!(edited.calls[..4], checked_out);
+    assert_eq!(
+        edited.calls[4..],
+        [
+            "makepkg --force --syncdeps --verifysource --noconfirm",
+            "makepkg "
+        ]
+    );
+    assert_eq!(
+        sandbox.tree(),
+        pin(&[("PKGBUILD", "mine\n"), ("commit", &commit), ("ready", "")])
+    );
+
+    // Only before its first run on a package.
+    let again = as_makepkg(&sandbox, &[], &[], &env, &|| reviewed(Some("mine\n"), true));
+    assert_eq!(
+        (again.code, &*again.out),
+        (Some(0), "true \\; evil\nPKGBUILD\nfoo.install\n")
+    );
+    assert_eq!(again.calls, ["makepkg "]);
+
+    // What only the edit needs could not be loaded: the package is not ready, and not built.
+    let unloaded = format!("if [ $# -gt 0 ]; then exit 4; fi\n{real}");
+    sandbox.stand_in("makepkg", &unloaded);
+    let failed = as_makepkg(&sandbox, &[], &[], &env, &|| {
+        reviewed(Some("mine\n"), false)
+    });
+    assert_eq!((failed.code, &*failed.out), (Some(4), ""));
+    assert_eq!(failed.calls.len(), 5, "{:?}", failed.calls);
+    assert_eq!(
+        sandbox.tree(),
+        pin(&[("PKGBUILD", "mine\n"), ("commit", &commit)])
+    );
+
+    // A copy that does not get to the commit shown is not built.
+    sandbox.stand_in("makepkg", real);
+    for (refused, calls) in [("reset", 1), ("read-tree", 2), ("--attr-source*", 4)] {
+        let git = format!(r#"case "$1" in {refused}) exit 128 ;; esac; exec /usr/bin/git "$@""#);
+        sandbox.stand_in("git", &git);
+        let failed = as_makepkg(&sandbox, &[], &[], &env, &|| reviewed(None, false));
+        assert_eq!((failed.code, &*failed.out), (Some(128), ""), "{refused}");
+        assert_eq!(failed.calls, checked_out[..calls], "{refused}");
+        assert_eq!(sandbox.tree(), pin(&[("commit", &commit)]), "{refused}");
+    }
+}
+
+/// A helper installs the archive of a dependency unbuilt where one of this version lies there.
+#[test]
+fn a_build_leaves_no_archive_from_before() {
+    let mut sandbox = Sandbox::new("makepkg-archive");
+    sandbox.cwd = Some(sandbox.dir.join("home/foo"));
+    let pins = sandbox.path("tmp/pins");
+    let env = [("SM_PINS", &*pins)];
+    let built = |listed: bool| {
+        sandbox.restore(&[]);
+        sandbox.file("home/foo/a b.pkg.tar", "\n");
+        sandbox.file("home/foo/kept", "");
+        sandbox.file("home/foo/folder/kept", "");
+        sandbox.file("tmp/pins/foo/ready", "");
+        if listed {
+            sandbox.file("tmp/pins/foo/listed", "");
+        }
+    };
+    let left = |names: &[&str]| -> Vec<(String, String)> {
+        let file = |name: &&str| (name.to_string(), String::new());
+        names.iter().map(file).collect()
+    };
+    let archive = ("home/foo/a b.pkg.tar".to_string(), "\n".to_string());
+    let kept = ["home/foo/folder/kept", "home/foo/kept"];
+    let (listed, ready) = ("tmp/pins/foo/listed", "tmp/pins/foo/ready");
+    let named = r#"printf '%s\n' "$PWD/kept/within" "$PWD/a b.pkg.tar" '' "$PWD/none.pkg.tar""#;
+    sandbox.stand_in("makepkg", named);
+    let list = ["--packagelist", "--ignorearch"];
+    let call = "makepkg --packagelist --ignorearch";
+    let names = format!(
+        "{0}/kept/within\n{0}/a b.pkg.tar\n\n{0}/none.pkg.tar\n",
+        sandbox.path("home/foo")
+    );
+
+    let before = as_makepkg(&sandbox, &[], &list, &env, &|| built(false));
+    assert_eq!(
+        (before.code, &*before.out, &*before.err),
+        (Some(0), &*names, "")
+    );
+    assert_eq!(before.calls, [call, call]);
+    assert_eq!(sandbox.tree(), left(&[kept[0], kept[1], listed, ready]));
+    let after = as_makepkg(&sandbox, &[], &list, &env, &|| built(true));
+    assert_eq!((after.code, &*after.out), (Some(0), &*names));
+    assert_eq!(after.calls, [call]);
+    assert_eq!(sandbox.tree()[0], archive);
+    let other = as_makepkg(&sandbox, &[], &["--ignorearch"], &env, &|| built(false));
+    assert_eq!(other.calls, ["makepkg --ignorearch"]);
+    assert_eq!(sandbox.tree().len(), 4);
+
+    // What could not be removed, or not be listed, is asked again at the next run.
+    sandbox.stand_in(
+        "makepkg",
+        r#"printf '%s\n' "$PWD/folder" "$PWD/a b.pkg.tar""#,
+    );
+    let stays = as_makepkg(&sandbox, &[], &list, &env, &|| built(false));
+    assert_eq!((stays.code, &*stays.out), (Some(123), ""));
+    assert_eq!(stays.calls, [call]);
+    assert_eq!(sandbox.tree(), left(&[kept[0], kept[1], ready]));
+    sandbox.stand_in("makepkg", r#"echo "$PWD/a b.pkg.tar"; exit 3"#);
+    let unlisted = as_makepkg(&sandbox, &[], &list, &env, &|| built(false));
+    assert_eq!((unlisted.code, &*unlisted.out), (Some(3), ""));
+    assert_eq!(sandbox.tree(), left(&[kept[0], kept[1], ready]));
+    sandbox.stand_in("makepkg", r#"echo "$PWD/folder"; exit 3"#);
+    let neither = as_makepkg(&sandbox, &[], &list, &env, &|| built(false));
+    assert_eq!(neither.code, Some(123));
+}
+
+#[test]
+fn a_build_of_a_package_nobody_reviewed_is_refused() {
+    let mut sandbox = Sandbox::new("makepkg-refused");
+    sandbox.cwd = Some(sandbox.dir.join("home/foo"));
+    sandbox.stand_in("makepkg", "echo built");
+    sandbox.stand_in("git", "exit 0");
+    let pins = sandbox.path("tmp/pins");
+    let env = [("SM_PINS", &*pins)];
+    let reviewed = |base: &str| {
+        sandbox.restore(&[]);
+        sandbox.file(&format!("tmp/pins/{base}/ready"), "");
+        // The helper builds `foo` in a folder of another name.
+        std::fs::create_dir_all(sandbox.dir.join("home/real")).unwrap();
+        std::os::unix::fs::symlink("real", sandbox.dir.join("home/foo")).unwrap();
+    };
+    let link = ("home/foo".to_string(), "-> real".to_string());
+    let file = |name: &str| (name.to_string(), String::new());
+    let build = ["--syncdeps"];
+
+    let refused = as_makepkg(&sandbox, &[], &build, &env, &|| reviewed("bar"));
+    assert_eq!(
+        (refused.code, &*refused.out, &*refused.err),
+        (Some(1), "", "real: not reviewed\n")
+    );
+    assert_eq!(refused.calls.len(), 0, "{:?}", refused.calls);
+    assert_eq!(
+        sandbox.tree(),
+        [
+            link.clone(),
+            file("tmp/pins/.unreviewed"),
+            file("tmp/pins/bar/ready")
+        ]
+    );
+
+    // The folder is named as the helper names it where it says so, else as the system does.
+    let named = sandbox.path("home/foo");
+    let logical = [("SM_PINS", &*pins), ("PWD", &*named)];
+    let built = as_makepkg(&sandbox, &[], &build, &logical, &|| reviewed("foo"));
+    assert_eq!((built.code, &*built.out), (Some(0), "built\n"));
+    assert_eq!(built.calls, ["makepkg --syncdeps"]);
+    assert_eq!(sandbox.tree(), [link.clone(), file("tmp/pins/foo/ready")]);
+    for stale in ["PWD=/nowhere/foo", "PWD=foo", "PWD=../foo", "PWD="] {
+        let stale = ["/usr/bin/env", stale];
+        let refused = as_makepkg(&sandbox, &stale, &build, &env, &|| reviewed("foo"));
+        assert_eq!(
+            (refused.code, refused.calls.len()),
+            (Some(1), 0),
+            "{stale:?}"
+        );
+        let built = as_makepkg(&sandbox, &stale, &build, &env, &|| reviewed("real"));
+        assert_eq!((built.code, &*built.out), (Some(0), "built\n"), "{stale:?}");
+    }
+
+    // A commit that cannot be read is none to build from.
+    let unread = || {
+        reviewed("bar");
+        std::fs::create_dir_all(sandbox.dir.join("tmp/pins/real")).unwrap();
+    };
+    sandbox.stand_in("git", r#"if [ "$1 $4" = "reset " ]; then exit 128; fi"#);
+    let unknown = as_makepkg(&sandbox, &[], &build, &env, &unread);
+    assert_eq!((unknown.code, &*unknown.out), (Some(128), ""));
+    assert_eq!(unknown.calls, ["git reset --quiet --hard "]);
+
+    // Called without a review, it builds nothing.
+    let unset = as_makepkg(&sandbox, &[], &build, &[], &|| reviewed("real"));
+    assert_eq!(
+        (unset.code, &*unset.out, unset.calls.len()),
+        (Some(1), "", 0)
+    );
+    // Without the real makepkg there is nothing to hand over to.
+    std::fs::remove_file(sandbox.dir.join("bin/makepkg")).unwrap();
+    let missing = as_makepkg(&sandbox, &[], &build, &env, &|| reviewed("real"));
+    assert_eq!((missing.code, &*missing.out), (Some(127), ""));
+}
+
+/// Whether a session of the kind is installed on this machine.
+fn sessions(kind: &str) -> bool {
+    let entries = std::fs::read_dir(format!("/usr/share/{kind}"));
+    let mut names = entries.into_iter().flatten().flatten();
+    names.any(|entry| entry.file_name().to_string_lossy().ends_with(".desktop"))
+}
+
+#[test]
+fn the_optional_packages_are_asked_at_once_and_told_in_order() {
+    let mut sandbox = Sandbox::new("features-probe");
+    sandbox.input = true;
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    // What a command says and reads is no part of the answer.
+    let answers = r#"echo answer; echo noise >&2
+        /usr/bin/readlink /proc/self/fd/0 >>"${0%/bin/*}/calls""#;
+    for works in ["paru", "notify-send", "vim", "fwupdmgr"] {
+        sandbox.stand_in(works, answers);
+    }
+    sandbox.stand_in("meld", "exit 9");
+    sandbox.stand_in("yay", "exit 3");
+    // The loader ends with 127 for a missing library.
+    sandbox.stand_in("flatpak", "exit 127");
+    let versions = r#"case "$3" in
+        paru) echo 'paru-bin 2.0.1-1' ;;
+        vim) echo 'neovim-symlinks 5-1' ;;
+        libnotify) echo libnotify; echo unknown >&2 ;;
+        *) echo "error: package '$3' was not found" >&2; exit 1 ;;
+    esac"#;
+    sandbox.stand_in("pacman", versions);
+    sandbox.file(&format!("{EXTENSION}/metadata.json"), "{}");
+    let all = "features probe paru yay reflector flatpak fwupd gnome-arch-update libnotify meld \
+        kdiff3 vim @gnome @desktop @wayland";
+    let probed = sandbox.both_at_once(all, TRACED);
+    assert_eq!((probed.code, &*probed.err), (Some(0), ""));
+    let state = |holds: bool| if holds { "ok" } else { "missing" };
+    let desktop = sessions("wayland-sessions") || sessions("xsessions");
+    let told = [
+        "paru\tok\t2.0.1-1",
+        "yay\tbroken",
+        "reflector\tmissing",
+        "flatpak\tbroken",
+        "fwupd\tok\t",
+        "gnome-arch-update\tok\t",
+        "libnotify\tok\tlibnotify",
+        "meld\tok\t",
+        "kdiff3\tmissing",
+        "vim\tok\t5-1",
+        "@gnome\tmissing",
+        &format!("@desktop\t{}", state(desktop)),
+        &format!("@wayland\t{}", state(sessions("wayland-sessions"))),
+    ];
+    assert_eq!(probed.out, told.map(|line| format!("{line}\n")).concat());
+    let asked = |command: &str| format!("timeout 10 {command}");
+    let version = |package: &str| format!("pacman -Q -- {package}");
+    let mut traced = vec![
+        asked("paru --version"),
+        asked("yay --version"),
+        asked("flatpak --version"),
+        asked("fwupdmgr --version"),
+        asked("notify-send --version"),
+        asked("vim --version"),
+        version("paru"),
+        version("fwupd"),
+        version("gnome-arch-update"),
+        version("libnotify"),
+        version("meld"),
+        version("vim"),
+    ];
+    let mut calls = traced.clone();
+    for answered in ["paru", "fwupdmgr", "notify-send", "vim"] {
+        calls.extend([format!("{answered} --version"), "/dev/null".to_string()]);
+    }
+    calls.extend(["yay --version", "flatpak --version"].map(str::to_string));
+    calls.sort();
+    assert_eq!(probed.calls, calls);
+    traced.sort();
+    assert_eq!(
+        probed.events,
+        traced
+            .iter()
+            .map(|call| format!("cmd\t{call}"))
+            .collect::<Vec<_>>()
+    );
+
+    // A command that gives no answer in time, as `timeout` ends it then.
+    sandbox.stand_in("timeout", "exit 124");
+    sandbox.stand_in("gnome-shell", "exit 1");
+    std::fs::remove_dir_all(sandbox.dir.join(EXTENSION)).unwrap();
+    let silent = sandbox.both_at_once("features probe @gnome vim gnome-arch-update", &[]);
+    let extension = if packaged() { "ok\t" } else { "missing" };
+    assert_eq!(
+        silent.out,
+        format!("@gnome\tok\nvim\tbroken\ngnome-arch-update\t{extension}\n")
+    );
+    assert_eq!(silent.calls[0], "timeout 10 vim --version");
+
+    let nothing = sandbox.both("features probe", &[]);
+    assert_eq!(
+        (nothing.code, &*nothing.out, nothing.calls.len()),
+        (Some(0), "", 0)
+    );
+    // A name that is neither a package nor a fact is no missing one.
+    for unknown in ["paru nothing", "@nothing vim", "@paru", "desktop"] {
+        let refused = sandbox.both(&format!("features probe {unknown}"), &[]);
+        assert_eq!((refused.code, &*refused.out), (Some(1), ""), "{unknown}");
+        assert_eq!(refused.events, ["fail\t1"], "{unknown}");
+        assert_eq!(refused.calls.len(), 0, "{unknown}");
+    }
+}
+
+#[test]
+fn an_optional_package_starts_what_it_comes_with() {
+    let sandbox = Sandbox::new("features-install");
+    sandbox.stand_in("sudo", "exit 0");
+    up_to_date(&sandbox, "echo 'linux 6.1 -> 6.2'");
+    for package in ["flatpak", "paru", "reflector"] {
+        let behind = sandbox.both(&format!("features install {package}"), &[]);
+        assert_eq!((behind.code, &*behind.out), (Some(11), ""), "{package}");
+        assert_eq!(behind.calls, ["pacman -Qu"], "{package}");
+    }
+
+    up_to_date(&sandbox, "exit 1");
+    let installed = sandbox.both("features install flatpak", TRACED);
+    assert_eq!((installed.code, &*installed.out), (Some(0), ""));
+    let calls = ["pacman -Qu", "sudo pacman -S --needed -- flatpak"];
+    assert_eq!(installed.calls, calls);
+    assert_eq!(installed.events, calls.map(|call| format!("cmd\t{call}")));
+    let started = sandbox.both("features install fwupd", TRACED);
+    let calls = [
+        "pacman -Qu",
+        "sudo pacman -S --needed -- fwupd",
+        "sudo systemctl enable --now fwupd-refresh.timer",
+    ];
+    assert_eq!(
+        (started.code, &started.calls[..]),
+        (Some(0), &calls.map(str::to_string)[..])
+    );
+    assert_eq!(started.events, calls.map(|call| format!("cmd\t{call}")));
+
+    sandbox.stand_in("sudo", r#"if [ "$1" = systemctl ]; then exit 5; fi"#);
+    let unstarted = sandbox.both("features install fwupd", &[]);
+    assert_eq!(
+        (unstarted.code, &unstarted.events[..]),
+        (Some(1), &["fail\t5".to_string()][..])
+    );
+    sandbox.stand_in("sudo", "exit 6");
+    let refused = sandbox.both("features install fwupd", &[]);
+    assert_eq!(refused.events, ["fail\t6"]);
+    assert_eq!(refused.calls.len(), 2, "{:?}", refused.calls);
+
+    // Without a package the script ends without saying where.
+    let script = sandbox.bash("features install", &[], "");
+    let program = sandbox.rust("features install", &[], "");
+    assert_eq!((script.code, script.calls.len()), (Some(1), 0));
+    assert_eq!((program.code, program.calls.len()), (Some(1), 0));
+    assert_eq!(program.events, ["fail\t1"]);
+}
+
+/// sudo that notes what it is given to append, and says something itself.
+const APPENDS: &str = r#"if [ "$1" = tee ]; then
+    /usr/bin/sed 's/^/> /' >>"${0%/bin/*}/calls"
+    echo appended
+fi"#;
+
+/// The country zone.tab names for the time zone of this machine, where it is of one.
+fn country() -> Option<String> {
+    let zone = std::fs::read_link("/etc/localtime").ok()?;
+    let zone = zone.to_str()?.split_once("zoneinfo/")?.1.to_string();
+    let table = std::fs::read_to_string("/usr/share/zoneinfo/zone.tab").ok()?;
+    let row = table
+        .lines()
+        .find(|row| row.split('\t').nth(2) == Some(&zone))?;
+    Some(row.split('\t').next()?.to_string())
+}
+
+#[test]
+fn reflector_ranks_by_speed_unless_its_configuration_changed() {
+    let sandbox = Sandbox::new("features-reflector");
+    let conf = "/etc/xdg/reflector/reflector.conf";
+    sandbox.stand_in("sudo", APPENDS);
+    let checked = |report: &str| {
+        let answers = r#"case "$1" in
+            -Qu) exit 1 ;;
+            -Qkk) REPORT ;;
+        esac"#;
+        sandbox.stand_in("pacman", &answers.replace("REPORT", report));
+    };
+    let lists = |code: &str, ended: &str| {
+        let list = format!(
+            "echo 'Country       Code Count'; echo '------- ---- -----'
+            echo 'Some Where      {code}    12'; echo unreachable >&2; {ended}"
+        );
+        sandbox.stand_in("reflector", &list);
+    };
+    let country = country();
+    let code = country.as_deref().unwrap_or("XX");
+    let install = "sudo pacman -S --needed -- reflector";
+    let (check, append) = ("pacman -Qkk reflector", format!("sudo tee -a {conf}"));
+    let timer = "sudo systemctl enable --now reflector.timer";
+    let lines = [
+        "> ",
+        "> # System Manager",
+        "> --age 12",
+        "> --latest 10",
+        "> --sort rate",
+    ];
+    let ranked = |within: bool| -> Vec<String> {
+        let asked = country.as_ref().map(|_| "reflector --list-countries");
+        let within = country.as_ref().filter(|_| within);
+        let within = within.map(|code| format!("> --country {code}"));
+        let before = ["pacman -Qu", install, check].into_iter().chain(asked);
+        let appended = lines.into_iter().chain(within.as_deref()).chain([timer]);
+        let calls = before.chain([&*append]).chain(appended);
+        calls.map(str::to_string).collect()
+    };
+
+    // As packaged, with what pacman says about other files, on either of its outputs.
+    checked("echo 'reflector: 42 total files, 0 altered files'");
+    lists(code, "exit 0");
+    let appended = sandbox.both("features install reflector", TRACED);
+    assert_eq!((appended.code, &*appended.out), (Some(0), ""));
+    assert_eq!(appended.calls, ranked(true));
+    let traced = appended.calls.iter().filter(|call| !call.starts_with("> "));
+    assert_eq!(
+        appended.events,
+        traced
+            .map(|call| format!("cmd\t{call}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(appended.err, "");
+    let other = format!(
+        "echo 'warning: reflector: {conf} (Modification time mismatch)' >&2
+        echo 'backup file: reflector: {conf} (Permissions mismatch)'
+        echo 'backup file: reflector: /etc/other.conf (Size mismatch)'; exit 1"
+    );
+    checked(&other);
+    assert_eq!(
+        sandbox.both("features install reflector", &[]).calls,
+        ranked(true)
+    );
+
+    // A country reflector does not list, or cannot list, is none to rank within.
+    lists("ZZ", "exit 0");
+    assert_eq!(
+        sandbox.both("features install reflector", &[]).calls,
+        ranked(false)
+    );
+    lists(code, "exit 3");
+    assert_eq!(
+        sandbox.both("features install reflector", &[]).calls,
+        ranked(false)
+    );
+
+    // One the person changed stays.
+    for changed in ["Size", "SHA256 checksum", "MD5 checksum"] {
+        let report =
+            format!("echo 'backup file: reflector: {conf} ({changed} mismatch)' >&2; exit 1");
+        checked(&report);
+        let kept = sandbox.both("features install reflector", TRACED);
+        assert_eq!(
+            (kept.code, &*kept.out),
+            (Some(0), &*format!("kept\t{conf}\n")),
+            "{changed}"
+        );
+        assert_eq!(
+            kept.calls,
+            ["pacman -Qu", install, check, timer],
+            "{changed}"
+        );
+    }
+
+    checked("echo 'error: package reflector was not found' >&2; exit 2");
+    let unchecked = sandbox.both("features install reflector", &[]);
+    assert_eq!((unchecked.code, &*unchecked.out), (Some(1), ""));
+    assert_eq!(unchecked.events, ["fail\t2"]);
+    assert_eq!(unchecked.calls, ["pacman -Qu", install, check]);
+
+    checked("true");
+    sandbox.stand_in("sudo", r#"if [ "$1" = tee ]; then exit 4; fi"#);
+    let unwritten = sandbox.both("features install reflector", &[]);
+    assert_eq!(unwritten.events, ["fail\t4"]);
+    assert_eq!(unwritten.calls.last().unwrap(), &append);
+}
+
+/// How git is called for the files of the helper `paru`, as stored at a commit.
+fn helper_cloned(work: &str, commit: &str) -> String {
+    let head = cloned(work, EMPTY_TREE).replace("foo", "paru");
+    head.replace("--revision HEAD", &format!("--revision {commit}"))
+}
+
+/// makepkg that notes where it runs and what it finds, then shows the PKGBUILD it would build.
+const BUILDS: &str = r#"echo "in ${PWD##*/}, auth ${PACMAN_AUTH-none}, pins ${SM_PINS-none}" >>"${0%/bin/*}/calls"
+/usr/bin/cat PKGBUILD"#;
+
+#[test]
+fn a_helper_is_built_from_the_commit_shown() {
+    let mut sandbox = Sandbox::new("features-helper");
+    let hostile = aur_package(
+        &mut sandbox,
+        r#"echo '# $Format:evil$' >PKGBUILD
+        echo 'PKGBUILD export-subst' >.gitattributes
+        commit
+        echo unseen >PKGBUILD
+        commit
+        ln -s foo.git ../paru.git"#,
+    );
+    let dir = sandbox.dir.display().to_string();
+    let work = format!("{dir}/tmp/tmp.*");
+    let shown = commit_of(&sandbox, "HEAD~");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("makepkg", BUILDS);
+    up_to_date(&sandbox, "exit 1");
+    let mine = sandbox.file("mine", "mine").display().to_string();
+    let env = with(&hostile, TRACED);
+    let install = |args: &[&str]| sandbox.both_of("features install", args, &env, &|| ());
+    let calls = |commit: &str, pins: &str| {
+        [
+            "pacman -Qu".to_string(),
+            "sudo pacman -S --needed base-devel".to_string(),
+            format!("git -C {work} hash-object -t tree /dev/null"),
+            helper_cloned(&work, commit),
+            "makepkg --force --syncdeps --install --rmdeps --noconfirm".to_string(),
+            format!("in paru, auth none, pins {pins}"),
+        ]
+    };
+
+    let latest = install(&["paru"]);
+    assert_eq!(
+        (latest.code, &*latest.out),
+        (Some(0), "unseen\n"),
+        "{}",
+        latest.err
+    );
+    assert_eq!(latest.calls, calls("HEAD", "none"));
+    assert_eq!(
+        latest.events,
+        calls("HEAD", "none")[..5]
+            .iter()
+            .map(|call| format!("cmd\t{call}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(sandbox.tree(), []);
+
+    let pinned = install(&["--pin", "paru", &shown, "", "paru"]);
+    assert_eq!(
+        (pinned.code, &*pinned.out),
+        (Some(0), "# $Format:evil$\n"),
+        "{}",
+        pinned.err
+    );
+    assert_eq!(pinned.calls, calls(&shown, &format!("{work}/pins")));
+    assert_eq!(sandbox.tree(), []);
+
+    let edited = install(&[
+        "--pin", "foo", "c0ffee", "", "--pin", "paru", &shown, &mine, "paru",
+    ]);
+    assert_eq!(
+        (edited.code, &*edited.out),
+        (Some(0), "mine"),
+        "{}",
+        edited.err
+    );
+    assert_eq!(edited.calls, calls(&shown, &format!("{work}/pins")));
+    assert_eq!(sandbox.tree(), []);
+
+    // In verbose output makepkg asks, and what fails it fails the install.
+    let asking = with(&hostile, &[("SM_TERMINAL", "on")]);
+    let asked = sandbox.both("features install paru", &asking);
+    assert_eq!(
+        asked.calls[4],
+        "makepkg --force --syncdeps --install --rmdeps"
+    );
+    sandbox.stand_in("makepkg", "exit 4");
+    let unbuilt = install(&["paru"]);
+    assert_eq!((unbuilt.code, &*unbuilt.out), (Some(1), ""));
+    assert_eq!(unbuilt.events[5..], ["fail\t4"]);
+    assert_eq!(sandbox.tree(), []);
+
+    // A helper the AUR does not have, and base-devel that does not come.
+    let unknown = install(&["yay"]);
+    assert_eq!((unknown.code, &*unknown.out), (Some(10), ""));
+    assert!(unknown.err.contains("yay.git"), "{}", unknown.err);
+    assert_eq!(unknown.calls.len(), 4, "{:?}", unknown.calls);
+    assert_eq!(sandbox.tree(), []);
+    sandbox.stand_in("sudo", "exit 6");
+    let refused = install(&["paru"]);
+    assert_eq!(refused.events[2..], ["fail\t6"]);
+    assert_eq!(refused.calls.len(), 2, "{:?}", refused.calls);
+
+    // A review of another package alone leaves the helper at its last commit. The script
+    // leaves the folder of that review behind.
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("makepkg", BUILDS);
+    let other = ["--pin", "foo", "c0ffee", "", "paru"].map(str::to_string);
+    let command = [as_program("features install"), other.to_vec()].concat();
+    let built = sandbox.run(&command, &env, "");
+    assert_eq!((built.code, &*built.out), (Some(0), "unseen\n"));
+    assert_eq!(built.calls[..5], calls("HEAD", "")[..5]);
+    assert_eq!(sandbox.tree(), []);
+}
+
+/// `install` of coreutils puts a file in the place of a link, and so does the program.
+#[test]
+fn an_edited_pkgbuild_takes_the_place_of_a_link() {
+    let mut sandbox = Sandbox::new("features-link");
+    let hostile = aur_package(
+        &mut sandbox,
+        r#"ln -s ../../../home/kept PKGBUILD
+        commit
+        ln -s foo.git ../paru.git"#,
+    );
+    let shown = commit_of(&sandbox, "HEAD");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("makepkg", BUILDS);
+    up_to_date(&sandbox, "exit 1");
+    let mine = sandbox.file("mine", "mine").display().to_string();
+    let kept = [("home/kept".to_string(), "untouched".to_string())];
+    let env = with(&hostile, &[]);
+    let pinned = ["--pin", "paru", &shown, &mine, "paru"];
+    let built = sandbox.both_of("features install", &pinned, &env, &|| {
+        sandbox.restore(&kept)
+    });
+    assert_eq!(
+        (built.code, &*built.out),
+        (Some(0), "mine"),
+        "{}",
+        built.err
+    );
+    assert_eq!(sandbox.tree(), kept);
+    // Without an edit the link is built as it came.
+    let linked = ["--pin", "paru", &shown, "", "paru"];
+    let built = sandbox.both_of("features install", &linked, &env, &|| {
+        sandbox.restore(&kept)
+    });
+    assert_eq!((built.code, &*built.out), (Some(0), "untouched"));
+}
+
+/// `timeout` ends git, but not the program git leaves the request to.
+#[test]
+fn a_helper_that_does_not_come_is_not_built() {
+    let mut sandbox = Sandbox::new("features-clone");
+    sandbox.input = true;
+    let dir = sandbox.dir.display().to_string();
+    let work = format!("{dir}/tmp/tmp.*");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("makepkg", "exit 0");
+    sandbox.stand_in("git", "echo 4b825dc");
+    up_to_date(&sandbox, "exit 1");
+    let unanswered = r#"/usr/bin/readlink /proc/self/fd/0 >>"${0%/bin/*}/calls"
+        /usr/bin/sleep 9 &
+        echo no answer; echo at all >&2; exit 124"#;
+    sandbox.stand_in("timeout", unanswered);
+    let started = std::time::Instant::now();
+    let ended = sandbox.both_of("features install", &["paru"], TRACED, &|| ());
+    assert!(started.elapsed().as_secs() < 5);
+    assert_eq!(
+        (ended.code, &*ended.out, &*ended.err),
+        (Some(10), "", "no answer\nat all\n")
+    );
+    let calls = [
+        "pacman -Qu".to_string(),
+        "sudo pacman -S --needed base-devel".to_string(),
+        format!("git -C {work} hash-object -t tree /dev/null"),
+        cloned(&work, "4b825dc").replace("foo", "paru"),
+    ];
+    assert_eq!(ended.calls[..4], calls);
+    assert_eq!(ended.calls[4..], ["/dev/null"]);
+    assert_eq!(ended.events, calls.map(|call| format!("cmd\t{call}")));
+    assert_eq!(sandbox.tree(), []);
+
+    // A clone that left no folder.
+    sandbox.stand_in("timeout", "exit 0");
+    let absent = sandbox.both_of("features install", &["yay"], &[], &|| ());
+    assert_eq!(
+        (absent.code, &*absent.out, &absent.events[..]),
+        (Some(1), "", &["fail\t1".to_string()][..])
+    );
+    assert_eq!(absent.calls.len(), 4, "{:?}", absent.calls);
+    assert_eq!(sandbox.tree(), []);
+}
+
+#[test]
+fn a_build_goes_on_with_the_password_given() {
+    let sandbox = Sandbox::new("features-password");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("git", "echo 4b825dc");
+    sandbox.stand_in("timeout", r#"/usr/bin/mkdir "${!#}""#);
+    sandbox.stand_in(
+        "makepkg",
+        r#"[[ $* == *--force* ]] && echo "${PACMAN_AUTH-none}""#,
+    );
+    up_to_date(&sandbox, "exit 1");
+    let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let built = sandbox.both_given("features install paru", &env, "secret\n");
+    assert_eq!((built.code, &*built.out), (Some(0), "sudo\n"));
+    assert_eq!(built.events[0], "last");
+    let asked = sandbox.both("features install paru", RUN);
+    assert_eq!((asked.code, &*asked.out), (Some(0), "none\n"));
+}
+
+#[test]
+fn what_an_optional_package_started_goes_with_it() {
+    let sandbox = Sandbox::new("features-remove");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("paru", "exit 0");
+    let owners = r#"case "$1 $3" in
+        "-Qqo "*/bin/paru) echo paru-bin ;;
+        "-Qq vim") echo neovim-symlinks ;;
+        *) echo "error: not found" >&2; exit 1 ;;
+    esac"#;
+    sandbox.stand_in("pacman", owners);
+    let remove = |package: &str| sandbox.both(&format!("features remove {package}"), TRACED);
+    let removed =
+        |calls: &[&str]| -> Vec<String> { calls.iter().map(|call| call.to_string()).collect() };
+    let traced = |calls: &[String]| -> Vec<String> {
+        calls.iter().map(|call| format!("cmd\t{call}")).collect()
+    };
+
+    // The owner of the command, as a helper may be its -bin or -git package.
+    let helper = remove("paru");
+    let owner = format!("pacman -Qqo -- {dir}/bin/paru");
+    assert_eq!((helper.code, &*helper.out), (Some(0), ""));
+    assert_eq!(
+        helper.calls,
+        removed(&[&owner, "sudo pacman -Rns -- paru-bin"])
+    );
+    assert_eq!(helper.events, traced(&helper.calls));
+    // A helper that is not there has no owner. The script fails at looking it up and asks
+    // pacman all the same.
+    let asked = "cmd\tpacman -Qqo -- ''";
+    let script = sandbox.bash("features remove yay", TRACED, "");
+    let absent = sandbox.rust("features remove yay", TRACED, "");
+    assert_eq!(
+        (script.code, &script.events[..]),
+        (Some(1), &["fail\t1", asked].map(str::to_string)[..])
+    );
+    assert_eq!(
+        (absent.code, &absent.events[..]),
+        (Some(1), &[asked, "fail\t1"].map(str::to_string)[..])
+    );
+    assert_eq!(absent.calls, ["pacman -Qqo -- "]);
+    assert_eq!(script.calls, absent.calls);
+
+    for (package, timer) in [
+        ("reflector", "reflector.timer"),
+        ("fwupd", "fwupd-refresh.timer"),
+    ] {
+        let stopped = remove(package);
+        let calls = [
+            format!("sudo systemctl disable --now {timer}"),
+            format!("sudo pacman -Rns -- {package}"),
+        ];
+        assert_eq!((stopped.code, &stopped.calls[..]), (Some(0), &calls[..]));
+        assert_eq!(stopped.events, traced(&calls));
+    }
+
+    // The package pacman finds for the name.
+    let provided = remove("vim");
+    assert_eq!(
+        provided.calls,
+        ["pacman -Qq -- vim", "sudo pacman -Rns -- neovim-symlinks"]
+    );
+    let unknown = remove("meld");
+    assert_eq!(
+        (unknown.code, &unknown.calls[..]),
+        (Some(1), &["pacman -Qq -- meld".to_string()][..])
+    );
+    assert_eq!(unknown.events[1..], ["fail\t1"]);
+
+    sandbox.stand_in("sudo", r#"if [ "$1" = systemctl ]; then exit 5; fi"#);
+    let running = remove("reflector");
+    assert_eq!(running.events[1..], ["fail\t5"]);
+    assert_eq!(running.calls.len(), 1, "{:?}", running.calls);
+    sandbox.stand_in("sudo", "exit 6");
+    assert_eq!(remove("vim").events[2..], ["fail\t6"]);
+}
+
+/// An AUR helper that syncs, answers and lists what is pending as told.
+fn helper(sandbox: &Sandbox, name: &str, sync: &str, version: &str, pending: &str) {
+    let answers = r#"case "$*" in
+        --version) VERSION ;;
+        -Qua) PENDING ;;
+        *) SYNC ;;
+    esac"#;
+    let answers = answers.replace("VERSION", version).replace("SYNC", sync);
+    sandbox.stand_in(name, &answers.replace("PENDING", pending));
+}
+
+/// Flatpak with apps installed and updates for them.
+const FLATPAK: &str = r#"case "$1" in
+    list) printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+        com.x.App x86_64 stable abc123 'App One' 1.0 \
+        com.y.Same x86_64 stable e1 'Same  Version' 2.0 \
+        org.rt x86_64 23.08 c1 Runtime '' \
+        org.rt x86_64 24.08 c2 Runtime '' ;;
+    remote-ls) printf '%s\t%s\t%s\t%s\t%s\n' \
+        com.x.App x86_64 stable def456 1.1 \
+        com.y.Same x86_64 stable e2 2.0 \
+        '' '' '' '' '' \
+        org.rt x86_64 23.08 d1 '' \
+        org.rt x86_64 24.08 d2 '' \
+        com.z.New aarch64 beta f1 3.0 ;;
+esac"#;
+
+/// The lock two checks at once share the copy of the databases by.
+fn check_lock(sandbox: &Sandbox) -> PathBuf {
+    let user = rustix::process::getuid().as_raw();
+    sandbox.dir.join(format!("tmp/checkup-db-{user}.lock"))
+}
+
+#[test]
+fn pending_updates_come_from_every_source_asked() {
+    let sandbox = Sandbox::new("upgrade-list");
+    let pending = "printf '%s\\n' 'linux 6.1 -> 6.2' ' foo  1:1-1\t->  2-1 more  words '";
+    sandbox.stand_in("checkupdates", pending);
+    let listed =
+        "echo 'bar 1 -> 2'; echo 'baz 1 -> 2 [ignored]'; echo; echo ' qux  r1.a\t->\tr2 [new] '";
+    helper(&sandbox, "paru", "exit 9", "exit 9", listed);
+    sandbox.stand_in("flatpak", FLATPAK);
+    let repo = "repo\tlinux\t6.1\t6.2\nrepo\tfoo\t1:1-1\t2-1 more  words\n";
+    let aur = "aur\tbar\t1\t2\naur\tqux\tr1.a\tr2\n";
+    let flatpak = "flatpak\tcom.x.App\t1.0\t1.1\tApp One\tstable\n\
+        flatpak\tcom.y.Same\te1\te2\tSame  Version\tstable\n\
+        flatpak\torg.rt//23.08\tc1\td1\tRuntime\t23.08\n\
+        flatpak\torg.rt//24.08\tc2\td2\tRuntime\t24.08\n\
+        flatpak\tcom.z.New\t\tf1\t\tbeta\n";
+    let asked = [
+        "flatpak list --columns=application,arch,branch,active,name,version",
+        "flatpak remote-ls --updates --columns=application,arch,branch,commit,version",
+    ];
+    let all = [("SM_AUR", "paru"), ("SM_FLATPAK", "on")];
+
+    let alone = sandbox.both("upgrade list", &[]);
+    assert_eq!((alone.code, &*alone.out, &*alone.err), (Some(0), repo, ""));
+    assert_eq!(alone.calls, ["checkupdates "]);
+    assert!(check_lock(&sandbox).exists());
+    let every = sandbox.both_at_once("upgrade list", &all);
+    assert_eq!(every.code, Some(0));
+    assert_eq!(every.out, format!("{repo}{aur}{flatpak}"));
+    assert_eq!(
+        every.calls,
+        ["checkupdates ", asked[0], asked[1], "paru -Qua"]
+    );
+    let apps = sandbox.both_at_once("upgrade list", &all[1..]);
+    assert_eq!(apps.out, format!("{repo}{flatpak}"));
+
+    // checkupdates ends with 2 when nothing is pending, and what it leaves empty is a line.
+    sandbox.stand_in("checkupdates", "exit 2");
+    let others = sandbox.both_at_once("upgrade list", &all);
+    assert_eq!(
+        (others.code, &*others.out),
+        (Some(0), &*format!("{aur}{flatpak}"))
+    );
+    sandbox.stand_in("checkupdates", "exit 0");
+    let empty = sandbox.both("upgrade list", &[]);
+    assert_eq!((empty.code, &*empty.out), (Some(0), "repo\t\t\t\n"));
+
+    // The AUR or Flatpak out of reach leaves the others.
+    sandbox.stand_in("checkupdates", pending);
+    helper(
+        &sandbox,
+        "paru",
+        "exit 9",
+        "exit 9",
+        "echo 'error: offline' >&2; exit 1",
+    );
+    sandbox.stand_in("flatpak", r#"if [ "$1" = remote-ls ]; then exit 1; fi"#);
+    let failed = sandbox.both_at_once("upgrade list", &all);
+    assert_eq!((failed.code, &*failed.err), (Some(0), "error: offline\n"));
+    assert_eq!(failed.out, format!("{repo}failed\taur\nfailed\tflatpak\n"));
+    assert_eq!(failed.calls.len(), 4, "{:?}", failed.calls);
+    sandbox.stand_in("flatpak", "exit 1");
+    let unlisted = sandbox.both_at_once("upgrade list", &all[1..]);
+    assert_eq!(unlisted.out, format!("{repo}failed\tflatpak\n"));
+    assert_eq!(unlisted.calls, ["checkupdates ", asked[0]]);
+    // What a helper says beside what it lists is no failure, and one that is not there is.
+    helper(
+        &sandbox,
+        "paru",
+        "exit 9",
+        "exit 9",
+        "echo warning >&2; echo 'bar 1 -> 2'",
+    );
+    let warned = sandbox.both_at_once("upgrade list", &all[..1]);
+    assert_eq!(warned.out, format!("{repo}aur\tbar\t1\t2\n"));
+    let missing = sandbox.both_at_once("upgrade list", &[("SM_AUR", "nohelper")]);
+    assert_eq!(
+        (missing.code, &*missing.out),
+        (Some(0), &*format!("{repo}failed\taur\n"))
+    );
+    assert!(missing.err.contains("nohelper"), "{}", missing.err);
+
+    // Mirrors out of reach fail the whole check, whatever else answered.
+    helper(&sandbox, "paru", "exit 9", "exit 9", listed);
+    sandbox.stand_in("flatpak", FLATPAK);
+    sandbox.stand_in("checkupdates", "echo 'linux 6.1 -> 6.2'; exit 1");
+    let unreachable = sandbox.both_at_once("upgrade list", &all);
+    assert_eq!((unreachable.code, &*unreachable.out), (Some(10), ""));
+    assert_eq!(unreachable.calls.len(), 4, "{:?}", unreachable.calls);
+    std::fs::remove_file(sandbox.dir.join("bin/checkupdates")).unwrap();
+    let absent = sandbox.both("upgrade list", &[]);
+    assert_eq!((absent.code, &*absent.out), (Some(10), ""));
+    assert_eq!(sandbox.tree().len(), 1, "{:?}", sandbox.tree());
+}
+
+/// How an operation is run: as its script or as the program.
+type Runs = fn(&Sandbox, &str, &[(&str, &str)], &str) -> Outcome;
+
+/// Runs an operation while another holds `lock`, which is let go once the operation has waited.
+fn while_held(sandbox: &Sandbox, lock: &Path, run: Runs, op: &str) -> Outcome {
+    let held = std::fs::File::create(lock).unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    std::thread::scope(|beside| {
+        let waiting = beside.spawn(|| run(sandbox, op, &[], ""));
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!waiting.is_finished(), "{op}: went on with the lock held");
+        assert_eq!(std::fs::read_to_string(sandbox.path("calls")).unwrap(), "");
+        drop(held);
+        waiting.join().unwrap()
+    })
+}
+
+#[test]
+fn a_check_waits_for_another_that_syncs_the_same_copy() {
+    let sandbox = Sandbox::new("upgrade-list-lock");
+    sandbox.stand_in("checkupdates", "echo 'linux 6.1 -> 6.2'");
+    let lock = check_lock(&sandbox);
+    let script = while_held(&sandbox, &lock, Sandbox::bash, "upgrade list");
+    let program = while_held(&sandbox, &lock, Sandbox::rust, "upgrade list");
+    assert_eq!(program, script);
+    assert_eq!(
+        (program.code, &*program.out),
+        (Some(0), "repo\tlinux\t6.1\t6.2\n")
+    );
+    assert_eq!(program.calls, ["checkupdates "]);
+}
+
+#[test]
+fn the_aur_is_asked_anew_before_an_update() {
+    let sandbox = Sandbox::new("upgrade-aur");
+    let paru = [("SM_AUR", "paru"), TRACED[0]];
+    let asked = |pending: &str| {
+        helper(&sandbox, "paru", "exit 9", "exit 9", pending);
+        sandbox.both_of("upgrade aur", &[], &paru, &|| ())
+    };
+    let pending = asked("echo 'foo 1-1 -> 2-1'; echo 'bar 1 -> 2 [ignored]'; echo 'baz 2 -> 3'");
+    assert_eq!((pending.code, &*pending.err), (Some(0), ""));
+    assert_eq!(pending.out, "aur\tfoo\t1-1\t2-1\naur\tbaz\t2\t3\n");
+    assert_eq!(pending.calls, ["paru -Qua"]);
+    assert_eq!(pending.events, ["cmd\tparu -Qua"]);
+    assert_eq!(sandbox.tree(), []);
+
+    // The helper ends with 1 both when nothing is pending and when it failed.
+    let none = asked("exit 1");
+    assert_eq!((none.code, &*none.out, &*none.err), (Some(0), "", ""));
+    let failed = asked("echo 'error: offline' >&2; exit 1");
+    assert_eq!((failed.code, &*failed.out), (Some(0), "failed\taur\n"));
+    assert_eq!(failed.err, "error: offline\n");
+    let warned = asked("echo warning >&2; echo 'foo 1 -> 2'; exit 1");
+    assert_eq!(
+        (warned.code, &*warned.out, &*warned.err),
+        (Some(0), "aur\tfoo\t1\t2\n", "")
+    );
+    let ignored = asked("echo 'bar 1 -> 2 [ignored]'");
+    assert_eq!((ignored.code, &*ignored.out), (Some(0), ""));
+    assert_eq!(sandbox.tree(), []);
+
+    // No helper chosen, or one that is not there, cannot be asked.
+    for helper in ["", "nohelper"] {
+        let none = sandbox.both("upgrade aur", &[("SM_AUR", helper)]);
+        assert_eq!(
+            (none.code, &*none.out),
+            (Some(0), "failed\taur\n"),
+            "{helper}"
+        );
+        assert_ne!(none.err, "", "{helper}");
+    }
+}
+
+#[test]
+fn the_news_come_from_the_feed() {
+    let sandbox = Sandbox::new("upgrade-news");
+    sandbox.stand_in("curl", "printf '<rss>\\n<item/>\\n</rss>\\n\\n'");
+    let news = sandbox.both("upgrade news", TRACED);
+    assert_eq!(
+        (news.code, &*news.out),
+        (Some(0), "<rss>\n<item/>\n</rss>\n\n")
+    );
+    let fetched = format!("{FETCH} https://archlinux.org/feeds/news/");
+    assert_eq!(news.calls, [&*fetched]);
+    assert_eq!(news.events, [format!("cmd\t{fetched}")]);
+    sandbox.stand_in("curl", "echo partial; exit 22");
+    let offline = sandbox.both("upgrade news", &[]);
+    assert_eq!((offline.code, &*offline.out), (Some(14), "partial\n"));
+    assert_eq!(offline.events.len(), 0, "{:?}", offline.events);
+}
+
+#[test]
+fn a_check_waits_while_an_update_runs() {
+    let sandbox = Sandbox::new("upgrade-idle");
+    let lock = sandbox.dir.join("runtime/system-manager-upgrade.lock");
+    let free = sandbox.both("upgrade idle 5", TRACED);
+    assert_eq!((free.code, &*free.out), (Some(0), ""));
+    assert_eq!((free.calls.len(), free.events.len()), (0, 0));
+    assert!(lock.exists());
+
+    // An update holds the lock with others or alone, and a check waits for it to end.
+    for held in [
+        rustix::fs::FlockOperation::LockShared,
+        rustix::fs::FlockOperation::LockExclusive,
+    ] {
+        let update = std::fs::File::open(&lock).unwrap();
+        rustix::fs::flock(&update, held).unwrap();
+        for (wait, least) in [("0", 0), ("1", 1), ("0.2", 0)] {
+            let started = std::time::Instant::now();
+            let script = sandbox.bash(&format!("upgrade idle {wait}"), &[], "");
+            let waited = started.elapsed().as_secs();
+            let started = std::time::Instant::now();
+            let program = sandbox.rust(&format!("upgrade idle {wait}"), &[], "");
+            assert_eq!(program, script, "{wait}");
+            assert_eq!(
+                (program.code, program.events.len()),
+                (Some(12), 0),
+                "{wait}"
+            );
+            assert!(
+                waited >= least && started.elapsed().as_secs() >= least,
+                "{wait}"
+            );
+            assert!(started.elapsed().as_secs() < least + 2, "{wait}");
+        }
+    }
+    let script = while_held(&sandbox, &lock, Sandbox::bash, "upgrade idle 30");
+    let program = while_held(&sandbox, &lock, Sandbox::rust, "upgrade idle 30");
+    assert_eq!(program, script);
+    assert_eq!(program.code, Some(0));
+
+    // What is no time to wait fails, and without a folder of this user there is no update.
+    let update = std::fs::File::open(&lock).unwrap();
+    rustix::fs::flock(&update, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    for wait in ["soon", "-1"] {
+        let unknown = sandbox.both_of("upgrade idle", &[wait], &[], &|| ());
+        assert_eq!(
+            (unknown.code, &unknown.events[..]),
+            (Some(1), &["fail\t1".to_string()][..]),
+            "{wait}"
+        );
+    }
+    for runtime in ["", "/nowhere", "/"] {
+        let none = sandbox.both("upgrade idle", &[("XDG_RUNTIME_DIR", runtime)]);
+        assert_eq!((none.code, none.events.len()), (Some(0), 0), "{runtime}");
+    }
+}
+
+/// A stand-in that notes whether an update of this user runs, by its lock.
+const UPDATING: &str = r#"lock="$XDG_RUNTIME_DIR/system-manager-upgrade.lock"
+if /usr/bin/flock --shared --nonblock "$lock" /usr/bin/true; then echo "no update runs" >>"${0%/bin/*}/calls"; fi"#;
+
+#[test]
+fn a_second_update_ends_before_pacman() {
+    let sandbox = Sandbox::new("upgrade-second");
+    sandbox.stand_in("sudo", UPDATING);
+    let lock = std::fs::File::create(sandbox.dir.join("runtime/system-manager-upgrade.lock"));
+    let lock = lock.unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockShared).unwrap();
+    let started = std::time::Instant::now();
+    let script = sandbox.bash("upgrade run --reviewed", RUN, "");
+    let waited = started.elapsed();
+    let started = std::time::Instant::now();
+    let program = sandbox.rust("upgrade run --reviewed", RUN, "");
+    assert_eq!(program, script);
+    assert_eq!((program.code, &*program.out), (Some(17), ""));
+    assert_eq!(program.calls, ["systemd-inhibit --list"]);
+    assert_eq!(program.events.len(), 0, "{:?}", program.events);
+    for waited in [waited, started.elapsed()] {
+        assert!((3..6).contains(&waited.as_secs()), "{waited:?}");
+    }
+
+    // The first holds the lock alone while it runs.
+    drop(lock);
+    let first = sandbox.both("upgrade run --reviewed", RUN);
+    assert_eq!((first.code, &*first.out), (Some(0), ""));
+    assert_eq!(first.calls, ["systemd-inhibit --list", "sudo pacman -Syu"]);
+    assert_eq!(first.events, ["step\trepo", "cmd\tsudo pacman -Syu"]);
+    // A query takes no lock, so a check is free to wait on the update alone.
+    sandbox.stand_in("curl", UPDATING);
+    let query = sandbox.both("upgrade news", &[]);
+    assert_eq!(query.calls[1..], ["no update runs"]);
+}
+
+/// A run of an update with the helper `paru` and Flatpak.
+fn updating() -> Vec<(&'static str, &'static str)> {
+    [RUN, &[("SM_AUR", "paru"), ("SM_FLATPAK", "on")]].concat()
+}
+
+const REPO: &str = "sudo pacman -Syu";
+const BUILDING: &str = "pgrep -x makepkg";
+const APPS: &str = "flatpak update --assumeyes --noninteractive";
+
+/// What an update notes on fd 3 for the programs it calls, each step before its first.
+fn noted(calls: &[&str]) -> Vec<String> {
+    let mut events = Vec::new();
+    for call in calls {
+        let step = match call.split(' ').next().unwrap() {
+            "sudo" => Some("repo"),
+            "flatpak" => Some("flatpak"),
+            "paru" | "yay" if call.contains(" -S") => Some("aur"),
+            _ => None,
+        };
+        events.extend(step.map(|step| format!("step\t{step}")));
+        events.push(format!("cmd\t{call}"));
+    }
+    events
+}
+
+#[test]
+fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
+    let sandbox = Sandbox::new("upgrade-run");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("flatpak", "exit 0");
+    for name in ["paru", "yay"] {
+        let pins = r#"echo "pins ${SM_PINS-none}" >>"${0%/bin/*}/calls""#;
+        helper(&sandbox, name, pins, "exit 9", "exit 9");
+    }
+    let env = updating();
+    let all = sandbox.both("upgrade run", &env);
+    assert_eq!((all.code, &*all.out), (Some(0), ""));
+    let calls = [REPO, BUILDING, "paru --skipreview -Sua", APPS];
+    assert_eq!(all.calls[1..4], calls[..3]);
+    assert_eq!(all.calls[4..], ["pins none", APPS]);
+    assert_eq!(all.events, noted(&calls));
+
+    let yay = "yay --answerclean None --answerdiff None --answeredit None -Sua";
+    let other = sandbox.both("upgrade run", &[RUN, &[("SM_AUR", "yay")]].concat());
+    assert_eq!(other.calls[1..4], [REPO, BUILDING, yay]);
+    assert_eq!(other.events, noted(&[REPO, BUILDING, yay]));
+    let neither = sandbox.both("upgrade run", RUN);
+    assert_eq!(
+        (neither.code, &neither.calls[1..]),
+        (Some(0), &[REPO.to_string()][..])
+    );
+    assert_eq!(neither.events, noted(&[REPO]));
+    let apps = sandbox.both("upgrade run", &[RUN, &[("SM_FLATPAK", "on")]].concat());
+    assert_eq!(apps.events, noted(&[REPO, APPS]));
+
+    // Named, the packages are built and no other, from the AUR also where a repository has the name.
+    let named = sandbox.both("upgrade run foo core/bar", &env);
+    let sync = "paru --skipreview -S -- aur/foo aur/core/bar";
+    assert_eq!(named.code, Some(0));
+    assert_eq!(named.events, noted(&[REPO, BUILDING, sync, APPS]));
+    assert_eq!(named.calls[4], "pins none");
+
+    // In verbose output the tools ask, the helper on the terminal of the run.
+    let asking = [("SM_RUN", "Test"), ("SM_TERMINAL", "on"), env[2], env[3]];
+    let asked = sandbox.both("upgrade run", &asking);
+    assert_eq!(asked.calls[5], "flatpak update");
+    assert_eq!(
+        asked.events,
+        [
+            "step\trepo",
+            "step\taur",
+            "terminal\ton",
+            "terminal\toff",
+            "step\tflatpak"
+        ]
+    );
+
+    // What the repositories or Flatpak fail at fails the update.
+    sandbox.stand_in("flatpak", "exit 4");
+    let apps = sandbox.both("upgrade run", &env);
+    assert_eq!(
+        (apps.code, apps.events.last().unwrap().as_str()),
+        (Some(1), "fail\t4")
+    );
+    sandbox.stand_in("sudo", "exit 6");
+    let repo = sandbox.both("upgrade run", &env);
+    assert_eq!(repo.code, Some(1));
+    assert_eq!(
+        repo.events,
+        ["step\trepo", &format!("cmd\t{REPO}"), "fail\t6"]
+    );
+    assert_eq!(repo.calls.len(), 2, "{:?}", repo.calls);
+}
+
+#[test]
+fn an_update_builds_nothing_beside_another_build() {
+    let sandbox = Sandbox::new("upgrade-building");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("flatpak", "exit 0");
+    helper(&sandbox, "paru", "exit 0", "exit 0", "exit 1");
+    let env = updating();
+    sandbox.stand_in("pgrep", "echo 4711");
+    for update in [
+        "upgrade run",
+        "upgrade run foo",
+        "upgrade run --reviewed",
+        "upgrade run --reviewed foo",
+    ] {
+        let building = sandbox.both(update, &env);
+        assert_eq!((building.code, &*building.out), (Some(15), ""), "{update}");
+        assert_eq!(building.events, noted(&[REPO, BUILDING, APPS]), "{update}");
+    }
+    // Without a helper nobody asks.
+    let apps = sandbox.both("upgrade run", &[RUN, &[("SM_FLATPAK", "on")]].concat());
+    assert_eq!(
+        (apps.code, &apps.calls[1..]),
+        (Some(0), &[REPO, APPS].map(str::to_string)[..])
+    );
+    sandbox.stand_in("flatpak", "exit 4");
+    let failed = sandbox.both("upgrade run", &env);
+    assert_eq!(
+        (failed.code, failed.events.last().unwrap().as_str()),
+        (Some(1), "fail\t4")
+    );
+    sandbox.stand_in("pgrep", "exit 2");
+    let unknown = sandbox.both("upgrade run", &env);
+    assert_eq!(unknown.code, Some(1));
+    assert_eq!(unknown.events[3..], ["fail\t2"]);
+    assert_eq!(unknown.calls.len(), 3, "{:?}", unknown.calls);
+
+    // A helper that ends as the update does for a build reads as one.
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("flatpak", "exit 0");
+    helper(&sandbox, "paru", "exit 15", "exit 0", "exit 1");
+    let ended = sandbox.both("upgrade run", &env);
+    assert_eq!(ended.code, Some(15));
+    assert_eq!(
+        ended.events,
+        noted(&[REPO, BUILDING, "paru --skipreview -Sua", APPS])
+    );
+}
+
+#[test]
+fn a_failed_aur_update_ends_by_what_it_left() {
+    let sandbox = Sandbox::new("upgrade-aur-failed");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("flatpak", "exit 0");
+    let env = updating();
+    let sync = "paru --skipreview -Sua";
+    let (version, pending) = ("paru --version", "paru -Qua");
+    let update = |version: &str, pending: &str| {
+        helper(&sandbox, "paru", "echo building; exit 5", version, pending);
+        sandbox.both("upgrade run", &env)
+    };
+    // Flatpak is updated all the same, and nothing left to do is no failure.
+    let done = update("echo v2", "exit 1");
+    assert_eq!(
+        (done.code, &*done.out, &*done.err),
+        (Some(0), "building\n", "")
+    );
+    assert_eq!(
+        done.events,
+        noted(&[REPO, BUILDING, sync, APPS, version, pending])
+    );
+    let ignored = update("exit 0", "echo 'foo 1 -> 2 [ignored]'");
+    assert_eq!(ignored.code, Some(0));
+
+    let left = update("exit 0", "echo 'foo 1-1 -> 2-1'");
+    assert_eq!((left.code, &*left.out), (Some(11), "building\n"));
+    assert_eq!(
+        left.events,
+        noted(&[REPO, BUILDING, sync, APPS, version, pending])
+    );
+    let warned = update("exit 0", "echo warning >&2; echo 'foo 1-1 -> 2-1'; exit 1");
+    assert_eq!(warned.code, Some(11));
+
+    let offline = update("exit 0", "echo 'error: offline' >&2; exit 1");
+    assert_eq!((offline.code, &*offline.out), (Some(13), "building\n"));
+    assert_eq!(offline.err, "error: offline\n");
+
+    // A helper that no longer starts ends the update as it ended itself.
+    let broken = update(
+        "echo 'error while loading shared libraries' >&2; exit 127",
+        "exit 1",
+    );
+    assert_eq!((broken.code, &*broken.err), (Some(5), ""));
+    assert_eq!(broken.events, noted(&[REPO, BUILDING, sync, APPS, version]));
+
+    // The same after the packages named, and Flatpak failing after it fails the update.
+    helper(
+        &sandbox,
+        "paru",
+        "exit 5",
+        "exit 0",
+        "echo 'foo 1-1 -> 2-1'",
+    );
+    let named = sandbox.both("upgrade run foo", &env);
+    assert_eq!(named.code, Some(11));
+    assert_eq!(
+        named.events,
+        noted(&[
+            REPO,
+            BUILDING,
+            "paru --skipreview -S -- aur/foo",
+            APPS,
+            version,
+            pending
+        ])
+    );
+    sandbox.stand_in("flatpak", "exit 4");
+    let failed = update("exit 0", "exit 1");
+    assert_eq!(failed.code, Some(1));
+    assert_eq!(failed.events[..7], noted(&[REPO, BUILDING, sync, APPS]));
+    assert_eq!(failed.events[7..], ["fail\t4"]);
+}
+
+#[test]
+fn an_update_without_the_aur_tells_what_it_left_out() {
+    let sandbox = Sandbox::new("upgrade-left-out");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("flatpak", "exit 0");
+    let env = updating();
+    for (pending, code) in [
+        ("exit 1", 0),
+        ("echo offline >&2; exit 1", 13),
+        ("echo 'foo 1-1 -> 2-1'", 18),
+        ("echo 'foo 1-1 -> 2-1 [ignored]'", 0),
+    ] {
+        helper(&sandbox, "paru", "echo built", "exit 9", pending);
+        let update = sandbox.both("upgrade run --reviewed", &env);
+        assert_eq!((update.code, &*update.out), (Some(code), ""), "{pending}");
+        assert_eq!(
+            update.events,
+            noted(&[REPO, BUILDING, APPS, "paru -Qua"]),
+            "{pending}"
+        );
+    }
+    // Without a helper there is nothing to leave out.
+    let none = sandbox.both("upgrade run --reviewed", RUN);
+    assert_eq!(
+        (none.code, &none.calls[1..]),
+        (Some(0), &[REPO.to_string()][..])
+    );
+}
+
+#[test]
+fn an_update_builds_no_package_named_without_its_review() {
+    let sandbox = Sandbox::new("upgrade-unseen");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("git", "exit 0");
+    sandbox.stand_in("paru", HELPER);
+    sandbox.stand_in("pikaur", HELPER);
+    let builds = r#"case "$1" in --packagelist) ;; *) echo "built ${PWD##*/}" ;; esac"#;
+    sandbox.stand_in("makepkg", builds);
+    let env = [RUN, &[("SM_AUR", "paru")]].concat();
+    let update = |args: &[&str]| sandbox.both_of("upgrade run", args, &env, &|| ());
+    let sync = |packages: &str| {
+        format!(
+            "paru --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- {packages}"
+        )
+    };
+
+    let unseen = update(&["--reviewed", "foo"]);
+    assert_eq!((unseen.code, &*unseen.out), (Some(16), ""));
+    assert!(
+        unseen.err.ends_with("foo: not reviewed\n"),
+        "{}",
+        unseen.err
+    );
+    assert_eq!(unseen.calls[1..], [REPO, BUILDING, &sync("aur/foo")]);
+    assert_eq!(unseen.events, noted(&[REPO, BUILDING, &sync("aur/foo")]));
+    assert_eq!(sandbox.tree(), []);
+
+    let seen = update(&["--pin", "foo", "c0ffee", "", "--reviewed", "foo"]);
+    assert_eq!(
+        (seen.code, &*seen.out),
+        (Some(0), "built foo\n"),
+        "{}",
+        seen.err
+    );
+    assert_eq!(seen.calls[3], sync("aur/foo"));
+    assert_eq!(seen.calls.last().unwrap(), "makepkg --syncdeps");
+    assert_eq!(sandbox.tree(), []);
+
+    let beside = update(&["--pin", "foo", "c0ffee", "", "--reviewed", "foo", "bar"]);
+    assert_eq!((beside.code, &*beside.out), (Some(16), "built foo\n"));
+    assert!(
+        beside.err.ends_with("bar: not reviewed\n"),
+        "{}",
+        beside.err
+    );
+    assert_eq!(beside.calls[3], sync("aur/foo aur/bar"));
+    assert_eq!(sandbox.tree(), []);
+
+    // A helper that came to a package nobody reviewed ends the update so, however it ended.
+    for ended in ["exit 0", "exit 5"] {
+        let unreviewed = format!(r#"/usr/bin/touch "$SM_PINS/.unreviewed"; {ended}"#);
+        sandbox.stand_in("paru", &unreviewed);
+        let refused = update(&["--pin", "foo", "c0ffee", "", "--reviewed", "foo"]);
+        assert_eq!((refused.code, &*refused.out), (Some(16), ""), "{ended}");
+        assert_eq!(refused.calls.len(), 4, "{:?}", refused.calls);
+    }
+
+    // A helper that is neither builds nothing where a review is asked for. A script ends there
+    // without saying where.
+    let other = [RUN, &[("SM_AUR", "pikaur")]].concat();
+    let script = sandbox.bash("upgrade run --reviewed foo", &other, "");
+    let program = sandbox.rust("upgrade run --reviewed foo", &other, "");
+    assert_eq!(
+        (script.code, &script.calls[1..]),
+        (Some(1), &[REPO, BUILDING].map(str::to_string)[..])
+    );
+    assert_eq!((program.code, program.calls), (Some(1), script.calls));
+    assert_eq!(program.events.last().unwrap(), "fail\t1");
+}
+
+#[test]
+fn a_locked_account_is_told_only_after_a_refused_password() {
+    let sandbox = Sandbox::new("upgrade-locked");
+    sandbox.stand_in("sudo", "exit 1");
+    sandbox.stand_in("id", "echo someone");
+    let attempts = |made: &str| {
+        let listed = format!(
+            r#"at() {{ /usr/bin/date --date="$1" "+%F %T  TTY  /dev/pts/0  $2"; }}
+            echo "someone:"; echo "When  Type  Source  Valid"
+            {made}"#
+        );
+        sandbox.stand_in("faillock", &listed);
+    };
+    let given = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let refused = ["refused", "step\trepo", "cmd\tsudo pacman -Syu", "fail\t1"];
+
+    // Fifty attempts that count lock the account, unless pam_faillock is set never to.
+    attempts("for _ in {1..50}; do at now V; done");
+    let locked = sandbox.both_given("upgrade run", &given, "wrong\n");
+    assert_eq!((locked.code, &*locked.out), (Some(1), ""));
+    assert_eq!(locked.events, ["last", "refused"]);
+    assert_eq!(locked.calls.last().unwrap(), "faillock --user someone");
+    // Not asked for the password, the update gets to pacman, which asks itself.
+    let unasked = sandbox.both("upgrade run", RUN);
+    assert_eq!(unasked.events, refused[1..]);
+
+    // Attempts that no longer count, fewer than lock it, a lock that ran out a year ago, and
+    // without pam_faillock.
+    for made in [
+        "for _ in {1..50}; do at now I; done",
+        "at now V",
+        "for _ in {1..50}; do at '1 year ago' V; done",
+        "exit 1",
+    ] {
+        attempts(made);
+        let open = sandbox.both_given("upgrade run", &given, "wrong\n");
+        assert_eq!(
+            (open.code, &open.events[..]),
+            (Some(1), &refused.map(str::to_string)[..]),
+            "{made}"
+        );
+    }
 }

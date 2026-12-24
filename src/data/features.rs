@@ -2,23 +2,19 @@
 
 use std::collections::BTreeSet;
 
-use crate::script::{Failure, Optional, meta, op, query};
+use crate::ops::features::{FACTS, OPTIONAL, Optional};
+use crate::script::{Failure, op, query};
 use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
-/// Every optional package as group, name and what the yaml says of it, by group and then by
-/// name.
+/// Every optional package as group, name and what is declared of it, by group and then by name.
 pub fn packages() -> impl Iterator<Item = (&'static str, &'static str, &'static Optional)> {
-    meta("features")
-        .optional
-        .iter()
-        .flat_map(|(group, packages)| {
-            packages
-                .iter()
-                .map(move |(name, package)| (group.as_str(), name.as_str(), package))
-        })
+    OPTIONAL.iter().flat_map(|(group, packages)| {
+        let named = |package: &'static Optional| (*group, package.name, package);
+        packages.iter().map(named)
+    })
 }
 
-/// The group of an optional package and what the yaml says of it.
+/// The group of an optional package and what is declared of it.
 pub fn package(name: &str) -> Option<(&'static str, &'static Optional)> {
     packages()
         .find(|(_, n, _)| *n == name)
@@ -45,7 +41,7 @@ impl Features {
     pub fn load() -> Result<Features, Failure> {
         let args: Vec<String> = packages()
             .map(|(_, p, _)| p.to_string())
-            .chain(meta("features").facts.keys().map(|f| format!("@{f}")))
+            .chain(FACTS.iter().map(|fact| format!("@{}", fact.name)))
             .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         Ok(Features::parse(&query(op::FEATURES_PROBE, &args)?))
@@ -79,12 +75,13 @@ impl Features {
         if self.facts.contains(fact) {
             return None;
         }
-        meta("features").facts.get(fact).map(String::as_str)
+        let declared = FACTS.iter().find(|declared| declared.name == fact);
+        declared.map(|declared| declared.why)
     }
 
     /// Why a package is not offered, untranslated, none when it is.
     pub fn unmet(&self, package: &str) -> Option<&'static str> {
-        let fact = self::package(package)?.1.fact.as_deref()?;
+        let fact = self::package(package)?.1.fact?;
         self.lacks(fact)
     }
 

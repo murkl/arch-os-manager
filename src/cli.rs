@@ -92,6 +92,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
 }
 
 pub fn main() -> ExitCode {
+    // An AUR helper runs the program under this name in place of makepkg, where a review came
+    // with the build.
+    let mut words = std::env::args_os();
+    let name = words.next().unwrap_or_default();
+    if std::path::Path::new(&name).file_name() == Some("makepkg".as_ref()) {
+        return crate::ops::makepkg(&words.collect::<Vec<_>>());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // What the program starts itself, never a person's command: an operation, and the renewal
     // an operation starts for a run.

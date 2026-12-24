@@ -2,17 +2,22 @@
 //! its area. The program runs one as `system-manager op <area> <name>`, a process of its own, so
 //! a time limit, an interrupt and a terminal reach it alone.
 
+mod aur;
 mod cleanup;
 mod desktop;
 pub mod exec;
+pub mod features;
 mod firmware;
 mod mirrors;
+mod packages;
 mod pacnew;
 mod repair;
 mod services;
 mod system;
+mod upgrade;
 
-pub use exec::{Cx, Fail, Result, exit};
+pub use aur::makepkg;
+pub use exec::{Cx, Fail, Lock, Result, exit};
 
 use std::process::ExitCode;
 
@@ -62,6 +67,8 @@ pub struct Hint {
 pub struct Area {
     pub name: &'static str,
     pub ops: &'static [Operation],
+    /// How a run takes the lock of the area.
+    pub lock: Lock,
     /// Exit codes from 10 on: headline, then the next step if any.
     pub errors: &'static [(i32, &'static str)],
     /// The text of an exit code where the person said no to a program holding the terminal.
@@ -74,6 +81,7 @@ impl Area {
         Area {
             name,
             ops,
+            lock: Lock::Shared,
             errors: &[],
             declined: &[],
             hints: &[],
@@ -84,12 +92,15 @@ impl Area {
 pub static AREAS: &[&Area] = &[
     &cleanup::AREA,
     &desktop::AREA,
+    &features::AREA,
     &firmware::AREA,
     &mirrors::AREA,
+    &packages::AREA,
     &pacnew::AREA,
     &repair::AREA,
     &services::AREA,
     &system::AREA,
+    &upgrade::AREA,
 ];
 
 pub fn find(area: &str, name: &str) -> Option<(&'static Area, &'static Operation)> {
@@ -97,8 +108,8 @@ pub fn find(area: &str, name: &str) -> Option<(&'static Area, &'static Operation
     Some((area, area.ops.iter().find(|o| o.name == name)?))
 }
 
-/// `system-manager op <area> <name> [argument]…`: 0, the code of a declared error, or 1 after
-/// the line on fd 3 that says where it failed.
+/// `system-manager op <area> <name> [--pin <base> <commit> <PKGBUILD>]… [argument]…`: 0, the
+/// code of a declared error, or 1 after the line on fd 3 that says where it failed.
 pub fn main(args: &[String]) -> ExitCode {
     let found = match args {
         [area, name, ..] => find(area, name),
@@ -108,8 +119,24 @@ pub fn main(args: &[String]) -> ExitCode {
         eprintln!("no operation '{}'", args.join(" "));
         return ExitCode::from(2);
     };
+    let (pins, args) = match aur::pins(&args[2..]) {
+        Ok(pinned) => pinned,
+        Err((code, why)) => {
+            eprintln!("{why}");
+            return ExitCode::from(code);
+        }
+    };
     let result = Cx::enter(area).and_then(|mut cx| {
-        let result = (op.run)(&mut cx, &args[2..]);
+        // Behind the password, so a run left at its question has laid out nothing.
+        let pinned = if pins.is_empty() {
+            Ok(())
+        } else {
+            aur::pin(&mut cx, &pins)
+        };
+        let result = pinned.and_then(|()| {
+            cx.trace();
+            (op.run)(&mut cx, args)
+        });
         if let Err(Fail::Failed { code, at, command }) = &result {
             cx.failed(*code, at, command);
         }

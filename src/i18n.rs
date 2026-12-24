@@ -274,12 +274,11 @@ pub fn used() -> std::collections::BTreeSet<String> {
         m.errors.values().for_each(|s| add(s));
         m.declined.values().for_each(|s| add(s));
         m.hints.iter().for_each(|h| add(&h.text));
-        m.optional
-            .values()
-            .flat_map(|group| group.values())
-            .for_each(|p| add(&p.adds));
-        m.facts.values().for_each(|s| add(s));
     }
+    crate::data::features::packages().for_each(|(_, _, package)| add(package.adds));
+    crate::ops::features::FACTS
+        .iter()
+        .for_each(|fact| add(fact.why));
     ids
 }
 

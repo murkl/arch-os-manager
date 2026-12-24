@@ -155,7 +155,10 @@ fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
             let saved = [current, new, "-o", current];
             cx.cmd("kdiff3", saved).localized().run()
         }
-        "vim" => cx.on_terminal(|| cx.cmd("vim", ["-d", current, new]).localized().run()),
+        "vim" => {
+            let vim = cx.cmd("vim", ["-d", current, new]).localized();
+            vim.on_terminal().run()
+        }
         _ => exit(15),
     }
 }

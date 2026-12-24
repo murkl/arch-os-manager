@@ -64,12 +64,15 @@ pub struct Meta {
     #[serde(default)]
     pub hints: Vec<Hint>,
     /// features only: the optional packages by group, then by name. `probe_<name>` in the
-    /// script tells whether one works.
+    /// script tells whether one works. Read only by the test that holds the tables of
+    /// `ops::features` to it.
     #[serde(default)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub optional: BTreeMap<String, BTreeMap<String, Optional>>,
     /// features only: what a package may need of the system, with why it is not offered
-    /// without. `fact_<name>` in the script tells whether it is there.
+    /// without. `fact_<name>` in the script tells whether it is there. Read only by that test.
     #[serde(default)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub facts: BTreeMap<String, String>,
 }
 
@@ -105,6 +108,7 @@ pub struct Hint {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(not(test), expect(dead_code))]
 pub struct Optional {
     /// What the package adds, for the page that lists them.
     pub adds: String,
@@ -635,18 +639,18 @@ mod tests {
 
     #[test]
     fn every_package_and_fact_is_told_by_a_function_and_every_such_function_declared() {
-        let features = meta("features");
         let mut packages: Vec<&str> = crate::data::features::packages()
             .map(|(_, name, _)| name)
             .collect();
         packages.sort();
         assert_eq!(defined("features", "probe_"), packages);
-        let facts: Vec<&str> = features.facts.keys().map(String::as_str).collect();
+        let declared = crate::ops::features::FACTS.iter();
+        let facts: Vec<&str> = declared.map(|fact| fact.name).collect();
         assert_eq!(defined("features", "fact_"), facts);
         for (_, p, package) in crate::data::features::packages() {
             if let Some(fact) = &package.fact {
                 assert!(
-                    features.facts.contains_key(fact),
+                    facts.contains(fact),
                     "{p} is offered on {fact}, which features does not declare"
                 );
             }

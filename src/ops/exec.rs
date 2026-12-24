@@ -9,11 +9,13 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::Location;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
+use rustix::fs::{FlockOperation, Mode, OFlags};
 use signal_hook::consts::SIGINT;
 
 use super::Area;
@@ -48,9 +50,14 @@ pub fn exit<T>(code: i32) -> Result<T> {
     Err(Fail::Exit(code))
 }
 
-/// A line of what an operation answers. Ends it where nobody reads any more.
+/// A line of what an operation answers.
 pub fn answer(line: std::fmt::Arguments) {
-    if writeln!(std::io::stdout().lock(), "{line}").is_err() {
+    pass(format!("{line}\n").as_bytes());
+}
+
+/// What an operation answers, as it is. Ends it where nobody reads any more.
+pub fn pass(bytes: &[u8]) {
+    if std::io::stdout().lock().write_all(bytes).is_err() {
         std::process::exit(141);
     }
 }
@@ -99,6 +106,9 @@ enum Trace {
     Events,
 }
 
+/// The part of the folder of a review that holds what was reviewed.
+pub const PINS: &str = "pins";
+
 /// What an operation works with.
 pub struct Cx {
     events: Option<File>,
@@ -109,6 +119,14 @@ pub struct Cx {
     asks: bool,
     /// The diff tool chosen in the settings, empty for none.
     diff: String,
+    /// The AUR helper chosen in the settings, empty for none.
+    aur: String,
+    /// Whether the settings have Flatpak updated and it is there.
+    flatpak: bool,
+    /// Another run kept the lock this one asked for.
+    taken: bool,
+    /// The folder `aur::pin` lays out with what was reviewed, kept while the operation lives.
+    pub(super) pinned: Option<Scratch>,
     /// Kept while the operation lives, and by no program it starts.
     _lock: Option<File>,
 }
@@ -129,22 +147,36 @@ impl Cx {
             elevated: false,
             asks: env("SM_TERMINAL") == "on",
             diff: env("SM_DIFF"),
+            aur: env("SM_AUR"),
+            flatpak: env("SM_FLATPAK") == "on",
+            taken: false,
+            pinned: None,
             _lock: None,
         };
         let run = env("SM_RUN");
         if !run.is_empty() {
-            cx._lock = lock(area).or_fail("lock")?;
+            if let Some(path) = lock_path(area.name) {
+                let file = File::options().append(true).create(true).open(path);
+                let file = file.or_fail("lock")?;
+                cx.taken = !take(&file, &area.lock).or_fail("lock")?;
+                cx._lock = Some(file);
+            }
             inhibit(&run);
         }
         if env("SM_PASSWORD") == "on" {
             cx.elevate(!env("SM_PROGRAM").is_empty())?;
         }
-        cx.trace = match env("SM_TERMINAL").as_str() {
-            "on" => Trace::Terminal,
-            "off" => Trace::Events,
+        Ok(cx)
+    }
+
+    /// Names each program started from here on: with verbose output on the terminal, else on
+    /// fd 3 where a run shows them.
+    pub fn trace(&mut self) {
+        self.trace = match std::env::var("SM_TERMINAL").as_deref() {
+            Ok("on") => Trace::Terminal,
+            Ok("off") => Trace::Events,
             _ => Trace::Off,
         };
-        Ok(cx)
     }
 
     /// A run that elevates with the password held gets it on fd 4 and fd 5, never on the
@@ -211,12 +243,17 @@ impl Cx {
             // makepkg else runs pacman through `sudo -k`, which asks each time.
             inner.env("PACMAN_AUTH", "sudo");
         }
+        if let Some(pins) = self.pins() {
+            inner.env("SM_PINS", pins);
+        }
         Cmd {
             cx: self,
             inner,
             allowed: &[],
             quiet: false,
+            heard: None,
             merged: false,
+            terminal: false,
         }
     }
 
@@ -230,6 +267,29 @@ impl Cx {
         self.cmd("sudo", std::iter::once(program.into()).chain(args))
     }
 
+    /// Every request leaving the machine but a clone, bound to https, redirects included.
+    pub fn fetch<S: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Cmd<'_> {
+        const BOUND: [&str; 10] = [
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--tlsv1.2",
+            "-fsSL",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "60",
+        ];
+        let args = args.into_iter().map(|a| a.as_ref().to_os_string());
+        self.cmd("curl", BOUND.into_iter().map(OsString::from).chain(args))
+    }
+
+    /// Whether tools prompt, as with verbose output.
+    pub fn asks(&self) -> bool {
+        self.asks
+    }
+
     /// The flags that spare a tool's prompts, unless it may ask.
     pub fn unasked(&self, flags: &'static [&'static str]) -> &'static [&'static str] {
         if self.asks { &[] } else { flags }
@@ -240,13 +300,25 @@ impl Cx {
         &self.diff
     }
 
-    /// Runs what takes the terminal of the run, which the runtime shows from the line
-    /// `terminal on` on fd 3 until `terminal off`.
-    pub fn on_terminal<T>(&self, work: impl FnOnce() -> T) -> T {
-        self.event("terminal\ton");
-        let done = work();
-        self.event("terminal\toff");
-        done
+    /// The AUR helper chosen in the settings, empty for none.
+    pub fn aur(&self) -> &str {
+        &self.aur
+    }
+
+    /// Whether the settings have Flatpak updated and it is there.
+    pub fn flatpak(&self) -> bool {
+        self.flatpak
+    }
+
+    /// Whether another run kept the lock this one asked for.
+    pub fn taken(&self) -> bool {
+        self.taken
+    }
+
+    /// Where a build finds what was reviewed, a folder per package base. None where no review
+    /// came with the operation.
+    pub fn pins(&self) -> Option<String> {
+        self.pinned.as_ref().map(|work| work.file(PINS))
     }
 
     /// The phase a run is in. The sentence for it is in the operation's steps.
@@ -304,7 +376,10 @@ pub struct Cmd<'a> {
     inner: Command,
     allowed: &'static [i32],
     quiet: bool,
+    /// The file that takes what it says on stderr.
+    heard: Option<File>,
     merged: bool,
+    terminal: bool,
 }
 
 impl Cmd<'_> {
@@ -339,6 +414,41 @@ impl Cmd<'_> {
         self
     }
 
+    /// On the terminal of the run, which the runtime shows from the line `terminal on` on fd 3
+    /// until `terminal off`.
+    pub fn on_terminal(mut self) -> Self {
+        self.terminal = true;
+        self
+    }
+
+    /// With nothing to read on stdin.
+    pub fn no_input(mut self) -> Self {
+        self.inner.stdin(Stdio::null());
+        self
+    }
+
+    /// In `folder`, for a program that works where it is started.
+    pub fn within(mut self, folder: &str) -> Self {
+        self.inner.current_dir(folder);
+        self
+    }
+
+    /// With what it prints and says in `file`. A program it leaves running would hold a pipe
+    /// open, and whoever reads that pipe would wait.
+    pub fn logged(mut self, file: &File) -> std::io::Result<Self> {
+        self.inner
+            .stdout(file.try_clone()?)
+            .stderr(file.try_clone()?);
+        Ok(self)
+    }
+
+    /// With what it says on stderr in `file`, a program that is not there included.
+    pub fn heard(mut self, file: &File) -> std::io::Result<Self> {
+        self.inner.stderr(file.try_clone()?);
+        self.heard = Some(file.try_clone()?);
+        Ok(self)
+    }
+
     /// With `fd` at `number` in the program, as `4>file` puts it in a shell.
     pub fn fd(mut self, number: RawFd, fd: OwnedFd) -> Self {
         // SAFETY: between fork and exec it only duplicates the fd, which is async-signal-safe,
@@ -363,6 +473,21 @@ impl Cmd<'_> {
         let (code, ()) = self.start(|inner| inner.status().map(|s| (s, ())));
         self.checked(code, at)?;
         Ok(code)
+    }
+
+    /// As `run`, with `text` on its stdin.
+    #[track_caller]
+    pub fn fed(mut self, text: &str) -> Result {
+        let at = Location::caller();
+        let (code, ()) = self.start(|inner| {
+            let mut child = inner.stdin(Stdio::piped()).spawn()?;
+            // A program that ends before it read everything says so by its code.
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            child.wait().map(|status| (status, ()))
+        });
+        self.checked(code, at)
     }
 
     /// Runs it and returns what it printed, without the line breaks at the end.
@@ -405,11 +530,14 @@ impl Cmd<'_> {
         &mut self,
         wait: impl FnOnce(&mut Command) -> std::io::Result<(ExitStatus, T)>,
     ) -> (i32, T) {
+        if self.terminal {
+            self.cx.event("terminal\ton");
+        }
         self.cx.traced(&shown(&self.inner));
         RUNNING.fetch_add(1, Ordering::SeqCst);
         let ended = wait(&mut self.inner);
         RUNNING.fetch_sub(1, Ordering::SeqCst);
-        match ended {
+        let ended = match ended {
             Ok((status, value)) => {
                 // A program that took the interrupt and went on to its end decides by its
                 // code. One that died of it takes the operation with it.
@@ -420,12 +548,19 @@ impl Cmd<'_> {
                 (code.unwrap_or(1), value)
             }
             Err(e) => {
-                if !self.quiet {
-                    eprintln!("{}: {e}", self.inner.get_program().to_string_lossy());
+                let why = format!("{}: {e}\n", self.inner.get_program().to_string_lossy());
+                match &mut self.heard {
+                    Some(file) => drop(file.write_all(why.as_bytes())),
+                    None if !self.quiet => eprint!("{why}"),
+                    None => {}
                 }
                 (127, T::default())
             }
+        };
+        if self.terminal {
+            self.cx.event("terminal\toff");
         }
+        ended
     }
 
     fn checked(&self, code: i32, at: &'static Location<'static>) -> Result {
@@ -466,7 +601,32 @@ fn quoted(word: &str) -> String {
     if !word.is_empty() && word.chars().all(plain) {
         return word.to_string();
     }
-    format!("'{}'", word.replace('\'', r"'\''"))
+    if !word.chars().any(char::is_control) {
+        return format!("'{}'", word.replace('\'', r"'\''"));
+    }
+    // A line break or a tab as it is would break the line of the trace.
+    let mut shown = String::from("$'");
+    for c in word.chars() {
+        match c {
+            '\x07' => shown += r"\a",
+            '\x08' => shown += r"\b",
+            '\x0b' => shown += r"\v",
+            '\x0c' => shown += r"\f",
+            '\x1b' => shown += r"\E",
+            '\n' => shown += r"\n",
+            '\r' => shown += r"\r",
+            '\t' => shown += r"\t",
+            '\\' | '\'' => shown.extend(['\\', c]),
+            c if c.is_control() => {
+                let mut bytes = [0; 4];
+                for byte in c.encode_utf8(&mut bytes).bytes() {
+                    shown += &format!(r"\{byte:03o}");
+                }
+            }
+            c => shown.push(c),
+        }
+    }
+    shown + "'"
 }
 
 /// Where a program lies on the PATH.
@@ -544,6 +704,11 @@ impl Scratch {
         }
     }
 
+    /// Its own path.
+    pub fn dir(&self) -> String {
+        self.0.display().to_string()
+    }
+
     /// The path of a file in it.
     pub fn file(&self, name: &str) -> String {
         self.0.join(name).display().to_string()
@@ -604,14 +769,45 @@ pub fn lock_path(area: &str) -> Option<PathBuf> {
     own.then(|| runtime.join(format!("system-manager-{area}.lock")))
 }
 
-/// Takes the lock of the area, shared, so runs never wait for each other.
-fn lock(area: &Area) -> std::io::Result<Option<File>> {
-    let Some(path) = lock_path(area.name) else {
-        return Ok(None);
-    };
-    let file = File::options().append(true).create(true).open(path)?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockShared)?;
-    Ok(Some(file))
+/// How a run takes the lock of its area.
+pub enum Lock {
+    /// With others, so runs never wait for each other.
+    Shared,
+    /// Alone, after waiting this long at most for a run that holds it.
+    Exclusive(Duration),
+}
+
+/// Takes the lock on `file` as its area says. False where another run kept it.
+fn take(file: &File, lock: &Lock) -> std::io::Result<bool> {
+    match lock {
+        Lock::Shared => Ok(rustix::fs::flock(file, FlockOperation::LockShared).map(|()| true)?),
+        Lock::Exclusive(wait) => exclusive(file, *wait),
+    }
+}
+
+/// Takes the lock on `file` alone, tried again in short steps until `wait` is over. False where
+/// another kept it that long.
+fn exclusive(file: &File, wait: Duration) -> std::io::Result<bool> {
+    let until = Instant::now().checked_add(wait);
+    loop {
+        match rustix::fs::flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(true),
+            Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The file at `path` with its lock taken alone, made where it is missing. None where another
+/// kept the lock for `wait`.
+pub fn held(path: &Path, wait: Duration) -> std::io::Result<Option<File>> {
+    let flags = OFlags::RDONLY | OFlags::CREATE | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, flags, Mode::from_raw_mode(0o666))?);
+    Ok(exclusive(&file, wait)?.then_some(file))
 }
 
 /// Holds shutdown and sleep off while this process lives, where logind answers.
@@ -741,6 +937,12 @@ mod tests {
         assert_eq!(
             shown(&command),
             r"sudo install -m 644 -- 'a b' 'it'\''s' '' '$HOME'"
+        );
+        let mut command = Command::new("curl");
+        command.args(["--write-out", "\n%{http_code}", "\t", "it's\x01\u{85}\\"]);
+        assert_eq!(
+            shown(&command),
+            r"curl --write-out $'\n%{http_code}' $'\t' $'it\'s\001\302\205\\'"
         );
     }
 

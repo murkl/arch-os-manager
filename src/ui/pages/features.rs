@@ -131,7 +131,7 @@ impl Page for FeaturePage {
         let (text, tone) = status(&state);
         let known = features::package(&self.package);
         let adds = known
-            .map(|(_, p)| t(&p.adds).to_string())
+            .map(|(_, p)| t(p.adds).to_string())
             .unwrap_or_default();
         // An extension is no package: the desktop script sets it up for this user.
         let extension = known.is_some_and(|(_, p)| p.extension);
