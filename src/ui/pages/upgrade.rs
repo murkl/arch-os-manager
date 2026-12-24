@@ -114,7 +114,7 @@ impl UpgradePage {
             );
         }
         if known_current {
-            acts.push(recheck(ctx, ops::upgrade::LIST));
+            acts.push(recheck(ctx, ops::upgrade::LIST.op));
         } else {
             acts.push(
                 Act::new(t("Install now"), |ctx: &mut Ctx| {

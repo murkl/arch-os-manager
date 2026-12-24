@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
-use super::exec::{OrFail, Scratch, arg, held, lock_path, pass};
-use super::{Area, Cx, Lock, Op, Operation, Result, aur, exit};
+use super::exec::{OrFail, Scratch, arg, held, lock_path};
+use super::{Area, Cx, Lock, Op, Operation, Query, Result, aur, exit};
+use crate::data::news::{self, Item};
+use crate::data::updates::{Pending, Source, Update};
 
 pub static AREA: Area = Area {
     // One update at a time, waited for a moment, as a run may just end.
@@ -48,9 +50,9 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const LIST: Op = AREA.op("list");
-pub const AUR: Op = AREA.op("aur");
-pub const NEWS: Op = AREA.op("news");
+pub const LIST: Query<Pending> = AREA.query("list");
+pub const AUR: Query<Pending> = AREA.query("aur");
+pub const NEWS: Query<Vec<Item>> = AREA.query("news");
 pub const IDLE: Op = AREA.op("idle");
 pub const RUN: Op = AREA.op("run");
 
@@ -66,25 +68,37 @@ fn words<'a, const N: usize>(line: &'a str, blanks: &[char]) -> ([&'a str; N], &
     (words, rest)
 }
 
-/// What the AUR would bring, or a line `failed` where it cannot be asked. The helper ends with 1
-/// both when nothing is pending and when it failed, and only a failure says why. A package
-/// pacman ignores stays as it is.
-fn aur_list(cx: &Cx) -> Result<String> {
+/// An update of a package, which has neither a title nor a branch.
+fn update(source: Source, name: &str, old: &str, new: &str) -> Update {
+    Update {
+        source,
+        name: name.into(),
+        old: old.into(),
+        new: new.into(),
+        title: String::new(),
+        branch: String::new(),
+    }
+}
+
+/// What the AUR would bring, or the AUR as failed where it cannot be asked. The helper ends
+/// with 1 both when nothing is pending and when it failed, and only a failure says why. A
+/// package pacman ignores stays as it is.
+fn aur_list(cx: &Cx) -> Result<Pending> {
     let work = Scratch::new()?;
     let errors = work.file("errors");
     let said = File::create(&errors).or_fail(&errors)?;
     let helper = cx.cmd(cx.aur(), ["-Qua"]).heard(&said).or_fail(&errors)?;
     let (pending, _) = helper.said();
     let said = std::fs::read(&errors).unwrap_or_default();
-    let mut list = String::new();
+    let mut list = Pending::default();
     if !said.is_empty() && pending.is_empty() {
         let _ = std::io::stderr().write_all(&said);
-        list += "failed\taur\n";
+        list.failed.push(Source::Aur);
     }
     for line in pending.split('\n') {
         let ([name, old, _, new], rest) = words(line, &[' ', '\t']);
         if !name.is_empty() && !rest.contains("[ignored]") {
-            list += &format!("aur\t{name}\t{old}\t{new}\n");
+            list.updates.push(update(Source::Aur, name, old, new));
         }
     }
     Ok(list)
@@ -94,7 +108,7 @@ fn aur_list(cx: &Cx) -> Result<String> {
 /// half-synced is left, and ends with 2 when nothing is pending. Two at once, as the timer and
 /// the interface may run, share that copy, so one waits for the other. Mirrors out of reach
 /// fail the whole check.
-fn repo_list(cx: &Cx) -> Result<String> {
+fn repo_list(cx: &Cx) -> Result<Vec<Update>> {
     let set = std::env::var_os("TMPDIR").filter(|dir| !dir.is_empty());
     let user = rustix::process::getuid().as_raw();
     let lock = PathBuf::from(set.unwrap_or("/tmp".into())).join(format!("checkup-db-{user}.lock"));
@@ -107,25 +121,22 @@ fn repo_list(cx: &Cx) -> Result<String> {
         }
     };
     let (pending, ended) = cx.cmd("checkupdates", [""; 0]).allow(&[2]).said();
-    let mut list = String::new();
+    let listed = |line| {
+        let ([name, old, _], new) = words(line, &[' ', '\t']);
+        update(Source::Repo, name, old, new)
+    };
     match ended {
-        Ok(0) => {
-            for line in pending.split('\n') {
-                let ([name, old, _], new) = words(line, &[' ', '\t']);
-                list += &format!("repo\t{name}\t{old}\t{new}\n");
-            }
-        }
-        Ok(_) => {}
-        Err(_) => return exit(10),
+        Ok(0) => Ok(pending.split('\n').map(listed).collect()),
+        Ok(_) => Ok(Vec::new()),
+        Err(_) => exit(10),
     }
-    Ok(list)
 }
 
 /// What Flatpak would bring. A version is often missing or unchanged, a commit and a name
 /// never, and empty fields between tabs collapse, so the version comes last. An app without a
 /// name of its own gets the end of its id from Flatpak, as Compat.i386 is i386. An id pending
 /// in two branches, as a runtime may be, carries its branch.
-fn flatpak_list(cx: &Cx) -> String {
+fn flatpak_list(cx: &Cx) -> Pending {
     let asked = |columns: &[&str]| cx.cmd("flatpak", columns).out().ok();
     let installed = [
         "list",
@@ -137,8 +148,10 @@ fn flatpak_list(cx: &Cx) -> String {
         "--columns=application,arch,branch,commit,version",
     ];
     let both = asked(&installed).and_then(|installed| Some((installed, asked(&updates)?)));
+    let mut list = Pending::default();
     let Some((installed, apps)) = both else {
-        return "failed\tflatpak\n".to_string();
+        list.failed.push(Source::Flatpak);
+        return list;
     };
     let mut known = HashMap::new();
     for line in installed.split('\n') {
@@ -147,7 +160,6 @@ fn flatpak_list(cx: &Cx) -> String {
     }
     let app_of = |line| words::<1>(line, &['\t']).0[0];
     let pending_in = |app| apps.split('\n').filter(|line| app_of(line) == app).count();
-    let mut list = String::new();
     for line in apps.split('\n') {
         let ([app, arch, branch, commit], version) = words(line, &['\t']);
         if app.is_empty() {
@@ -161,20 +173,23 @@ fn flatpak_list(cx: &Cx) -> String {
         };
         let branched = format!("{app}//{branch}");
         let name = if pending_in(app) > 1 { &*branched } else { app };
-        list += &format!("flatpak\t{name}\t{old}\t{new}\t{title}\t{branch}\n");
+        list.updates.push(Update {
+            title: title.into(),
+            branch: branch.into(),
+            ..update(Source::Flatpak, name, old, new)
+        });
     }
     list
 }
 
-/// What an update would bring: repo, aur or flatpak, the name, the version now and the one to
-/// come, for Flatpak then the name it shows and the branch. The AUR or Flatpak, where it cannot
-/// be asked, is a line `failed` and its name, so the others still count. Both are asked beside
-/// the repositories and told after them, in this order.
+/// What an update would bring. The AUR or Flatpak, where it cannot be asked, is named as
+/// failed, so the others still count. Both are asked beside the repositories and told after
+/// them, in this order.
 fn list(cx: &mut Cx, _: &[String]) -> Result {
     let cx = &*cx;
-    let told = |asked: Option<ScopedJoinHandle<String>>| match asked {
+    let told = |asked: Option<ScopedJoinHandle<Pending>>| match asked {
         Some(asked) => asked.join().map_err(|_| "panicked").or_fail("list"),
-        None => Ok(String::new()),
+        None => Ok(Pending::default()),
     };
     std::thread::scope(|beside| {
         let from_aur = !cx.aur().is_empty();
@@ -183,23 +198,30 @@ fn list(cx: &mut Cx, _: &[String]) -> Result {
         let flatpak = cx.flatpak().then(|| beside.spawn(|| flatpak_list(cx)));
         let repo = repo_list(cx);
         let (aur, flatpak) = (told(aur)?, told(flatpak)?);
-        pass((repo? + &aur + &flatpak).as_bytes());
-        Ok(())
+        let mut pending = Pending {
+            updates: repo?,
+            failed: Vec::new(),
+        };
+        for found in [aur, flatpak] {
+            pending.updates.extend(found.updates);
+            pending.failed.extend(found.failed);
+        }
+        LIST.tell(&pending)
     })
 }
 
 /// What the AUR would bring, asked anew right before an update.
 fn aur_pending(cx: &mut Cx, _: &[String]) -> Result {
-    pass(aur_list(cx)?.as_bytes());
-    Ok(())
+    AUR.tell(&aur_list(cx)?)
 }
 
+/// The items of the feed. An answer that is no feed, as a captive portal gives, fails.
 fn news(cx: &mut Cx, _: &[String]) -> Result {
-    if cx.fetch(["https://archlinux.org/feeds/news/"]).ok() {
-        Ok(())
-    } else {
-        exit(14)
+    let (feed, fetched) = cx.fetch(["https://archlinux.org/feeds/news/"]).said();
+    if fetched.is_err() {
+        return exit(14);
     }
+    NEWS.tell(&news::parse(&feed).or_fail("news feed")?)
 }
 
 /// Waits the seconds given at most while an upgrade of this user runs, as the update indicator
@@ -287,10 +309,10 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
 /// anything else the one given.
 fn left(cx: &Cx, code: i32) -> Result {
     let pending = aur_list(cx)?;
-    if pending.is_empty() {
-        Ok(())
-    } else if pending.starts_with("failed") {
+    if !pending.failed.is_empty() {
         exit(13)
+    } else if pending.updates.is_empty() {
+        Ok(())
     } else {
         exit(code)
     }

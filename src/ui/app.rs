@@ -264,24 +264,23 @@ impl App {
     fn reload(&mut self) {
         self.ctx.generation += 1;
         let ctx = &mut self.ctx;
-        ctx.fresh(ops::features::PROBE, || Fresh::Features(Features::load()));
-        ctx.fresh(ops::system::STATE, || {
-            Fresh::System(query(ops::system::STATE, &[]).map(|o| data::system::System::parse(&o)))
+        ctx.fresh(
+            ops::features::PROBE.op,
+            || Fresh::Features(Features::load()),
+        );
+        ctx.fresh(ops::system::STATE.op, || {
+            Fresh::System(query(ops::system::STATE, &[]))
         });
-        ctx.remote(ops::upgrade::NEWS, || Fresh::News(load_news()));
-        ctx.fresh(ops::packages::INSTALLED, || {
-            Fresh::Installed(
-                query(ops::packages::INSTALLED, &[]).map(|o| data::packages::parse_installed(&o)),
-            )
+        ctx.remote(ops::upgrade::NEWS.op, || Fresh::News(load_news()));
+        ctx.fresh(ops::packages::INSTALLED.op, || {
+            Fresh::Installed(query(ops::packages::INSTALLED, &[]))
         });
-        ctx.fresh(ops::services::LIST, || Fresh::Services(load_services()));
-        ctx.fresh(ops::system::ERRORS, || {
-            Fresh::Journal(query(ops::system::ERRORS, &[]).map(|o| data::journal::parse(&o)))
+        ctx.fresh(ops::services::LIST.op, || Fresh::Services(load_services()));
+        ctx.fresh(ops::system::ERRORS.op, || {
+            Fresh::Journal(query(ops::system::ERRORS, &[]))
         });
-        ctx.fresh(ops::mirrors::LIST, || {
-            Fresh::Mirrors(
-                query(ops::mirrors::LIST, &[]).map(|o| data::mirrors::Mirrors::parse(&o)),
-            )
+        ctx.fresh(ops::mirrors::LIST.op, || {
+            Fresh::Mirrors(query(ops::mirrors::LIST, &[]))
         });
     }
 
@@ -300,31 +299,31 @@ impl App {
         }
         gated!(
             updates,
-            ops::upgrade::LIST,
+            ops::upgrade::LIST.op,
             remote,
             Updates,
-            query(ops::upgrade::LIST, &[]).map(|o| data::updates::parse(&o))
+            query(ops::upgrade::LIST, &[])
         );
         gated!(
             pacnew,
-            ops::pacnew::LIST,
+            ops::pacnew::LIST.op,
             fresh,
             Pacnew,
-            query(ops::pacnew::LIST, &[]).map(|o| o.lines().map(str::to_string).collect())
+            query(ops::pacnew::LIST, &[])
         );
         gated!(
             cleanup,
-            ops::cleanup::PLAN,
+            ops::cleanup::PLAN.op,
             fresh,
             Cleanup,
-            query(ops::cleanup::PLAN, &[]).map(|o| data::cleanup::Plan::parse(&o))
+            query(ops::cleanup::PLAN, &[])
         );
         gated!(
             firmware,
-            ops::firmware::LIST,
+            ops::firmware::LIST.op,
             fresh,
             Firmware,
-            load_firmware()
+            query(ops::firmware::LIST, &[])
         );
     }
 
@@ -390,7 +389,7 @@ impl App {
                     if foreign.is_empty() {
                         s.dropped = Loaded::Ready(Vec::new());
                     } else {
-                        self.ctx.remote(ops::packages::AUR_INFO, move || {
+                        self.ctx.remote(ops::packages::AUR_INFO.op, move || {
                             Fresh::Dropped(load_dropped(&foreign))
                         });
                     }
@@ -447,8 +446,7 @@ fn sample(tx: SyncSender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
 /// Of the foreign packages, those the AUR does not know.
 fn load_dropped(foreign: &[String]) -> Result<Vec<String>, Failure> {
     let args: Vec<&str> = foreign.iter().map(String::as_str).collect();
-    let out = query(ops::packages::AUR_INFO, &args)?;
-    let found = data::aur::parse(&out).map_err(|e| Failure::new(ops::packages::AUR_INFO, e))?;
+    let found = query(ops::packages::AUR_INFO, &args)?;
     Ok(data::aur::unknown(foreign, &found))
 }
 
@@ -459,10 +457,7 @@ fn load_news() -> Result<(Vec<data::news::Item>, bool), Failure> {
         .ok()
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
-    // An answer that is no feed, as a captive portal gives, counts as none.
-    let fetched = query(ops::upgrade::NEWS, &[])
-        .and_then(|xml| data::news::parse(&xml).map_err(|e| Failure::new(ops::upgrade::NEWS, e)));
-    match fetched {
+    match query(ops::upgrade::NEWS, &[]) {
         Ok(feed) => {
             let all = data::news::merge(feed, kept);
             keep_news(archive, &all);
@@ -487,21 +482,12 @@ fn keep_news(archive: std::path::PathBuf, all: &[data::news::Item]) {
 
 fn load_services() -> Result<Vec<data::services::Service>, Failure> {
     let user = std::thread::spawn(|| query(ops::services::LIST, &["user"]));
-    let system = query(ops::services::LIST, &["system"])?;
-    let mut all =
-        data::services::parse(&system, false).map_err(|e| Failure::new(ops::services::LIST, e))?;
+    let mut all = query(ops::services::LIST, &["system"])?;
     // Without a service manager of the user's own, as over ssh, the system's still count.
     match user.join() {
-        Ok(Ok(user)) => all.extend(
-            data::services::parse(&user, true).map_err(|e| Failure::new(ops::services::LIST, e))?,
-        ),
+        Ok(Ok(user)) => all.extend(user),
         Ok(Err(f)) => crate::warn!("services of the user: {}", f.detail),
         Err(_) => crate::warn!("services of the user: panicked"),
     }
     Ok(all)
-}
-
-fn load_firmware() -> Result<Vec<data::firmware::Firmware>, Failure> {
-    let out = query(ops::firmware::LIST, &[])?;
-    data::firmware::parse(&out).map_err(|e| Failure::new(ops::firmware::LIST, e))
 }

@@ -181,10 +181,10 @@ impl Target {
     /// The operation whose optional packages decide whether this can open.
     pub fn op(self) -> Option<ops::Op> {
         match self {
-            Target::Pacnew => Some(ops::pacnew::LIST),
-            Target::Cleanup => Some(ops::cleanup::PLAN),
-            Target::Firmware => Some(ops::firmware::LIST),
-            Target::Notifications => Some(ops::desktop::NOTIFY),
+            Target::Pacnew => Some(ops::pacnew::LIST.op),
+            Target::Cleanup => Some(ops::cleanup::PLAN.op),
+            Target::Firmware => Some(ops::firmware::LIST.op),
+            Target::Notifications => Some(ops::desktop::NOTIFY.op),
             _ => None,
         }
     }

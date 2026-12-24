@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, which};
-use super::{Area, Cx, Op, Operation, Result, exit};
+use super::{Area, Cx, Op, Operation, Query, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -40,7 +40,7 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const LIST: Op = AREA.op("list");
+pub const LIST: Query<Vec<String>> = AREA.query("list");
 pub const DIFF: Op = AREA.op("diff");
 pub const TAKE: Op = AREA.op("take");
 pub const KEEP: Op = AREA.op("keep");
@@ -61,8 +61,10 @@ fn configuration(file: &str) -> &str {
     file.rfind(".pac").map_or(file, |at| &file[..at])
 }
 
+/// The files pacdiff finds, each by its path.
 fn list(cx: &mut Cx, _: &[String]) -> Result {
-    cx.cmd("pacdiff", ["--output"]).run()
+    let found = cx.cmd("pacdiff", ["--output"]).out()?;
+    LIST.tell(&found.lines().map(str::to_string).collect())
 }
 
 /// diff ends with 1 when the files differ, 2 when one cannot be read. A .pacsave whose

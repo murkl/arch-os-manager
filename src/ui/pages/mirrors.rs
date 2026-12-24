@@ -7,7 +7,7 @@ use super::run::{Job, start};
 use crate::data::{ago, date};
 use crate::i18n::t;
 use crate::ops;
-use crate::run::{self, Failure, query};
+use crate::run::{self, Failure, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
@@ -37,7 +37,7 @@ impl Page for MirrorsPage {
             return;
         };
         let mut body = Vec::new();
-        if let Some(changed) = m.changed {
+        if let Some(changed) = m.changed() {
             body.push(Block::Field(
                 t("Ranked").into(),
                 format!("{}  ({})", date(changed), ago(changed)),
@@ -117,7 +117,9 @@ impl Page for EditPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         if self.read.is_none() {
-            self.read = Some(Task::start(ctx, || query(ops::mirrors::READ, &[])));
+            let read = || query_bytes(ops::mirrors::READ, &[]);
+            let text = |list: Vec<u8>| String::from_utf8_lossy(&list).into_owned();
+            self.read = Some(Task::start(ctx, move || read().map(text)));
         }
         if loaded(&self.editor, area, buf, ctx).is_none() {
             return;

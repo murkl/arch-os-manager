@@ -8,44 +8,82 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
+
 use super::{Failure, Op, attach, command, pipe};
+use crate::ops::Query;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The nice value of a query: it reads in the background, a run is what the person waits for.
 const NICE: i32 = 10;
 
-/// Runs an operation and returns what it printed. One that elevates is refused.
-pub fn query(op: Op, args: &[&str]) -> Result<String, Failure> {
-    query_within(op, args, LIMIT)
+/// Runs a query and returns its answer. One that elevates is refused.
+pub fn query<T: DeserializeOwned>(query: Query<T>, args: &[&str]) -> Result<T, Failure> {
+    let answer = logged(query.op, args, LIMIT, &mut |_| {})?;
+    value(query.op, &answer)
 }
 
-/// As query, as it came, for files in whatever encoding.
-pub fn query_bytes(op: Op, args: &[&str]) -> Result<Vec<u8>, Failure> {
-    logged(op, args, LIMIT, &mut |_| {})
-}
-
-/// As query, for an operation that waits on a person, such as a notification.
-pub fn query_within(op: Op, args: &[&str], limit: Duration) -> Result<String, Failure> {
-    query_lines(op, args, limit, |_| {})
-}
-
-/// As query_within, telling each line of the output as it comes, before the operation ends.
-pub fn query_lines(
-    op: Op,
+/// As query, for an operation that answers as it goes and may wait on a person, such as a
+/// notification: each value is handed on as it comes, before the operation ends.
+pub fn query_each<T: DeserializeOwned>(
+    query: Query<T>,
     args: &[&str],
     limit: Duration,
-    mut each: impl FnMut(&str),
-) -> Result<String, Failure> {
-    let out = logged(op, args, limit, &mut each)?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    each: impl FnMut(T),
+) -> Result<(), Failure> {
+    let mut unread = None;
+    logged(
+        query.op,
+        args,
+        limit,
+        &mut handed(query.op, &mut unread, each),
+    )?;
+    unread.map_or(Ok(()), Err)
+}
+
+/// Hands on the value of each line, until one holds none, which is kept as `unread`.
+fn handed<'a, T: DeserializeOwned>(
+    op: Op,
+    unread: &'a mut Option<Failure>,
+    mut each: impl FnMut(T) + 'a,
+) -> impl FnMut(&[u8]) + 'a {
+    move |line| {
+        if unread.is_some() {
+            return;
+        }
+        match value(op, line) {
+            Ok(value) => each(value),
+            Err(failure) => *unread = Some(failure),
+        }
+    }
+}
+
+/// Runs an operation and returns what it printed as it came: the content of files and the text
+/// of programs, in whatever encoding.
+pub fn query_bytes(op: Op, args: &[&str]) -> Result<Vec<u8>, Failure> {
+    query_bytes_within(op, args, LIMIT)
+}
+
+/// As query_bytes, for an operation that waits longer than a query does.
+pub fn query_bytes_within(op: Op, args: &[&str], limit: Duration) -> Result<Vec<u8>, Failure> {
+    logged(op, args, limit, &mut |_| {})
+}
+
+/// The value an answer holds. Anything else is a failure of the operation that says so.
+fn value<T: DeserializeOwned>(op: Op, answer: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(answer).map_err(|e| {
+        let detail = format!("{op}: answer not read: {e}");
+        crate::error!("{detail}");
+        Failure::new(op, detail)
+    })
 }
 
 fn logged(
     op: Op,
     args: &[&str],
     limit: Duration,
-    each: &mut dyn FnMut(&str),
+    each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     assert!(!op.operation.sudo, "{op} elevates and runs only as a run");
     let started = Instant::now();
@@ -69,7 +107,7 @@ fn run(
     op: Op,
     args: &[&str],
     limit: Duration,
-    each: &mut dyn FnMut(&str),
+    each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let cmd = command(op, &args).map_err(|e| Failure::new(op, e))?;
@@ -81,7 +119,7 @@ fn collect(
     op: Op,
     mut cmd: Command,
     limit: Duration,
-    each: &mut dyn FnMut(&str),
+    each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     let (events, events_w) = pipe().map_err(|e| Failure::new(op, e.to_string()))?;
     let raw = events_w.as_raw_fd();
@@ -127,7 +165,7 @@ fn collect(
             let start = out.len();
             match lines.read_until(b'\n', &mut out) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => each(String::from_utf8_lossy(&out[start..]).trim_end_matches('\n')),
+                Ok(_) => each(out[start..].strip_suffix(b"\n").unwrap_or(&out[start..])),
             }
         }
     }
@@ -163,4 +201,62 @@ fn read_thread(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Str
         let _ = r.read_to_end(&mut buf);
         String::from_utf8_lossy(&buf).into_owned()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::mirrors::Mirrors;
+    use crate::ops::desktop::{NOTIFY, Notice};
+    use crate::ops::mirrors::LIST;
+
+    #[test]
+    fn an_answer_that_is_no_value_of_the_type_is_a_failure_that_says_so() {
+        let read = |answer: &str| value::<Mirrors>(LIST.op, answer.as_bytes());
+        let told = r#"{"changed":7,"timer":true,"servers":["a"]}"#;
+        let mirrors = Mirrors {
+            changed: 7,
+            timer: true,
+            servers: vec!["a".into()],
+        };
+        assert_eq!(read(&format!("{told}\n")), Ok(mirrors));
+        let lines = "changed\t7\ntimer\ton\n";
+        let mistyped = r#"{"changed":"soon","timer":true,"servers":[]}"#;
+        let partial = r#"{"changed":7}"#;
+        let twice = format!("{told}\n{told}\n");
+        for answer in ["", lines, mistyped, partial, "\"Standing\"", &twice] {
+            let failure = read(answer).unwrap_err();
+            assert_eq!(failure.code, None, "{answer}");
+            let says = failure
+                .detail
+                .strip_prefix("mirrors list: answer not read: ");
+            assert!(says.is_some_and(|why| !why.is_empty()), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_no_value_ends_what_an_answer_hands_on() {
+        let answered = |lines: &str| {
+            let mut printed = Command::new("printf");
+            printed.arg(lines);
+            let (mut seen, mut unread) = (Vec::new(), None);
+            let mut each = handed(NOTIFY.op, &mut unread, |notice: Notice| seen.push(notice));
+            let out = collect(NOTIFY.op, printed, LIMIT, &mut each);
+            drop(each);
+            (out.is_ok(), seen, unread.map(|failure| failure.detail))
+        };
+        let shown = Notice::Shown("bus 7".into());
+        let whole = r#"{"Shown":"bus 7"}\n"Standing"\n"#;
+        let (ended, seen, unread) = answered(whole);
+        assert_eq!((ended, unread), (true, None));
+        assert_eq!(seen, [shown, Notice::Standing]);
+        let (ended, seen, unread) = answered(r#"{"Shown":"bus 7"}\nstanding\n"Standing"\n"#);
+        assert!(ended);
+        assert_eq!(seen, [Notice::Shown("bus 7".into())]);
+        let says = unread.unwrap();
+        assert!(
+            says.starts_with("desktop notify: answer not read: "),
+            "{says}"
+        );
+    }
 }

@@ -5,8 +5,10 @@ use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::exec::{OrFail, base, tell};
-use super::{Area, Cx, Op, Operation, Result, exit};
+use super::exec::{OrFail, base};
+use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use crate::data::cleanup::{Engine, Plan};
+use crate::data::parse_size;
 
 pub static AREA: Area = Area {
     errors: &[(
@@ -36,26 +38,33 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const PLAN: Op = AREA.op("plan");
+pub const PLAN: Query<Plan> = AREA.query("plan");
 pub const RUN: Op = AREA.op("run");
 
 /// paccache's own choice: three versions of what is installed, none of what is not.
 const KEPT: [&[&str]; 2] = [&["--keep", "3"], &["--uninstalled", "--keep", "0"]];
 
-/// What the clean-up removes, one line each: orphan, cache, aur, then what each container
+/// What the clean-up removes: the orphans, the cache, the builds, then what each container
 /// engine there is says.
 fn plan(cx: &mut Cx, _: &[String]) -> Result {
-    plan_orphans(cx)?;
-    plan_cache(cx)?;
+    let orphans = plan_orphans(cx)?;
+    let cache = plan_cache(cx)?;
+    let mut aur = Vec::new();
     for dir in builds(cx)? {
         // A build that broke off keeps its package folder closed, as makepkg leaves it until
         // it packs: the rest still counts.
-        let size = bytes(&dir, &mut HashSet::new()).map(|size| size.to_string());
-        tell!("aur\t{}\t{}", dir.display(), size.unwrap_or_default());
+        let size = bytes(&dir, &mut HashSet::new()).unwrap_or_default();
+        aur.push((dir.display().to_string(), size));
     }
-    plan_docker(cx)?;
-    plan_podman(cx);
-    Ok(())
+    let docker = plan_docker(cx)?;
+    let podman = plan_podman(cx);
+    PLAN.tell(&Plan {
+        orphans,
+        cache,
+        aur,
+        docker,
+        podman,
+    })
 }
 
 /// Packages installed as a dependency that nothing needs any more, one per line. pacman ends
@@ -70,23 +79,23 @@ fn value(line: &str) -> &str {
 }
 
 /// Each orphan with its size.
-fn plan_orphans(cx: &Cx) -> Result {
+fn plan_orphans(cx: &Cx) -> Result<Vec<(String, u64)>> {
     let orphans = orphans(cx)?;
     if orphans.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let asked = ["-Qi", "--"].into_iter().chain(orphans.split('\n'));
-    let (about, ended) = cx.cmd("pacman", asked).said();
-    let mut name = "";
+    let about = cx.cmd("pacman", asked).out()?;
+    let (mut name, mut sized) = ("", Vec::new());
     for line in about.split('\n') {
         if line.starts_with("Name ") {
             name = value(line);
         }
         if line.starts_with("Installed Size ") {
-            tell!("orphan\t{name}\t{}", value(line));
+            sized.push((name.to_string(), parse_size(value(line))));
         }
     }
-    ended.map(drop)
+    Ok(sized)
 }
 
 /// The package caches that exist, each as paccache takes it, without a slash at its end.
@@ -101,10 +110,10 @@ fn caches(cx: &Cx) -> Vec<String> {
 
 /// Each package paccache would remove with its size. It lists each signature too, which goes
 /// with its package.
-fn plan_cache(cx: &Cx) -> Result {
+fn plan_cache(cx: &Cx) -> Result<Vec<(String, u64)>> {
     let caches = caches(cx);
     if caches.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut paths = BTreeSet::new();
     for choice in KEPT {
@@ -117,11 +126,11 @@ fn plan_cache(cx: &Cx) -> Result {
         let packages = |line: &&str| line.starts_with('/') && !line.ends_with(".sig");
         paths.extend(listed.split('\n').filter(packages).map(str::to_string));
     }
-    for path in paths {
+    let sized = |path: String| {
         let size = std::fs::symlink_metadata(&path).or_fail(&path)?.len();
-        tell!("cache\t{path}\t{size}");
-    }
-    Ok(())
+        Ok((path, size))
+    };
+    paths.into_iter().map(sized).collect()
 }
 
 /// The folders in `within` that are not hidden, by name.
@@ -194,8 +203,8 @@ fn has(cx: &Cx, program: &str) -> bool {
 }
 
 fn docker_runs(cx: &Cx) -> bool {
-    cx.cmd("systemctl", ["is-active", "--quiet", "docker.service"])
-        .ok()
+    let active = ["is-active", "--quiet", "docker.service"];
+    cx.cmd("systemctl", active).mute().ok()
 }
 
 /// Where systemd listens for Docker.
@@ -208,7 +217,7 @@ fn docker_socket(cx: &Cx) -> Result<String> {
 /// The system's Docker, asked and cleaned up only while it runs: its socket would start it, and
 /// with it every container set to restart. The socket is where systemd listens, writable for the
 /// group docker.
-fn plan_docker(cx: &Cx) -> Result {
+fn plan_docker(cx: &Cx) -> Result<Option<Engine>> {
     let installed = has(cx, "docker")
         && cx
             .cmd("systemctl", ["cat", "docker.service"])
@@ -216,16 +225,14 @@ fn plan_docker(cx: &Cx) -> Result {
             .quiet()
             .ok();
     if !installed {
-        return Ok(());
+        return Ok(None);
     }
     if !docker_runs(cx) {
-        tell!("docker\tstopped");
-        return Ok(());
+        return Ok(Some(Engine::Stopped));
     }
     let socket = docker_socket(cx)?;
     if rustix::fs::access(&*socket, rustix::fs::Access::WRITE_OK).is_err() {
-        tell!("docker\tdenied");
-        return Ok(());
+        return Ok(Some(Engine::Denied));
     }
     let host = format!("unix://{socket}");
     let usage = |detail: &[&str]| {
@@ -239,20 +246,16 @@ fn plan_docker(cx: &Cx) -> Result {
         let images = usage(&["--verbose"]);
         (total.join(), images)
     });
-    let (Ok(Ok(total)), Ok(images)) = (total, images) else {
-        tell!("docker\tfailed");
-        return Ok(());
-    };
-    tell!("docker\tready");
-    tagged("docker-df", &total);
-    tagged("docker-du", &images);
-    Ok(())
+    Ok(Some(match (total, images) {
+        (Ok(Ok(total)), Ok(images)) => Engine::docker(&total, &images),
+        _ => Engine::Failed,
+    }))
 }
 
 /// This user's own Podman storage, which podman reads without a daemon.
-fn plan_podman(cx: &Cx) {
+fn plan_podman(cx: &Cx) -> Option<Engine> {
     if !has(cx, "podman") {
-        return;
+        return None;
     }
     let unused = [
         "images",
@@ -266,22 +269,10 @@ fn plan_podman(cx: &Cx) {
         let usage = cx.cmd("podman", usage).out()?;
         Ok((usage, cx.cmd("podman", unused).out()?))
     };
-    let Ok((usage, images)) = asked() else {
-        tell!("podman\tfailed");
-        return;
-    };
-    tell!("podman\tready");
-    tagged("podman-df", &usage);
-    if !images.is_empty() {
-        tagged("podman-image", &images);
-    }
-}
-
-/// Each line of the text after a kind and a tab, as the plan's own lines are.
-fn tagged(kind: &str, text: &str) {
-    for line in text.split('\n') {
-        tell!("{kind}\t{line}");
-    }
+    Some(match asked() {
+        Ok((usage, images)) => Engine::podman(&usage, &images),
+        Err(_) => Engine::Failed,
+    })
 }
 
 type Remove = fn(&Cx) -> Result;

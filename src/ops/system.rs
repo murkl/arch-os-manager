@@ -1,7 +1,9 @@
 //! The machine as a whole: its state, sudo, a restart and the errors of this boot.
 
-use super::exec::{read, tell, which};
-use super::{Area, Cx, Op, Operation, Result, exit};
+use super::exec::{read, which};
+use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use crate::data::journal::{self, Entry};
+use crate::data::system::System;
 
 pub static AREA: Area = Area {
     errors: &[(10, "sudo password required")],
@@ -22,10 +24,10 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const STATE: Op = AREA.op("state");
+pub const STATE: Query<System> = AREA.query("state");
 pub const VALIDATE: Op = AREA.op("validate");
 pub const REBOOT: Op = AREA.op("reboot");
-pub const ERRORS: Op = AREA.op("errors");
+pub const ERRORS: Query<Vec<Entry>> = AREA.query("errors");
 
 fn state(cx: &mut Cx, _: &[String]) -> Result {
     let set = |name| {
@@ -33,42 +35,27 @@ fn state(cx: &mut Cx, _: &[String]) -> Result {
             .ok()
             .filter(|value: &String| !value.is_empty())
     };
-    tell!(
-        "hostname\t{}",
-        read("/proc/sys/kernel/hostname")?.trim_end_matches('\n')
-    );
+    let hostname = read("/proc/sys/kernel/hostname")?;
     let kernel = read("/proc/sys/kernel/osrelease")?;
     let kernel = kernel.trim_end_matches('\n');
-    tell!("kernel\t{kernel}");
     // The boot in seconds since the epoch, as the kernel counts it.
-    for line in read("/proc/stat")?.lines() {
-        if let Some(("btime", booted)) = line.split_once(' ') {
-            tell!(
-                "booted\t{}",
-                booted.split_whitespace().next().unwrap_or_default()
-            );
-        }
-    }
+    let stat = read("/proc/stat")?;
+    let mut boots = stat.lines().filter_map(|line| line.strip_prefix("btime "));
+    let booted = boots.next_back().and_then(|booted| {
+        let seconds = booted.split_whitespace().next();
+        seconds.and_then(|seconds| seconds.parse().ok())
+    });
     let version = cx.cmd("pacman", ["-Q", "pacman"]).out()?;
-    tell!(
-        "pacman\t{}",
-        version.split_once(' ').map_or(&*version, |(_, v)| v)
-    );
+    let pacman = version.split_once(' ').map_or(&*version, |(_, v)| v);
     // The desktop of the session it runs in. GNOME also tells its version.
-    if let Some(desktop) = set("XDG_CURRENT_DESKTOP") {
-        if desktop == "GNOME" && which("gnome-shell").is_some() {
+    let desktop = match set("XDG_CURRENT_DESKTOP") {
+        Some(desktop) if desktop == "GNOME" && which("gnome-shell").is_some() => {
             let version = cx.cmd("gnome-shell", ["--version"]).out()?;
-            tell!(
-                "desktop\tGNOME {}",
-                version.rsplit(' ').next().unwrap_or_default()
-            );
-        } else {
-            tell!("desktop\t{}", desktop.replace(':', ", "));
+            let version = version.rsplit(' ').next().unwrap_or_default();
+            Some(format!("GNOME {version}"))
         }
-    }
-    if let Some(session) = set("XDG_SESSION_TYPE") {
-        tell!("session\t{session}");
-    }
+        desktop => desktop.map(|desktop| desktop.replace(':', ", ")),
+    };
     // An updated kernel removes the running one's modules: nothing new loads until a restart.
     // Where no kernel is installed, as in a container, the running one is not this system's.
     let modules = std::path::Path::new("/usr/lib/modules");
@@ -77,8 +64,15 @@ fn state(cx: &mut Cx, _: &[String]) -> Result {
             .is_ok_and(|kernels| kernels.flatten().any(|k| k.path().join("pkgbase").exists()))
     };
     let current = modules.join(kernel).is_dir() || !installed();
-    tell!("reboot\t{}", if current { "no" } else { "yes" });
-    Ok(())
+    STATE.tell(&System {
+        hostname: hostname.trim_end_matches('\n').into(),
+        reboot: !current,
+        kernel: kernel.into(),
+        booted,
+        pacman: pacman.into(),
+        desktop,
+        session: set("XDG_SESSION_TYPE"),
+    })
 }
 
 /// Whether sudo goes without the password, or proves the one handed to sudo before. Without a
@@ -110,5 +104,5 @@ fn errors(cx: &mut Cx, _: &[String]) -> Result {
         "--all",
         "--no-pager",
     ];
-    cx.cmd("journalctl", args).run()
+    ERRORS.tell(&journal::parse(&cx.cmd("journalctl", args).out()?))
 }

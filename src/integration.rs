@@ -3,7 +3,7 @@
 
 use crate::data::features::Features;
 use crate::ops;
-use crate::run::{self, Failure, query};
+use crate::run::{self, Failure, query_bytes};
 use crate::settings::Settings;
 use crate::state::State;
 
@@ -28,7 +28,7 @@ pub fn apply(settings: &Settings, features: &Features) -> Result<Applied, Failur
     }
     let applied = plan(settings, features);
     let on = |b: bool| if b { "on" } else { "off" };
-    query(
+    query_bytes(
         ops::desktop::APPLY,
         &[
             &exe.display().to_string(),
@@ -45,7 +45,7 @@ pub fn withdraw() {
     let Some(handle) = State::load().notification else {
         return;
     };
-    if let Err(f) = query(ops::desktop::CLOSE, &[&handle]) {
+    if let Err(f) = query_bytes(ops::desktop::CLOSE, &[&handle]) {
         crate::warn!("notification not closed: {}", f.detail);
     }
     // A notification shown meanwhile stays.
@@ -62,7 +62,7 @@ fn plan(settings: &Settings, features: &Features) -> Applied {
     let desktop = features.lacks("desktop").is_none();
     Applied {
         entry: settings.app_menu.unwrap_or(true) && features.lacks("wayland").is_none(),
-        timer: match desktop && run::available(ops::desktop::NOTIFY, features) {
+        timer: match desktop && run::available(ops::desktop::NOTIFY.op, features) {
             true => settings.notify(),
             false => "off",
         },

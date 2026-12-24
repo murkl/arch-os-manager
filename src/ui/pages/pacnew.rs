@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::run::{Job, start};
 use crate::i18n::{t, tf};
 use crate::ops;
-use crate::run::query;
+use crate::run::query_bytes;
 use crate::ui::detail::{Act, Block, Detail, done, failure, loaded, recheck, show};
 use crate::ui::fetch::Fetch;
 use crate::ui::list::{List, Picked, Row};
@@ -39,7 +39,7 @@ impl Page for PacnewPage {
         if files.is_empty() {
             self.none.set(
                 vec![done(t("Every configuration is up to date."))],
-                vec![recheck(ctx, ops::pacnew::LIST)],
+                vec![recheck(ctx, ops::pacnew::LIST.op)],
             );
             self.none.draw(area, buf, ctx);
             return;
@@ -104,7 +104,10 @@ impl FilePage {
         let f = file.clone();
         FilePage {
             file,
-            diff: Fetch::new(move || query(ops::pacnew::DIFF, &[&f])),
+            diff: Fetch::new(move || {
+                let diff = query_bytes(ops::pacnew::DIFF, &[&f])?;
+                Ok(String::from_utf8_lossy(&diff).into_owned())
+            }),
             detail: Detail::default(),
         }
     }

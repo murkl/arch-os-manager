@@ -13,7 +13,7 @@ pub mod sudo;
 pub use interactive::Run;
 pub use progress::{Phase, Progress};
 pub use prompt::Prompt;
-pub use query::{query, query_bytes, query_lines, query_within};
+pub use query::{query, query_bytes, query_bytes_within, query_each};
 pub use session::{Event, running, wait};
 
 use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn classify_prefers_the_declared_error_then_hints_then_the_fail_line() {
-        let declared = Failure::classify(ops::upgrade::LIST, Some(10), None, vec![]);
+        let declared = Failure::classify(ops::upgrade::LIST.op, Some(10), None, vec![]);
         assert!(declared.known.is_some());
         let hinted = Failure::classify(
             ops::upgrade::RUN,
@@ -297,7 +297,7 @@ mod tests {
         );
         assert_eq!(specific.page, Some("mirrors"));
         let failed = Failure::classify(
-            ops::packages::INSTALLED,
+            ops::packages::INSTALLED.op,
             Some(1),
             Some("fail\t3\tpackages.rs\t15\tpacman -Q"),
             vec![],

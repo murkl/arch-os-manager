@@ -4,7 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Job, start};
-use crate::data::journal::{self, Entry};
+use crate::data::journal::Entry;
 use crate::data::services::Service;
 use crate::i18n::{t, tf};
 use crate::ops;
@@ -154,9 +154,7 @@ impl ServicePage {
             if service.user { "user" } else { "system" },
             service.unit.clone(),
         );
-        let log = Fetch::new(move || {
-            query(ops::services::LOG, &[scope, &unit]).map(|o| journal::parse(&o))
-        });
+        let log = Fetch::new(move || query(ops::services::LOG, &[scope, &unit]));
         ServicePage {
             service,
             log,

@@ -8,8 +8,8 @@ use ratatui::layout::Rect;
 
 use super::review;
 use super::run::{Builds, Job, start};
-use crate::data::packages::{Found, day, escape_regex, field, parse_info, parse_search};
-use crate::data::versions::{Version, parse as parse_versions, unreachable};
+use crate::data::packages::{Found, day, escape_regex, field};
+use crate::data::versions::Versions;
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
 use crate::ops;
@@ -224,15 +224,12 @@ impl PackagesPage {
         if asks_aur(&q) {
             let q = q.clone();
             self.searches.push(Task::start(ctx, move || {
-                let found = query(ops::packages::AUR_SEARCH, &[&q]).and_then(|o| {
-                    aur::parse(&o).map_err(|e| Failure::new(ops::packages::AUR_SEARCH, e))
-                });
+                let found = query(ops::packages::AUR_SEARCH, &[&q]);
                 Answer::Aur(q, found)
             }));
         }
         self.searches.push(Task::start(ctx, move || {
-            let found =
-                query(ops::packages::SEARCH, &[&escape_regex(&q)]).map(|o| parse_search(&o));
+            let found = query(ops::packages::SEARCH, &[&escape_regex(&q)]);
             Answer::Repo(q, found)
         }));
     }
@@ -430,11 +427,7 @@ impl PackagePage {
     /// `seen` is shown until the details arrive.
     fn new(name: &str, source: Source, seen: Option<Info>) -> PackagePage {
         let n = name.to_string();
-        let info = |from: &str, id: &str| {
-            query(ops::packages::INFO, &[from, id])
-                .ok()
-                .map(|o| parse_info(&o))
-        };
+        let info = |from: &str, id: &str| query(ops::packages::INFO, &[from, id]).ok();
         let mut fetch = Fetch::new(move || {
             let (local, (sync, aur)) = std::thread::scope(|s| {
                 let local = s.spawn(|| info("local", &n));
@@ -444,7 +437,6 @@ impl PackagePage {
                         None,
                         query(ops::packages::AUR_INFO, &[&n])
                             .ok()
-                            .and_then(|o| aur::parse(&o).ok())
                             .and_then(|mut v| v.pop()),
                     ),
                 };
@@ -455,7 +447,7 @@ impl PackagePage {
             });
             if local.is_none() && sync.is_none() && aur.is_none() {
                 return Err(Failure::classify(
-                    ops::packages::INFO,
+                    ops::packages::INFO.op,
                     Some(11),
                     None,
                     Vec::new(),
@@ -857,8 +849,7 @@ impl Page for MarkedPage {
 /// The versions a package can go back to, newest first.
 pub struct VersionsPage {
     name: String,
-    /// The versions, and whether the archive could not be asked.
-    fetch: Fetch<(Vec<Version>, bool)>,
+    fetch: Fetch<Versions>,
     list: List<String>,
     focused: bool,
 }
@@ -866,9 +857,7 @@ pub struct VersionsPage {
 impl VersionsPage {
     pub fn new(name: &str) -> VersionsPage {
         let n = name.to_string();
-        let fetch = Fetch::new(move || {
-            query(ops::packages::VERSIONS, &[&n]).map(|o| (parse_versions(&o), unreachable(&o)))
-        });
+        let fetch = Fetch::new(move || query(ops::packages::VERSIONS, &[&n]));
         VersionsPage {
             name: name.to_string(),
             fetch,
@@ -885,10 +874,13 @@ impl Page for VersionsPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         self.fetch.ensure(ctx);
-        let Some((versions, offline)) = loaded(&self.fetch.value, area, buf, ctx) else {
+        let Some(found) = loaded(&self.fetch.value, area, buf, ctx) else {
             return;
         };
-        let offline = offline.then(|| t("Arch Linux Archive unreachable"));
+        let versions = &found.versions;
+        let offline = found
+            .unreachable
+            .then(|| t("Arch Linux Archive unreachable"));
         let current = ctx
             .shared
             .installed

@@ -83,7 +83,7 @@ impl SettingsPage {
                 (text.into(), tone, false)
             }
             Target::Notifications => {
-                let missing = ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY);
+                let missing = ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY.op);
                 if missing {
                     (
                         tf("needs {package}", &[("package", &"libnotify")]),
@@ -257,7 +257,7 @@ impl Page for SettingsPage {
             | Target::Status) => Flow::Push(choice(t, ctx)),
             Target::Notifications | Target::Desktop if target.lacks(ctx).is_some() => Flow::Stay,
             Target::Notifications
-                if ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY) =>
+                if ctx.features().is_some() && !ctx.available(ops::desktop::NOTIFY.op) =>
             {
                 Flow::Push(Box::new(FeaturesPage::new(Some("libnotify".into()))))
             }
@@ -539,7 +539,7 @@ impl Page for AboutPage {
                 ));
             }
             body.push(fact(icon::PACKAGE, "Pacman", sys.pacman.clone()));
-            if let Some(booted) = sys.booted {
+            if let Some(booted) = sys.booted() {
                 let local = booted.to_zoned_datetime(crate::data::zone().clone());
                 body.push(fact(
                     icon::BOOT,
@@ -606,12 +606,15 @@ impl Page for AboutPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::features::Features;
+    use crate::data::features::{Features, Status};
 
     #[test]
     fn a_diff_tool_other_than_the_chosen_shows_as_automatic() {
         let mut ctx = Ctx::detached();
-        ctx.shared.features = Loaded::Ready(Features::parse("vim\tok"));
+        ctx.shared.features = Loaded::Ready(Features {
+            list: vec![("vim".into(), Status::Ok(String::new()))],
+            ..Features::default()
+        });
         let mut shown = |chosen: &str| {
             ctx.settings.diff_tool = Some(chosen.into());
             SettingsPage::new(None).value(Target::DiffTool, &ctx).0

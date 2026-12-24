@@ -1,7 +1,9 @@
 //! The services of systemd, the system's and this user's.
 
-use super::exec::{OrFail, arg, tell};
-use super::{Area, Cx, Op, Operation, Result};
+use super::exec::{OrFail, arg};
+use super::{Area, Cx, Op, Operation, Query, Result};
+use crate::data::journal::{self, Entry};
+use crate::data::services::{self, Service};
 
 pub static AREA: Area = Area::new(
     "services",
@@ -16,20 +18,18 @@ pub static AREA: Area = Area::new(
     ],
 );
 
-pub const LIST: Op = AREA.op("list");
-pub const LOG: Op = AREA.op("log");
+pub const LIST: Query<Vec<Service>> = AREA.query("list");
+pub const LOG: Query<Vec<Entry>> = AREA.query("log");
 pub const SYSTEM: Op = AREA.op("system");
 pub const USER: Op = AREA.op("user");
 
-/// system or user: the loaded units with their state, then the unit files with theirs. The
-/// system's also names the units the graphical session cannot do without, the display manager
-/// and the bus, by what their alias stands for. GNOME's own user units refuse a manual stop.
+/// system or user: the loaded units with their state, joined with the unit files and theirs.
+/// The system's also names the units the graphical session cannot do without, the display
+/// manager and the bus, by what their alias stands for. GNOME's own user units refuse a manual
+/// stop.
 fn list(cx: &mut Cx, args: &[String]) -> Result {
-    let scope: &[&str] = if arg(args, 0)? == "user" {
-        &["--user"]
-    } else {
-        &[]
-    };
+    let user = arg(args, 0)? == "user";
+    let scope: &[&str] = if user { &["--user"] } else { &[] };
     let asked = |what: &[&'static str]| {
         let args = scope
             .iter()
@@ -39,22 +39,19 @@ fn list(cx: &mut Cx, args: &[String]) -> Result {
     };
     let units = asked(&["list-units", "--type=service", "--all"])?;
     let files = asked(&["list-unit-files", "--type=service"])?;
-    tell!("units\t{units}\nfiles\t{files}");
+    let mut session = String::new();
     if args[0] == "system" {
-        let session = [
+        let ids = [
             "show",
             "--property=Id",
             "--value",
             "display-manager.service",
             "dbus.service",
         ];
-        for id in cx.cmd("systemctl", session).out()?.lines().map(str::trim) {
-            if !id.is_empty() {
-                tell!("session\t{id}");
-            }
-        }
+        session = cx.cmd("systemctl", ids).out()?;
     }
-    Ok(())
+    let session: Vec<&str> = session.lines().map(str::trim).collect();
+    LIST.tell(&services::parse(&units, &files, &session, user).or_fail("systemctl")?)
 }
 
 /// system or user, then the unit: its latest journal entries. Without --all a message over
@@ -74,7 +71,7 @@ fn log(cx: &mut Cx, args: &[String]) -> Result {
         "--all",
         "--no-pager",
     ];
-    cx.cmd("journalctl", entries).run()
+    LOG.tell(&journal::parse(&cx.cmd("journalctl", entries).out()?))
 }
 
 /// start, stop, restart, enable or disable, then the unit.

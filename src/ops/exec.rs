@@ -62,7 +62,7 @@ pub fn pass(bytes: &[u8]) {
     }
 }
 
-/// `tell!("changed\t{seconds}")`: a line of the answer.
+/// `tell!("file\t{name}")`: a line of what an operation prints as text.
 macro_rules! tell {
     ($($line:tt)*) => { $crate::ops::exec::answer(format_args!($($line)*)) };
 }
@@ -489,6 +489,25 @@ impl Cmd<'_> {
             child.wait().map(|status| (status, ()))
         });
         self.checked(code, at)
+    }
+
+    /// As `out`, with `text` on its stdin.
+    #[track_caller]
+    pub fn filtered(mut self, text: &str) -> Result<String> {
+        let at = Location::caller();
+        let (code, out) = self.start(|inner| {
+            let mut child = inner.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            let stdin = child.stdin.take();
+            std::thread::scope(|beside| {
+                // Written beside the reading, so neither pipe fills while the other end waits.
+                beside.spawn(|| stdin.map(|mut stdin| stdin.write_all(text.as_bytes())));
+                let out = child.wait_with_output()?;
+                Ok((out.status, out.stdout))
+            })
+        });
+        self.checked(code, at)?;
+        let text = String::from_utf8_lossy(&out);
+        Ok(text.trim_end_matches('\n').to_string())
     }
 
     /// Runs it and returns what it printed, without the line breaks at the end.

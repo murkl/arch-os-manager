@@ -2,8 +2,9 @@
 
 use std::os::unix::fs::MetadataExt;
 
-use super::exec::{OrFail, arg, tell};
-use super::{Area, Cx, Op, Operation, Result, exit};
+use super::exec::{OrFail, arg};
+use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use crate::data::mirrors::{Mirrors, host};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -32,7 +33,7 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const LIST: Op = AREA.op("list");
+pub const LIST: Query<Mirrors> = AREA.query("list");
 pub const RANK: Op = AREA.op("rank");
 pub const READ: Op = AREA.op("read");
 pub const SAVE: Op = AREA.op("save");
@@ -52,17 +53,16 @@ fn server(line: &str) -> Option<&str> {
 
 fn list(cx: &mut Cx, _: &[String]) -> Result {
     let changed = std::fs::metadata(MIRRORLIST).or_fail(MIRRORLIST)?.mtime();
-    tell!("changed\t{changed}");
-    let timer = cx
-        .cmd("systemctl", ["is-enabled", "--quiet", "reflector.timer"])
-        .quiet()
-        .ok();
-    tell!("timer\t{}", if timer { "on" } else { "off" });
+    let enabled = ["is-enabled", "--quiet", "reflector.timer"];
+    let timer = cx.cmd("systemctl", enabled).mute().quiet().ok();
     let text = std::fs::read(MIRRORLIST).or_fail(MIRRORLIST)?;
-    for url in String::from_utf8_lossy(&text).lines().filter_map(server) {
-        tell!("server\t{url}");
-    }
-    Ok(())
+    let text = String::from_utf8_lossy(&text);
+    let servers = text.lines().filter_map(server).map(host).collect();
+    LIST.tell(&Mirrors {
+        changed,
+        timer,
+        servers,
+    })
 }
 
 /// reflector.service reads /etc/xdg/reflector/reflector.conf, as installing reflector here

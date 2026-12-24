@@ -6,8 +6,10 @@ use std::io::{BufRead, ErrorKind};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
-use super::exec::{ARCH_UPDATE, Cmd, OrFail, arch_update_dir, arg, base, tell};
-use super::{Area, Cx, Op, Operation, Result, exit};
+use serde::{Deserialize, Serialize};
+
+use super::exec::{ARCH_UPDATE, Cmd, OrFail, arch_update_dir, arg, base};
+use super::{Area, Cx, Op, Operation, Query, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -51,11 +53,22 @@ pub static AREA: Area = Area {
 };
 
 pub const APPLY: Op = AREA.op("apply");
-pub const NOTIFY: Op = AREA.op("notify");
+pub const NOTIFY: Query<Notice> = AREA.query("notify");
 pub const CLOSE: Op = AREA.op("close");
 pub const OPEN: Op = AREA.op("open");
 pub const EXTENSION_INSTALL: Op = AREA.op("extension-install");
 pub const EXTENSION_REMOVE: Op = AREA.op("extension-remove");
+
+/// What becomes of a notification, each told as it happens.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum Notice {
+    /// It shows, with the handle that names it to `close` and to the next `notify`.
+    Shown(String),
+    /// The action the person chose.
+    Chosen(String),
+    /// The time ran out unanswered, and it still stands.
+    Standing,
+}
 
 const ICON: &[u8] = include_bytes!("../../assets/icons/desktop-icon.svg");
 const SYMBOLIC: &[u8] = include_bytes!("../../assets/icons/desktop-icon-symbolic.svg");
@@ -315,8 +328,8 @@ fn standing<'a>(cx: &Cx, handle: &'a str) -> Option<&'a str> {
 }
 
 /// Title, text, button label or nothing, seconds to wait, and the handle of the standing
-/// notification, which goes first. Prints this one's handle once shown, then the chosen action
-/// or `standing` on timeout, the header icon coming from the menu entry the hint names.
+/// notification, which goes first. Tells this one's handle once shown, then the chosen action
+/// or that it stands on timeout, the header icon coming from the menu entry the hint names.
 fn notify(cx: &mut Cx, args: &[String]) -> Result {
     let (title, text, label, seconds) =
         (arg(args, 0)?, arg(args, 1)?, arg(args, 2)?, arg(args, 3)?);
@@ -332,9 +345,9 @@ fn notify(cx: &mut Cx, args: &[String]) -> Result {
     let send = [seconds, "notify-send"].into_iter().chain(app).chain(entry);
     let send = send.chain(button).chain(["--id-fd=4", "--", title, text]);
     let waiting = cx.cmd("timeout", send).fd(4, shows.into()).allow(&[124]);
-    let (chosen, ended) = std::thread::scope(|scope| {
+    let (shown, (chosen, ended)) = std::thread::scope(|scope| {
         // The id comes once it shows, and the handle with it, while it still waits.
-        scope.spawn(|| {
+        let shown = scope.spawn(|| {
             let mut line = String::new();
             let _ = std::io::BufReader::new(id).read_line(&mut line);
             let id = line.trim_matches([' ', '\t', '\n']);
@@ -342,14 +355,16 @@ fn notify(cx: &mut Cx, args: &[String]) -> Result {
                 && !id.is_empty()
                 && id.bytes().all(|b| b.is_ascii_digit())
             {
-                tell!("shown\t{server} {id}");
+                return NOTIFY.tell(&Notice::Shown(format!("{server} {id}")));
             }
+            Ok(())
         });
-        waiting.said()
+        let said = waiting.said();
+        (shown.join(), said)
     });
+    shown.map_err(|_| "panicked").or_fail("notify")??;
     if ended? == 124 {
-        tell!("standing");
-        return Ok(());
+        return NOTIFY.tell(&Notice::Standing);
     }
     let mut actions: Vec<&str> = chosen.split('\n').collect();
     // What follows the last line break is a line only where it holds something.
@@ -360,7 +375,7 @@ fn notify(cx: &mut Cx, args: &[String]) -> Result {
         actions.pop();
     }
     for action in actions {
-        tell!("chosen\t{}", action.trim_matches([' ', '\t']));
+        NOTIFY.tell(&Notice::Chosen(action.trim_matches([' ', '\t']).into()))?;
     }
     Ok(())
 }
@@ -375,7 +390,9 @@ fn withdraw(cx: &Cx, handle: &str) -> Result {
     let Some(id) = standing(cx, handle) else {
         return Ok(());
     };
-    call(cx, "5s", NOTIFICATIONS, &["CloseNotification", "u", id]).run()
+    let close = call(cx, "5s", NOTIFICATIONS, &["CloseNotification", "u", id]);
+    // Whatever it prints is no part of what the operation answers.
+    close.mute().run()
 }
 
 /// Started as its own unit, so it outlives the timer's service that asks for it.

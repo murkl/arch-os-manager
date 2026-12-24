@@ -4,7 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::run::{Builds, Job, ask};
-use crate::data::{aur, updates};
+use crate::data::aur;
 use crate::i18n::{t, tf};
 use crate::ops;
 use crate::run::{self, Failure, query, query_bytes};
@@ -80,21 +80,18 @@ pub fn others(files: &[aur::File]) -> Vec<Block> {
 fn plan(builds: &Builds) -> Result<Plan, Failure> {
     let names: Vec<String> = match builds {
         Builds::Named(names) => names.clone(),
-        Builds::Pending => updates::parse(&query(ops::upgrade::AUR, &[])?)
+        Builds::Pending => query(ops::upgrade::AUR, &[])?
             .updates
             .into_iter()
             .map(|u| u.name)
             .collect(),
     };
-    let info = |names: &[&str]| {
-        aur::parse(&query(ops::packages::AUR_INFO, names)?)
-            .map_err(|e| Failure::new(ops::packages::AUR_INFO, e))
-    };
+    let info = |names: &[&str]| query(ops::packages::AUR_INFO, names);
     let mut unmet = Vec::new();
     let (found, unknown) = resolve(&names, info, |needs| {
-        let out = query(ops::packages::UNMET, needs)?;
-        unmet.extend(out.lines().map(str::to_string));
-        Ok(out)
+        let found = query(ops::packages::UNMET, needs)?;
+        unmet.extend(found.iter().cloned());
+        Ok(found)
     })?;
     let mut bases = Vec::new();
     let mut unreadable = Vec::new();
@@ -132,7 +129,7 @@ fn reviewable(
     }
     if !plan.names.is_empty() && found.is_empty() {
         let detail = format!("Not in the AUR: {}", plan.unknown.join(", "));
-        return Err(Failure::refused(ops::packages::AUR_INFO, detail));
+        return Err(Failure::refused(ops::packages::AUR_INFO.op, detail));
     }
     let needed = |p: &aur::Package| -> Vec<String> {
         let needs = p.needs().filter(|need| unmet.contains(need));
@@ -222,7 +219,7 @@ fn base(name: String, version: String, out: &[u8]) -> Result<Result<Base, String
 fn resolve(
     names: &[String],
     mut info: impl FnMut(&[&str]) -> Result<Vec<aur::Package>, Failure>,
-    mut unmet: impl FnMut(&[&str]) -> Result<String, Failure>,
+    mut unmet: impl FnMut(&[&str]) -> Result<Vec<String>, Failure>,
 ) -> Result<(Vec<aur::Package>, Vec<String>), Failure> {
     let mut found: Vec<aur::Package> = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
@@ -241,7 +238,7 @@ fn resolve(
         }
         let mut next: Vec<String> = Vec::new();
         if !needs.is_empty() {
-            for name in unmet(&needs)?.lines().map(aur::bare) {
+            for name in unmet(&needs)?.iter().map(|need| aur::bare(need)) {
                 let known = found.iter().any(|p| p.name == name)
                     || unknown.iter().chain(&next).any(|n| n == name);
                 if !known {
@@ -700,7 +697,7 @@ mod tests {
     fn failed(builds: Builds) -> ReviewPage {
         let mut page = ReviewPage::new(Job::new(ops::upgrade::RUN, Vec::new()), builds);
         let (tx, read) = sync_channel(9);
-        let failure = Failure::new(ops::packages::AUR_INFO, "offline");
+        let failure = Failure::new(ops::packages::AUR_INFO.op, "offline");
         page.read = Some(Task::start(&context(tx, 1), || Err(failure)));
         read.iter().for_each(drop);
         page

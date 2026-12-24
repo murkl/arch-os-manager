@@ -1,6 +1,8 @@
 //! The firmware of the device, through fwupd.
 
-use super::{Area, Cx, Op, Operation, Result, exit};
+use super::exec::OrFail;
+use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use crate::data::firmware::{self, Firmware};
 
 pub static AREA: Area = Area {
     errors: &[(10, "Firmware metadata not loaded")],
@@ -25,7 +27,7 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const LIST: Op = AREA.op("list");
+pub const LIST: Query<Vec<Firmware>> = AREA.query("list");
 pub const UPDATE: Op = AREA.op("update");
 
 /// fwupdmgr ends with 2 when nothing is to update. Old metadata is refreshed by
@@ -38,7 +40,8 @@ fn list(cx: &mut Cx, _: &[String]) -> Result {
         "--no-metadata-check",
         "--no-remote-check",
     ];
-    cx.cmd("fwupdmgr", args).allow(&[2]).run()
+    let updates = cx.cmd("fwupdmgr", args).allow(&[2]).out()?;
+    LIST.tell(&firmware::parse(&updates).or_fail("fwupdmgr")?)
 }
 
 /// Yes to every question but uploading a report to the LVFS, which it never asks. What was

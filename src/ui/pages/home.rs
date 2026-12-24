@@ -186,7 +186,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             (t("up to date").into(), Tone::Ok),
             ctx,
         ),
-        Target::Mirrors => match s.mirrors.ready().and_then(|m| m.changed) {
+        Target::Mirrors => match s.mirrors.ready().and_then(|m| m.changed()) {
             Some(changed) => (ago(changed), Tone::Muted, false),
             None => (String::new(), Tone::Muted, false),
         },

@@ -5,7 +5,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, pass, tell};
-use super::{Area, Cx, Hint, Op, Operation, Result, aur, exit};
+use super::{Area, Cx, Hint, Op, Operation, Query, Result, aur, exit};
+use crate::data::aur::Package;
+use crate::data::packages::{Found, Installed, parse_info, parse_search};
+use crate::data::versions::{Version, Versions};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -66,13 +69,14 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const INSTALLED: Op = AREA.op("installed");
-pub const SEARCH: Op = AREA.op("search");
-pub const AUR_SEARCH: Op = AREA.op("aur-search");
-pub const AUR_INFO: Op = AREA.op("aur-info");
-pub const INFO: Op = AREA.op("info");
-pub const VERSIONS: Op = AREA.op("versions");
-pub const UNMET: Op = AREA.op("unmet");
+pub const INSTALLED: Query<Vec<Installed>> = AREA.query("installed");
+pub const SEARCH: Query<Vec<Found>> = AREA.query("search");
+pub const AUR_SEARCH: Query<Vec<Package>> = AREA.query("aur-search");
+pub const AUR_INFO: Query<Vec<Package>> = AREA.query("aur-info");
+/// Each field of the details with its value.
+pub const INFO: Query<Vec<(String, String)>> = AREA.query("info");
+pub const VERSIONS: Query<Versions> = AREA.query("versions");
+pub const UNMET: Query<Vec<String>> = AREA.query("unmet");
 pub const PKGBUILD: Op = AREA.op("pkgbuild");
 pub const INSTALL: Op = AREA.op("install");
 pub const REMOVE: Op = AREA.op("remove");
@@ -82,43 +86,28 @@ pub const DOWNGRADE: Op = AREA.op("downgrade");
 /// The AUR's own interface, without a helper. https://wiki.archlinux.org/title/Aurweb_RPC_interface
 const RPC: &str = "https://aur.archlinux.org/rpc/";
 
-/// Each line of what a program printed after a kind and a tab.
-fn tagged(kind: &str, text: &str) {
-    for line in text.split_terminator('\n') {
-        tell!("{kind}\t{line}");
-    }
-}
-
-/// Three lists, joined by the runtime: every package with its version, the explicit ones and
-/// the foreign ones. pacman ends with 1 when a list is empty. The foreign ones take longest and
-/// are asked beside the others.
+/// Three lists joined: every package with its version, the explicit ones and the foreign ones.
+/// pacman ends with 1 when a list is empty. The foreign ones take longest and are asked beside
+/// the others.
 fn installed(cx: &mut Cx, _: &[String]) -> Result {
     let cx = &*cx;
     std::thread::scope(|beside| {
-        let foreign = beside.spawn(|| cx.cmd("pacman", ["-Qqm"]).allow(&[1]).said());
-        let (all, ended) = cx.cmd("pacman", ["-Q"]).said();
-        for line in all.split_terminator('\n') {
-            tell!("pkg\t{}", line.replacen(' ', "\t", 1));
-        }
-        ended?;
-        let (explicit, ended) = cx.cmd("pacman", ["-Qqe"]).allow(&[1]).said();
-        tagged("explicit", &explicit);
-        ended?;
-        let (foreign, ended) = foreign.join().map_err(|_| "panicked").or_fail("pacman")?;
-        ended?;
-        tagged("foreign", &foreign);
-        Ok(())
+        let foreign = beside.spawn(|| cx.cmd("pacman", ["-Qqm"]).allow(&[1]).out());
+        let all = cx.cmd("pacman", ["-Q"]).out()?;
+        let explicit = cx.cmd("pacman", ["-Qqe"]).allow(&[1]).out()?;
+        let foreign = foreign.join().map_err(|_| "panicked").or_fail("pacman")??;
+        INSTALLED.tell(&Installed::list(&all, &explicit, &foreign))
     })
 }
 
 /// A regular expression, escaped by the caller. pacman ends with 1 when nothing matches.
 fn search(cx: &mut Cx, args: &[String]) -> Result {
     let found = ["-Ss", "--", arg(args, 0)?];
-    cx.cmd("pacman", found).allow(&[1]).run()
+    SEARCH.tell(&parse_search(&cx.cmd("pacman", found).allow(&[1]).out()?))
 }
 
-/// Asks the AUR with the fields given. What it answers ends without a line break.
-fn ask(cx: &Cx, fields: impl IntoIterator<Item = String>) -> Result {
+/// Asks the AUR with the fields given and returns its answer.
+fn ask(cx: &Cx, fields: impl IntoIterator<Item = String>) -> Result<String> {
     let fields = fields
         .into_iter()
         .flat_map(|field| ["--data-urlencode".into(), field]);
@@ -126,42 +115,55 @@ fn ask(cx: &Cx, fields: impl IntoIterator<Item = String>) -> Result {
         .into_iter()
         .chain(fields)
         .chain([RPC.into()]);
-    if !cx.fetch(asked).ok() {
-        return exit(10);
+    match cx.fetch(asked).said() {
+        (answer, Ok(_)) => Ok(answer),
+        _ => exit(10),
     }
-    tell!("");
-    Ok(())
+}
+
+/// The packages the answers of the AUR hold, one answer a line. An answer that is an error, or
+/// none, fails.
+fn packages(answers: &str) -> Result<Vec<Package>> {
+    crate::data::aur::parse(answers).or_fail("AUR")
 }
 
 fn aur_search(cx: &mut Cx, args: &[String]) -> Result {
     let words = format!("arg={}", arg(args, 0)?);
     let fields = ["v=5", "type=search", "by=name-desc", &words];
-    ask(cx, fields.map(str::to_string))
+    AUR_SEARCH.tell(&packages(&ask(cx, fields.map(str::to_string))?)?)
 }
 
 /// A hundred names per request keep the address below the server's length limit.
 fn aur_info(cx: &mut Cx, args: &[String]) -> Result {
+    let mut answers = String::new();
     for names in args.chunks(100) {
         let names = names.iter().map(|name| format!("arg[]={name}"));
         let fields = ["v=5", "type=info"].map(str::to_string);
-        ask(cx, fields.into_iter().chain(names))?;
+        answers += &ask(cx, fields.into_iter().chain(names))?;
+        answers.push('\n');
     }
-    Ok(())
+    AUR_INFO.tell(&packages(&answers)?)
 }
 
 /// sync <repo/name> reads a repository, local <name> the installed package. For a name pacman
 /// -Q also answers with a package that provides it, which is another.
 fn info(cx: &mut Cx, args: &[String]) -> Result {
+    let about = |asked: [&str; 3]| cx.cmd("pacman", asked).out().ok();
     let found = match arg(args, 0)? {
-        "sync" => cx.cmd("pacman", ["-Si", "--", arg(args, 1)?]).ok(),
+        "sync" => about(["-Si", "--", arg(args, 1)?]),
         "local" => {
             let name = arg(args, 1)?;
             let (named, _) = cx.cmd("pacman", ["-Qq", "--", name]).quiet().said();
-            named == name && cx.cmd("pacman", ["-Qi", "--", name]).ok()
+            (named == name)
+                .then(|| about(["-Qi", "--", name]))
+                .flatten()
         }
-        _ => true,
+        _ => Some(String::new()),
     };
-    if found { Ok(()) } else { exit(11) }
+    match found {
+        Some(details) => INFO.tell(&parse_info(&details)),
+        None => exit(11),
+    }
 }
 
 /// The package caches as pacman.conf names them, each without a slash at its end.
@@ -237,22 +239,25 @@ fn linked(page: &str) -> impl Iterator<Item = &str> {
     addresses.map(|(address, _)| address).filter(package)
 }
 
-/// Every version of a package at hand, newest first: the version, `cache` or `archive`, and
-/// where it lies. The Arch Linux Archive keeps every build of the official repositories. Out
-/// of reach, it is named as failed and the cache still counts.
+/// Every version of a package at hand, newest first, with where it lies. The Arch Linux
+/// Archive keeps every build of the official repositories. Out of reach, it is told as such and
+/// the cache still counts.
 fn versions(cx: &mut Cx, args: &[String]) -> Result {
     let name = arg(args, 0)?;
     // The first place of each version.
     let mut found = BTreeMap::new();
-    let mut note = |place: &str, location: String| {
+    let mut note = |cached: bool, location: String| {
         if let Some(version) = version(name, &location) {
-            let line = format!("{version}\t{place}\t{location}\n");
-            found.entry(version).or_insert(line);
+            found.entry(version.clone()).or_insert(Version {
+                version,
+                location,
+                cached,
+            });
         }
     };
     for dir in caches(cx) {
         for file in cached(&dir, name) {
-            note("cache", file);
+            note(true, file);
         }
     }
 
@@ -263,21 +268,33 @@ fn versions(cx: &mut Cx, args: &[String]) -> Result {
     let with_status = ["--write-out", r"\n%{http_code}", &url];
     let (page, ended) = cx.fetch(with_status).allow(&[22]).said();
     let status = page.rsplit('\n').next().unwrap_or_default();
+    let mut unreachable = false;
     match ended {
         Ok(0) => {
             for address in linked(&page) {
-                note("archive", format!("{url}{address}"));
+                note(false, format!("{url}{address}"));
             }
         }
         Ok(_) if status == "404" => {}
-        _ => tell!("failed\tarchive"),
+        _ => unreachable = true,
     }
-    if found.is_empty() {
-        return Ok(());
+    let mut versions = Vec::new();
+    if !found.is_empty() {
+        // pacsort orders the lines by the version each starts with.
+        let line = |found: &Version| {
+            let place = if found.cached { "cache" } else { "archive" };
+            format!("{}\t{place}\t{}\n", found.version, found.location)
+        };
+        let lines: String = found.values().map(line).collect();
+        let newest_first = ["--reverse", "--separator", "\t", "--key", "1"];
+        let sorted = cx.cmd("pacsort", newest_first).filtered(&lines)?;
+        let ordered = sorted.lines().filter_map(|line| line.split('\t').next());
+        versions.extend(ordered.filter_map(|version| found.remove(version)));
     }
-    let lines: String = found.into_values().collect();
-    let newest_first = ["--reverse", "--separator", "\t", "--key", "1"];
-    cx.cmd("pacsort", newest_first).fed(&lines)
+    VERSIONS.tell(&Versions {
+        versions,
+        unreachable,
+    })
 }
 
 /// Of the dependencies given, those neither installed nor in a repository, both with what
@@ -286,15 +303,17 @@ fn unmet(cx: &mut Cx, args: &[String]) -> Result {
     let deps = args.iter().map(String::as_str);
     let missing = ["-T", "--"].into_iter().chain(deps);
     let (missing, ended) = cx.cmd("pacman", missing).allow(&[127]).said();
+    let mut unmet = Vec::new();
     for dep in missing.split_terminator('\n') {
         let dep = dep.trim_matches([' ', '\t']);
         let provided = ["-Sddp", "--noconfirm", "--print-format", "%n", "--", dep];
         let provided = cx.cmd("pacman", provided).no_input().mute().quiet();
         if !provided.ok() {
-            tell!("{dep}");
+            unmet.push(dep.to_string());
         }
     }
-    ended.map(drop)
+    ended?;
+    UNMET.tell(&unmet)
 }
 
 /// The files and links below `folder` of a clone, each by its path within the clone.

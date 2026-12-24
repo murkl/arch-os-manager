@@ -685,7 +685,7 @@ impl Ctx {
     /// is read anew.
     pub fn checking(&self) -> bool {
         self.checking.is_some_and(|(since, value)| {
-            let reads = |l: &Load| l.op == Some(value) || l.op == Some(ops::features::PROBE);
+            let reads = |l: &Load| l.op == Some(value) || l.op == Some(ops::features::PROBE.op);
             self.reload || self.loads.iter().any(reads) || since.elapsed() < CHECK
         })
     }
@@ -790,7 +790,7 @@ mod tests {
 
     #[test]
     fn a_missing_package_is_told_only_once_it_is_known() {
-        let failed = Loaded::Failed(Failure::new(ops::features::PROBE, "offline"));
+        let failed = Loaded::Failed(Failure::new(ops::features::PROBE.op, "offline"));
         let ready = Loaded::Ready(Features::default());
         let lacking = |features: &Loaded<Features>, there| {
             let reason = features.lacking(|_| there, "needs reflector");

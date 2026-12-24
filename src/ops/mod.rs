@@ -19,7 +19,10 @@ pub mod upgrade;
 pub use aur::makepkg;
 pub use exec::{Cx, Fail, Lock, Result, exit};
 
+use std::marker::PhantomData;
 use std::process::ExitCode;
+
+use exec::OrFail;
 
 pub struct Operation {
     pub name: &'static str,
@@ -102,6 +105,14 @@ impl Area {
         }
         panic!("the area declares no operation of this name")
     }
+
+    /// As `op`, for an operation that reads and answers with a `T`.
+    pub const fn query<T>(&'static self, name: &str) -> Query<T> {
+        Query {
+            op: self.op(name),
+            answer: PhantomData,
+        }
+    }
 }
 
 /// `a == b`, which a constant cannot ask of two texts.
@@ -127,9 +138,16 @@ impl Op {
     }
 }
 
+impl Op {
+    /// What names it. A constant that holds one may lie at another address wherever it is used.
+    fn named(&self) -> (&'static str, &'static str) {
+        (self.area.name, self.operation.name)
+    }
+}
+
 impl PartialEq for Op {
     fn eq(&self, other: &Op) -> bool {
-        std::ptr::eq(self.operation, other.operation)
+        self.named() == other.named()
     }
 }
 
@@ -137,7 +155,7 @@ impl Eq for Op {}
 
 impl std::hash::Hash for Op {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::ptr::hash(self.operation, state);
+        self.named().hash(state);
     }
 }
 
@@ -150,6 +168,32 @@ impl std::fmt::Display for Op {
 impl std::fmt::Debug for Op {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "Op({self})")
+    }
+}
+
+/// An operation that reads, with the type of its answer: the operation tells a `T` through it
+/// and `run::query` returns one, so neither names another type.
+pub struct Query<T> {
+    pub op: Op,
+    answer: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Query<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Query<T> {}
+
+impl<T: serde::Serialize> Query<T> {
+    /// Answers with `value`, as one line of JSON.
+    #[track_caller]
+    pub fn tell(self, value: &T) -> Result {
+        let mut line = serde_json::to_vec(value).or_fail(self.op)?;
+        line.push(b'\n');
+        exec::pass(&line);
+        Ok(())
     }
 }
 
@@ -299,6 +343,18 @@ pub fn main(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_operation_is_the_same_wherever_it_is_named() {
+        for op in all() {
+            let found = find(op.area.name, op.operation.name).unwrap();
+            assert_eq!(found, op);
+        }
+        assert_eq!(upgrade::RUN, find("upgrade", "run").unwrap());
+        assert_eq!(mirrors::RANK, find("mirrors", "rank").unwrap());
+        assert_ne!(mirrors::RANK, mirrors::SAVE);
+        assert_ne!(find("services", "list"), find("mirrors", "list"));
+    }
 
     #[test]
     fn needs_name_only_optional_packages_and_hints_only_pages() {

@@ -8,7 +8,8 @@ use crate::data::features::Features;
 use crate::data::updates::{self, Pending, Source};
 use crate::i18n::{self, Lang, t, tn};
 use crate::ops;
-use crate::run::{self, Failure, query, query_within};
+use crate::ops::desktop::Notice;
+use crate::run::{self, Failure, query, query_bytes, query_bytes_within};
 use crate::settings::Settings;
 use crate::state::State;
 use crate::ui::Target;
@@ -293,17 +294,17 @@ const UPGRADE: Duration = Duration::from_secs(60 * 60);
 /// The pending updates, with the AUR helper the settings choose, once an upgrade of this user has
 /// ended.
 fn pending(features: &Features) -> Result<Pending, Failure> {
-    if let Some(p) = run::missing(ops::upgrade::LIST, features) {
-        return Err(Failure::new(ops::upgrade::LIST, format!("needs {p}")));
+    if let Some(p) = run::missing(ops::upgrade::LIST.op, features) {
+        return Err(Failure::new(ops::upgrade::LIST.op, format!("needs {p}")));
     }
     // The query outlasts the operation's own wait, which says why it gave up.
     let wait = UPGRADE.as_secs().to_string();
-    query_within(
+    query_bytes_within(
         ops::upgrade::IDLE,
         &[&wait],
         UPGRADE + Duration::from_secs(60),
     )?;
-    Ok(updates::parse(&query(ops::upgrade::LIST, &[])?))
+    query(ops::upgrade::LIST, &[])
 }
 
 fn check() -> ExitCode {
@@ -341,16 +342,12 @@ struct Answer {
 }
 
 impl Answer {
-    fn parse(out: &str) -> Answer {
-        let mut answer = Answer::default();
-        for line in out.lines() {
-            match line.split_once('\t') {
-                Some(("shown", handle)) => answer.shown = Some(handle.to_string()),
-                Some(("chosen", action)) => answer.open |= action == "open",
-                _ => answer.standing |= line == "standing",
-            }
+    fn take(&mut self, notice: Notice) {
+        match notice {
+            Notice::Shown(handle) => self.shown = Some(handle),
+            Notice::Chosen(action) => self.open |= action == "open",
+            Notice::Standing => self.standing = true,
         }
-        answer
     }
 
     /// What it leaves in the state: the updates it announced, and itself where it still stands.
@@ -417,7 +414,8 @@ fn notify(only_new: bool) -> ExitCode {
     // It waits for a click until the timer is due again, which then takes its place. The
     // operation stops waiting by itself, the limit catches one that does not.
     let every = settings.every();
-    let shown = run::query_lines(
+    let mut answer = Answer::default();
+    let shown = run::query_each(
         ops::desktop::NOTIFY,
         &[
             t("System update"),
@@ -433,13 +431,14 @@ fn notify(only_new: bool) -> ExitCode {
         ],
         every + Duration::from_secs(60),
         // Kept as soon as it shows, so the manager can close it while it waits.
-        |line| {
-            if let Some(handle) = Answer::parse(line).shown {
-                State::update(|s| s.notification = Some(handle));
+        |notice| {
+            if let Notice::Shown(handle) = &notice {
+                State::update(|s| s.notification = Some(handle.clone()));
             }
+            answer.take(notice);
         },
     );
-    let answer = shown.as_deref().map(Answer::parse);
+    let answer = shown.map(|()| answer);
     // Remembered only once shown, so one the desktop missed comes again.
     if let Ok(answer) = &answer {
         State::update(|s| answer.settle(s, now));
@@ -450,7 +449,7 @@ fn notify(only_new: bool) -> ExitCode {
                 .unwrap_or_default()
                 .display()
                 .to_string();
-            if let Err(f) = query(ops::desktop::OPEN, &[&exe, Target::Upgrade.id()]) {
+            if let Err(f) = query_bytes(ops::desktop::OPEN, &[&exe, Target::Upgrade.id()]) {
                 crate::warn!("notify: {}", f.detail);
             }
             ExitCode::SUCCESS

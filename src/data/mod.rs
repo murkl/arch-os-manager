@@ -1,5 +1,5 @@
-//! What the operations and the kernel print, read into values. Pure functions, tested against real
-//! output.
+//! The values the operations answer with, and what programs and the kernel print read into
+//! them. Pure functions, tested against real output.
 
 pub mod aur;
 pub mod cleanup;

@@ -1,8 +1,6 @@
-//! What the clean-up would remove, part by part, as cleanup.sh lists it.
+//! What the clean-up would remove, part by part.
 
-use serde::Deserialize;
-
-use super::parse_size;
+use serde::{Deserialize, Serialize};
 
 /// What the clean-up can remove, in the order it removes it. `cleanup run` takes each by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,7 +46,7 @@ impl Part {
 }
 
 /// A container engine as the plan found it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Engine {
     /// The images no container uses, and what pruning frees by the engine's own count.
     Ready {
@@ -64,8 +62,9 @@ pub enum Engine {
     Failed,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
+    /// Each part by what it removes, a package or a path, with its bytes.
     pub orphans: Vec<(String, u64)>,
     pub cache: Vec<(String, u64)>,
     pub aur: Vec<(String, u64)>,
@@ -108,64 +107,60 @@ struct PodmanUsage {
     raw_reclaimable: u64,
 }
 
-impl Plan {
-    pub fn parse(out: &str) -> Plan {
-        let mut plan = Plan::default();
-        let (mut docker, mut podman) = (Found::default(), Found::default());
-        for line in out.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            match f.as_slice() {
-                ["orphan", name, size] => plan.orphans.push((name.to_string(), parse_size(size))),
-                ["cache", path, bytes] => plan
-                    .cache
-                    .push((path.to_string(), bytes.parse().unwrap_or(0))),
-                ["aur", path, bytes] => plan
-                    .aur
-                    .push((path.to_string(), bytes.parse().unwrap_or(0))),
-                ["docker", state] => docker.state = Some(state.to_string()),
-                ["docker-df", json] => {
-                    docker.read(serde_json::from_str::<DockerUsage>(json).map(|u| {
-                        match u.r#type.as_str() {
-                            // Pruning the images, then the build cache.
-                            "Images" | "Build Cache" => {
-                                let size = u.reclaimable.split(" (").next().unwrap_or_default();
-                                decimal_size(size)
-                            }
-                            _ => Some(0),
-                        }
-                    }))
+impl Engine {
+    /// From what `docker system df --format json` answers, and the same with `--verbose`.
+    pub fn docker(usage: &str, images: &str) -> Engine {
+        let mut found = Found::default();
+        for line in usage.split('\n') {
+            found.read(serde_json::from_str::<DockerUsage>(line).map(|u| {
+                match u.r#type.as_str() {
+                    // Pruning the images, then the build cache.
+                    "Images" | "Build Cache" => {
+                        let size = u.reclaimable.split(" (").next().unwrap_or_default();
+                        decimal_size(size)
+                    }
+                    _ => Some(0),
                 }
-                ["docker-du", json] => match serde_json::from_str::<DockerImages>(json) {
-                    Ok(du) => docker.unused.extend(
-                        du.images
-                            .iter()
-                            .filter(|i| i.containers == "0")
-                            .map(|i| image(&i.repository, &i.tag, &i.id)),
-                    ),
-                    Err(_) => docker.broken = true,
-                },
-                ["podman", state] => podman.state = Some(state.to_string()),
-                ["podman-df", json] => {
-                    podman.read(serde_json::from_str::<PodmanUsage>(json).map(|u| {
-                        Some(if u.r#type == "Images" {
-                            u.raw_reclaimable
-                        } else {
-                            0
-                        })
-                    }))
-                }
-                ["podman-image", name, id] => {
-                    let (repository, tag) = name.rsplit_once(':').unwrap_or((name, "<none>"));
-                    podman.unused.push(image(repository, tag, id));
-                }
-                _ => {}
+            }));
+        }
+        for line in images.split('\n') {
+            match serde_json::from_str::<DockerImages>(line) {
+                Ok(du) => found.unused.extend(
+                    du.images
+                        .iter()
+                        .filter(|i| i.containers == "0")
+                        .map(|i| image(&i.repository, &i.tag, &i.id)),
+                ),
+                Err(_) => found.broken = true,
             }
         }
-        plan.docker = docker.engine();
-        plan.podman = podman.engine();
-        plan
+        found.engine()
     }
 
+    /// From what `podman system df --format '{{json .}}'` answers, and the images no container
+    /// uses, each as `repository:tag`, a tab and its id.
+    pub fn podman(usage: &str, images: &str) -> Engine {
+        let mut found = Found::default();
+        for line in usage.split('\n') {
+            found.read(serde_json::from_str::<PodmanUsage>(line).map(|u| {
+                Some(if u.r#type == "Images" {
+                    u.raw_reclaimable
+                } else {
+                    0
+                })
+            }));
+        }
+        for line in images.split('\n') {
+            if let [name, id] = line.split('\t').collect::<Vec<_>>()[..] {
+                let (repository, tag) = name.rsplit_once(':').unwrap_or((name, "<none>"));
+                found.unused.push(image(repository, tag, id));
+            }
+        }
+        found.engine()
+    }
+}
+
+impl Plan {
     /// The space a part frees, `None` where only the removal itself tells.
     pub fn bytes(&self, part: Part) -> Option<u64> {
         let sum = |v: &[(String, u64)]| v.iter().map(|(_, b)| b).sum();
@@ -223,10 +218,9 @@ impl Plan {
     }
 }
 
-/// What the plan said of one engine, until all of it is read.
+/// What an engine said of itself, until all of it is read.
 #[derive(Default)]
 struct Found {
-    state: Option<String>,
     unused: Vec<String>,
     bytes: u64,
     /// A size could not be read, so the sum is not known.
@@ -245,16 +239,14 @@ impl Found {
         }
     }
 
-    fn engine(self) -> Option<Engine> {
-        Some(match self.state?.as_str() {
-            "ready" if !self.broken => Engine::Ready {
-                unused: self.unused,
-                bytes: (!self.unknown).then_some(self.bytes),
-            },
-            "stopped" => Engine::Stopped,
-            "denied" => Engine::Denied,
-            _ => Engine::Failed,
-        })
+    fn engine(self) -> Engine {
+        if self.broken {
+            return Engine::Failed;
+        }
+        Engine::Ready {
+            unused: self.unused,
+            bytes: (!self.unknown).then_some(self.bytes),
+        }
     }
 }
 

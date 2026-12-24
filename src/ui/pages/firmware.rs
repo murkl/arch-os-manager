@@ -36,7 +36,7 @@ impl Page for FirmwarePage {
         let mut acts = Vec::new();
         if list.is_empty() {
             body.push(done(t("The firmware is up to date.")));
-            acts.push(recheck(ctx, ops::firmware::LIST));
+            acts.push(recheck(ctx, ops::firmware::LIST.op));
         } else {
             let pairs: Vec<_> = list.iter().map(|f| (&*f.current, &*f.new)).collect();
             let change = changes(&pairs, ctx.style.glyphs.arrow);

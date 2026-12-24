@@ -5,7 +5,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arch_update_dir, arg, read, tell, which};
-use super::{Area, Cx, Hint, Op, Operation, Result, aur, exit};
+use super::{Area, Cx, Hint, Op, Operation, Query, Result, aur, exit};
+use crate::data::features::{Features, Status};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -33,7 +34,7 @@ pub static AREA: Area = Area {
     )
 };
 
-pub const PROBE: Op = AREA.op("probe");
+pub const PROBE: Query<Features> = AREA.query("probe");
 pub const INSTALL: Op = AREA.op("install");
 pub const REMOVE: Op = AREA.op("remove");
 
@@ -229,34 +230,32 @@ impl Asked {
         }
     }
 
-    /// Its line, with the version where a package works. pacman names the package that provides
-    /// it, as paru-bin for paru.
-    fn told(&self, cx: &Cx) -> String {
+    /// Whether a fact holds, and how a package does, with the version where it works. pacman
+    /// names the package that provides it, as paru-bin for paru.
+    fn status(&self, cx: &Cx) -> Status {
         let package = match self {
-            Asked::Fact(fact) => {
-                let state = if (fact.holds)() { "ok" } else { "missing" };
-                return format!("@{}\t{state}", fact.name);
-            }
+            Asked::Fact(fact) if (fact.holds)() => return Status::Ok(String::new()),
+            Asked::Fact(_) => return Status::Missing,
             Asked::Package(package) => package,
         };
-        let name = package.name;
         match (package.probe)(cx) {
             Probed::Works => {
-                let (version, known) = cx.cmd("pacman", ["-Q", "--", name]).quiet().said();
+                let asked = ["-Q", "--", package.name];
+                let (version, known) = cx.cmd("pacman", asked).quiet().said();
                 let version = if known.is_ok() { &*version } else { "" };
                 let version = version
                     .split_once(' ')
                     .map_or(version, |(_, version)| version);
-                format!("{name}\tok\t{version}")
+                Status::Ok(version.to_string())
             }
-            Probed::Missing => format!("{name}\tmissing"),
-            Probed::Broken => format!("{name}\tbroken"),
+            Probed::Missing => Status::Missing,
+            Probed::Broken => Status::Broken,
         }
     }
 }
 
 /// Each argument is a package or `@name` for the fact of that name. All are asked at once, as
-/// some take a while to answer, and told in the order given.
+/// some take a while to answer, and the packages told in the order given.
 fn probe(cx: &mut Cx, args: &[String]) -> Result {
     let cx = &*cx;
     // A name that is neither ends here, as it would read as missing.
@@ -265,18 +264,28 @@ fn probe(cx: &mut Cx, args: &[String]) -> Result {
         let known = Asked::named(name).ok_or("neither a package nor a fact");
         asked.push(known.or_fail(name)?);
     }
-    let lines = std::thread::scope(|at_once| {
+    let found = std::thread::scope(|at_once| {
         let asked: Vec<_> = asked
             .iter()
-            .map(|asked| at_once.spawn(|| asked.told(cx)))
+            .map(|asked| at_once.spawn(|| asked.status(cx)))
             .collect();
-        let told = asked.into_iter().map(|asked| asked.join());
-        told.collect::<std::thread::Result<Vec<String>>>()
+        let found = asked.into_iter().map(|asked| asked.join());
+        found.collect::<std::thread::Result<Vec<Status>>>()
     });
-    for line in lines.map_err(|_| "panicked").or_fail("probe")? {
-        tell!("{line}");
+    let mut features = Features::default();
+    for (asked, status) in asked
+        .iter()
+        .zip(found.map_err(|_| "panicked").or_fail("probe")?)
+    {
+        match asked {
+            Asked::Package(package) => features.list.push((package.name.to_string(), status)),
+            Asked::Fact(fact) if matches!(status, Status::Ok(_)) => {
+                features.facts.insert(fact.name.to_string());
+            }
+            Asked::Fact(_) => {}
+        }
     }
-    Ok(())
+    PROBE.tell(&features)
 }
 
 /// The timer a package comes with, which is started with it and goes with it.

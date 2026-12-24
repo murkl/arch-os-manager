@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ops;
 use crate::ops::features::{FACTS, OPTIONAL, Optional};
 use crate::run::{Failure, query};
@@ -22,7 +24,7 @@ pub fn package(name: &str) -> Option<(&'static str, &'static Optional)> {
         .map(|(group, _, package)| (group, package))
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Status {
     /// Working, with the installed version where pacman knows it.
     Ok(String),
@@ -31,7 +33,7 @@ pub enum Status {
     Broken,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Features {
     pub list: Vec<(String, Status)>,
     /// The facts of the system that hold, such as a desktop.
@@ -45,30 +47,7 @@ impl Features {
             .chain(FACTS.iter().map(|fact| format!("@{}", fact.name)))
             .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(Features::parse(&query(ops::features::PROBE, &args)?))
-    }
-
-    pub fn parse(out: &str) -> Features {
-        let mut features = Features::default();
-        for line in out.lines() {
-            let mut f = line.split('\t');
-            let (Some(name), Some(status)) = (f.next(), f.next()) else {
-                continue;
-            };
-            if let Some(fact) = name.strip_prefix('@') {
-                if status == "ok" {
-                    features.facts.insert(fact.to_string());
-                }
-                continue;
-            }
-            let status = match status {
-                "ok" => Status::Ok(f.next().unwrap_or_default().to_string()),
-                "broken" => Status::Broken,
-                _ => Status::Missing,
-            };
-            features.list.push((name.to_string(), status));
-        }
-        features
+        query(ops::features::PROBE, &args)
     }
 
     /// Why something that needs a fact is not offered, untranslated, none while it holds.
@@ -135,12 +114,20 @@ mod tests {
 
     #[test]
     fn a_chosen_diff_tool_that_does_not_work_gives_way_to_the_first_that_does() {
-        let of = |out| Features::parse(out);
-        let all = of("meld\tbroken\nkdiff3\tok\nvim\tok");
+        let of = |list: &[(&str, Status)]| Features {
+            list: list
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.clone()))
+                .collect(),
+            ..Features::default()
+        };
+        let ok = Status::Ok(String::new());
+        let broken = ("meld", Status::Broken);
+        let all = of(&[broken.clone(), ("kdiff3", ok.clone()), ("vim", ok)]);
         assert_eq!(all.diff_tool(Some("vim")), Some("vim"));
         assert_eq!(all.diff_tool(None), Some("kdiff3"));
         assert_eq!(all.diff_tool(Some("meld")), Some("kdiff3"));
-        assert_eq!(of("meld\tbroken").diff_tool(Some("meld")), None);
+        assert_eq!(of(&[broken]).diff_tool(Some("meld")), None);
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::{Value, json};
+
 const PROGRAM: &str = env!("CARGO_BIN_EXE_system-manager");
 
 struct Sandbox {
@@ -228,6 +230,12 @@ impl Sandbox {
     }
 }
 
+/// What a query answered: the value of each line.
+fn told(out: &str) -> Vec<Value> {
+    let value = |line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    out.lines().map(value).collect()
+}
+
 /// An operation as the program runs it.
 fn as_program(op: &str) -> Vec<String> {
     let words = [PROGRAM, "op"].into_iter().chain(op.split(' '));
@@ -260,21 +268,19 @@ fn the_mirror_list_is_read_as_it_is() {
     let changed = std::fs::metadata("/etc/pacman.d/mirrorlist")
         .unwrap()
         .mtime();
-    let address = |line: &str| {
+    // Each server by its host, as the page lists them.
+    let host = |line: &str| {
         let named = line.trim_start().strip_prefix("Server")?.trim_start();
-        Some(format!(
-            "server\t{}\n",
-            named.strip_prefix('=')?.trim_start()
-        ))
+        let address = named.strip_prefix('=')?.trim_start();
+        let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+        rest.split('/').next().map(str::to_string)
     };
-    let servers: String = list.lines().filter_map(address).collect();
+    let servers: Vec<String> = list.lines().filter_map(host).collect();
+    let listed = |timer: bool| [json!({"changed": changed, "timer": timer, "servers": servers})];
     let asked = ["systemctl is-enabled --quiet reflector.timer"];
     sandbox.stand_in("systemctl", "exit 1");
     let off = sandbox.op("mirrors list", &[]);
-    assert_eq!(
-        off.out,
-        format!("changed\t{changed}\ntimer\toff\n{servers}")
-    );
+    assert_eq!(told(&off.out), listed(false));
     assert_eq!(
         (off.code, &off.calls[..]),
         (Some(0), &asked.map(str::to_string)[..])
@@ -282,7 +288,7 @@ fn the_mirror_list_is_read_as_it_is() {
     assert_eq!(off.events, NONE);
     sandbox.stand_in("systemctl", "exit 0");
     let on = sandbox.op("mirrors list", &[]);
-    assert_eq!(on.out, format!("changed\t{changed}\ntimer\ton\n{servers}"));
+    assert_eq!(told(&on.out), listed(true));
     assert_eq!(
         (on.code, &on.calls[..]),
         (Some(0), &asked.map(str::to_string)[..])
@@ -539,16 +545,39 @@ fn no_program_of_an_operation_holds_its_events_or_its_lock() {
 fn the_state_of_the_system_names_the_desktop_of_the_session() {
     let sandbox = Sandbox::new("system-state");
     sandbox.stand_in("pacman", "echo 'pacman 7.1.0-2'");
+    let read = |file: &str| std::fs::read_to_string(file).unwrap();
+    let (hostname, kernel) = (
+        read("/proc/sys/kernel/hostname"),
+        read("/proc/sys/kernel/osrelease"),
+    );
+    let stat = read("/proc/stat");
+    let booted = stat.lines().find_map(|line| line.strip_prefix("btime "));
+    let booted: i64 = booted.unwrap().trim().parse().unwrap();
+    // The one answer, without the pending restart, which is the machine's own.
+    let state = |outcome: &Outcome| {
+        let mut state = match &told(&outcome.out)[..] {
+            [state] => state.clone(),
+            _ => panic!("{}", outcome.out),
+        };
+        let pending = state.as_object_mut().unwrap().remove("reboot");
+        assert!(pending.unwrap().is_boolean(), "{}", outcome.out);
+        state
+    };
+    let with = |desktop: Option<&str>, session: Option<&str>| {
+        json!({
+            "hostname": hostname.trim_end(),
+            "kernel": kernel.trim_end(),
+            "booted": booted,
+            "pacman": "7.1.0-2",
+            "desktop": desktop,
+            "session": session,
+        })
+    };
     let plain = sandbox.op("system state", &[]);
     assert_eq!(plain.events, NONE);
     assert_eq!(plain.calls, ["pacman -Q pacman"]);
     assert_eq!(plain.code, Some(0));
-    assert!(
-        plain.out.contains("\npacman\t7.1.0-2\nreboot\t"),
-        "{}",
-        plain.out
-    );
-    assert!(plain.out.starts_with("hostname\t"), "{}", plain.out);
+    assert_eq!(state(&plain), with(None, None));
 
     let gnome = [
         ("XDG_CURRENT_DESKTOP", "GNOME"),
@@ -558,37 +587,28 @@ fn the_state_of_the_system_names_the_desktop_of_the_session() {
     assert_eq!(without.code, Some(0));
     assert_eq!(without.events, NONE);
     assert_eq!(without.calls, ["pacman -Q pacman"]);
-    assert!(
-        without.out.contains("\ndesktop\tGNOME\nsession\twayland\n"),
-        "{}",
-        without.out
-    );
+    assert_eq!(state(&without), with(Some("GNOME"), Some("wayland")));
     sandbox.stand_in("gnome-shell", "echo 'GNOME Shell 49.2'");
-    let with = sandbox.op("system state", &gnome);
-    assert_eq!(with.code, Some(0));
-    assert_eq!(with.events, NONE);
-    assert_eq!(with.calls, ["pacman -Q pacman", "gnome-shell --version"]);
-    assert!(with.out.contains("\ndesktop\tGNOME 49.2\n"), "{}", with.out);
+    let versioned = sandbox.op("system state", &gnome);
+    assert_eq!(versioned.code, Some(0));
+    assert_eq!(versioned.events, NONE);
+    assert_eq!(
+        versioned.calls,
+        ["pacman -Q pacman", "gnome-shell --version"]
+    );
+    assert_eq!(state(&versioned), with(Some("GNOME 49.2"), Some("wayland")));
     let other = sandbox.op("system state", &[("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")]);
     assert_eq!(other.code, Some(0));
     assert_eq!(other.events, NONE);
     assert_eq!(other.calls, ["pacman -Q pacman"]);
-    assert!(
-        other.out.contains("\ndesktop\tubuntu, GNOME\n"),
-        "{}",
-        other.out
-    );
+    assert_eq!(state(&other), with(Some("ubuntu, GNOME"), None));
 
     sandbox.stand_in("pacman", "exit 1");
     let failed = sandbox.op("system state", &[]);
     assert_eq!(failed.code, Some(1));
     assert_eq!(failed.calls, ["pacman -Q pacman"]);
     assert_eq!(failed.events, ["fail\t1"]);
-    let told = failed
-        .out
-        .lines()
-        .filter_map(|line| line.split('\t').next());
-    assert_eq!(told.collect::<Vec<_>>(), ["hostname", "kernel", "booted"]);
+    assert_eq!(failed.out, "");
 }
 
 #[test]
@@ -654,12 +674,21 @@ fn sudo_that_refused_a_password_takes_the_next() {
 #[test]
 fn the_log_and_the_restart_go_to_systemd() {
     let sandbox = Sandbox::new("system-log");
-    sandbox.stand_in("journalctl", r#"echo '{"MESSAGE":"it broke"}'"#);
+    // An entry without its time is none.
+    let entries = r#"echo '{"MESSAGE":"it broke"}'
+        echo '{"__REALTIME_TIMESTAMP":"1700000000000000","_COMM":"sshd","MESSAGE":"pid 42 broke"}'"#;
+    sandbox.stand_in("journalctl", entries);
     sandbox.stand_in("systemctl", "exit 0");
     let errors = sandbox.op("system errors", &[]);
     assert_eq!(errors.code, Some(0));
     assert_eq!(errors.events, NONE);
-    assert_eq!(errors.out, "{\"MESSAGE\":\"it broke\"}\n");
+    let entry = json!({
+        "time": 1700000000000000i64,
+        "ident": "sshd",
+        "message": "pid 42 broke",
+        "kind": "pid # broke",
+    });
+    assert_eq!(told(&errors.out), [json!([entry])]);
     let listed = "journalctl --boot --priority=3 --lines=500 --output=json --all --no-pager";
     assert_eq!(errors.calls, [listed]);
     let reboot = sandbox.op("system reboot", &[]);
@@ -678,7 +707,28 @@ fn firmware_with_nothing_to_update_is_no_failure() {
         none.calls,
         ["fwupdmgr get-updates --json --no-metadata-check --no-remote-check"]
     );
-    assert_eq!((none.code, &*none.out), (Some(0), "{}\n"));
+    assert_eq!((none.code, told(&none.out)), (Some(0), vec![json!([])]));
+    sandbox.stand_in("fwupdmgr", "exit 2");
+    let silent = sandbox.op("firmware list", &[]);
+    assert_eq!((silent.code, told(&silent.out)), (Some(0), vec![json!([])]));
+    // A device is listed with its first release, one without a release is not.
+    let devices = r#"{"Devices":[
+        {"Name":"UEFI","Version":"1.0","Releases":[
+            {"Version":"1.2","Summary":"Fixes"},{"Version":"1.1","Summary":"Older"}]},
+        {"Name":"SSD","Version":"3"}]}"#;
+    sandbox.stand_in("fwupdmgr", &format!("echo '{devices}'"));
+    let listed = sandbox.op("firmware list", &[]);
+    let update = json!({"device": "UEFI", "current": "1.0", "new": "1.2", "summary": "Fixes"});
+    assert_eq!(
+        (listed.code, told(&listed.out)),
+        (Some(0), vec![json!([update])])
+    );
+    assert_eq!(listed.events, NONE);
+    sandbox.stand_in("fwupdmgr", "echo 'no json'");
+    let unread = sandbox.op("firmware list", &[]);
+    assert_eq!((unread.code, &*unread.out), (Some(1), ""));
+    assert_eq!(unread.events, ["fail\t1"]);
+    assert!(unread.err.starts_with("fwupdmgr: "), "{}", unread.err);
     sandbox.stand_in("fwupdmgr", "exit 1");
     let unlisted = sandbox.op("firmware list", &[]);
     assert_eq!((unlisted.code, &*unlisted.out), (Some(1), ""));
@@ -736,21 +786,51 @@ fn firmware_with_nothing_to_update_is_no_failure() {
 #[test]
 fn services_are_listed_per_scope_and_changed_only_as_offered() {
     let sandbox = Sandbox::new("services");
-    let answers = r#"case "$*" in
+    // A unit without a file and a template are no services, a file never loaded is one.
+    let answers = r#"scope=system; if [ "$1" = --user ]; then scope=user; fi
+    case "$*" in
         *show*) printf 'gdm.service\n\n  dbus-broker.service\n' ;;
+        *list-unit-files*) echo '[{"unit_file":"gdm.service","state":"enabled"},
+            {"unit_file":"dbus-broker.service","state":"static"},
+            {"unit_file":"idle.service","state":"disabled"},
+            {"unit_file":"getty@.service","state":"enabled"}]' ;;
+        *list-units*) echo '[{"unit":"gdm.service","load":"loaded","active":"active",
+            "description":"Display of '"$scope"'"},
+            {"unit":"dbus-broker.service","load":"loaded","active":"failed","description":"Bus"},
+            {"unit":"gone.service","load":"not-found","active":"inactive","description":""}]' ;;
         *) echo "[\"$*\"]" ;;
     esac"#;
     sandbox.stand_in("systemctl", answers);
-    sandbox.stand_in("journalctl", "echo \"$*\"");
+    let entry = r#"printf '{"__REALTIME_TIMESTAMP":"7","_COMM":"unit","MESSAGE":"%s"}\n' "$1 $2""#;
+    sandbox.stand_in("journalctl", entry);
     sandbox.stand_in("sudo", "exit 0");
+    // Failed first, then running, each with the state of its file.
+    let listed = |user: bool| {
+        let service = |unit: &str, description: &str, active: &str, enabled: &str| {
+            json!({
+                "user": user,
+                "unit": unit,
+                "description": description,
+                "active": active,
+                "enabled": enabled,
+                "session": !user && unit != "idle.service",
+            })
+        };
+        let display = if user {
+            "Display of user"
+        } else {
+            "Display of system"
+        };
+        json!([
+            service("dbus-broker.service", "Bus", "failed", "static"),
+            service("gdm.service", display, "active", "enabled"),
+            service("idle.service", "", "", "disabled"),
+        ])
+    };
+    let logged =
+        |message: &str| json!([{"time": 7, "ident": "unit", "message": message, "kind": message}]);
     let system = sandbox.op("services list system", &[]);
-    assert_eq!(
-        system.out,
-        "units\t[\"list-units --type=service --all --output=json --no-pager\"]\n\
-         files\t[\"list-unit-files --type=service --output=json --no-pager\"]\n\
-         session\tgdm.service\n\
-         session\tdbus-broker.service\n"
-    );
+    assert_eq!(told(&system.out), [listed(false)]);
     assert_eq!(system.events, NONE);
     assert_eq!(
         system.calls,
@@ -761,11 +841,6 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
         ]
     );
     assert_eq!(system.code, Some(0));
-    assert!(
-        system
-            .out
-            .ends_with("session\tgdm.service\nsession\tdbus-broker.service\n")
-    );
     let user = sandbox.op("services list user", &[]);
     assert_eq!(user.code, Some(0));
     assert_eq!(user.events, NONE);
@@ -776,11 +851,7 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
             "systemctl --user list-unit-files --type=service --output=json --no-pager"
         ]
     );
-    assert_eq!(
-        user.out,
-        "units\t[\"--user list-units --type=service --all --output=json --no-pager\"]\n\
-         files\t[\"--user list-unit-files --type=service --output=json --no-pager\"]\n"
-    );
+    assert_eq!(told(&user.out), [listed(true)]);
     let unasked = sandbox.op("services list", &[]);
     assert_eq!((unasked.code, &*unasked.out), (Some(1), ""));
     assert_eq!(unasked.calls, NONE);
@@ -793,10 +864,7 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
         log.calls,
         ["journalctl --user-unit pipewire.service -n 30 --output=json --all --no-pager"]
     );
-    assert_eq!(
-        log.out,
-        "--user-unit pipewire.service -n 30 --output=json --all --no-pager\n"
-    );
+    assert_eq!(told(&log.out), [logged("--user-unit pipewire.service")]);
     let log = sandbox.op("services log system sshd.service", &[]);
     assert_eq!(log.code, Some(0));
     assert_eq!(log.events, NONE);
@@ -804,10 +872,7 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
         log.calls,
         ["journalctl --unit sshd.service -n 30 --output=json --all --no-pager"]
     );
-    assert_eq!(
-        log.out,
-        "--unit sshd.service -n 30 --output=json --all --no-pager\n"
-    );
+    assert_eq!(told(&log.out), [logged("--unit sshd.service")]);
 
     let stopped = sandbox.op("services system stop sshd.service", RUN);
     assert_eq!((stopped.code, &*stopped.out), (Some(0), ""));
@@ -842,6 +907,16 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
         );
         assert!(refused.calls.is_empty(), "{:?}", refused.calls);
     }
+}
+
+/// What a plan of the clean-up answers, with nothing in a part that `parts` does not name.
+fn planned(parts: Value) -> Vec<Value> {
+    let mut plan = json!({"orphans": [], "cache": [], "aur": [], "docker": null, "podman": null});
+    for (part, found) in parts.as_object().unwrap() {
+        assert!(plan.get(part).is_some(), "{part}");
+        plan[part] = found.clone();
+    }
+    vec![plan]
 }
 
 /// pacman with two orphans and one other package installed.
@@ -884,12 +959,13 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     sandbox.stand_in("pacman-conf", "exit 0");
     let none = sandbox.op("cleanup plan", &[]);
     assert_eq!(none.events, NONE);
-    assert_eq!((none.code, &*none.out, &*none.err), (Some(0), "", ""));
+    assert_eq!((none.code, &*none.err), (Some(0), ""));
+    assert_eq!(told(&none.out), planned(json!({})));
     assert_eq!(none.calls, ["pacman -Qdtq", "pacman-conf CacheDir"]);
     // A list it could not get is none, and no failure.
     sandbox.stand_in("pacman-conf", "exit 1");
     let unlisted = sandbox.op("cleanup plan", &[]);
-    assert_eq!(unlisted.out, "");
+    assert_eq!(told(&unlisted.out), planned(json!({})));
     assert_eq!(unlisted.events, NONE);
     assert_eq!(unlisted.calls, ["pacman -Qdtq", "pacman-conf CacheDir"]);
     assert_eq!((unlisted.code, unlisted.events.len()), (Some(0), 0));
@@ -913,14 +989,18 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     } else {
         15
     };
-    assert_eq!(
-        plan.out,
-        format!(
-            "orphan\tlib-a\t1.50 MiB\norphan\tlib-b\t12.00 KiB\n\
-             cache\t{dir}/pkg/a-1.pkg.tar.zst\t3\ncache\t{dir}/pkg/b-1.pkg.tar.zst\t5\n\
-             aur\t{dir}/home/.cache/paru/clone/old\t{old}\naur\t{dir}/home/.cache/yay/gone\t0\n"
-        )
-    );
+    // 1.50 MiB and 12.00 KiB as bytes.
+    let sized = |cache: &str| {
+        planned(json!({
+            "orphans": [["lib-a", 1572864], ["lib-b", 12288]],
+            "cache": [
+                [format!("{dir}/pkg/a-1.pkg.tar.zst"), 3],
+                [format!("{dir}/pkg/b-1.pkg.tar.zst"), 5],
+            ],
+            "aur": [[format!("{cache}paru/clone/old"), old], [format!("{cache}yay/gone"), 0]],
+        }))
+    };
+    assert_eq!(told(&plan.out), sized(&format!("{dir}/home/.cache/")));
     let listed = format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg");
     assert_eq!(
         plan.calls,
@@ -936,10 +1016,7 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     );
     let elsewhere = format!("{dir}/home/.cache/");
     let moved = sandbox.op("cleanup plan", &[("XDG_CACHE_HOME", &elsewhere)]);
-    assert_eq!(
-        moved.out,
-        plan.out.replace("/home/.cache/", "/home/.cache//")
-    );
+    assert_eq!(told(&moved.out), sized(&format!("{elsewhere}/")));
     assert_eq!(moved.code, Some(0));
     assert_eq!(moved.events, NONE);
     assert_eq!(
@@ -955,13 +1032,6 @@ fn the_plan_sizes_orphans_cache_and_builds() {
             "pacman -Qq",
             "pacman-conf DBPath"
         ]
-    );
-    assert!(
-        moved
-            .out
-            .ends_with(&format!("\naur\t{elsewhere}/yay/gone\t0\n")),
-        "{}",
-        moved.out
     );
 }
 
@@ -986,7 +1056,7 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
     sandbox.stand_in("pacman", broken);
     let partial = sandbox.op("cleanup plan", &[]);
     assert_eq!(partial.code, Some(1));
-    assert_eq!(partial.out, "orphan\tlib-a\t1.50 MiB\n");
+    assert_eq!(partial.out, "");
     assert_eq!(partial.events, ["fail\t3"]);
     assert_eq!(partial.calls, ["pacman -Qdtq", "pacman -Qi -- lib-a"]);
 
@@ -1051,8 +1121,14 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     sandbox.stand_in("pacman-conf", "exit 0");
     let usage = r#"case "$*" in
         --version) echo 'Docker version 29' ;;
-        *--verbose*) echo '{"Images":[]}' ;;
-        *) printf '%s\n' '{"Type":"Images"}' '{"Type":"Build Cache"}' ;;
+        *--verbose*) printf '%s' '{"Images":[' \
+            '{"Repository":"a","Tag":"b","ID":"sha256:1","Containers":"0"},' \
+            '{"Repository":"used","Tag":"1","ID":"sha256:2","Containers":"2"},' \
+            '{"Repository":"<none>","Tag":"<none>","ID":"sha256:0123456789abcdef","Containers":"0"},' \
+            '{"Repository":"untagged","Tag":"<none>","ID":"sha256:3","Containers":"0"}]}' ;;
+        *) printf '%s\n' '{"Type":"Images","Reclaimable":"1.5GB (50%)"}' \
+            '{"Type":"Containers","Reclaimable":"7MB (1%)"}' \
+            '{"Type":"Build Cache","Reclaimable":"500MB"}' ;;
     esac"#;
     sandbox.stand_in("docker", usage);
     let unit = |active: &str, socket: &str| {
@@ -1070,14 +1146,14 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     sandbox.stand_in("systemctl", "exit 1");
     let none = sandbox.op("cleanup plan", &[]);
     assert_eq!(none.events, NONE);
-    assert_eq!((none.code, &*none.out), (Some(0), ""));
+    assert_eq!((none.code, told(&none.out)), (Some(0), planned(json!({}))));
     assert_eq!(none.calls, with(&["systemctl cat docker.service"]));
 
     unit("exit 3", "exit 9");
     let stopped = sandbox.op("cleanup plan", &[]);
     assert_eq!(stopped.code, Some(0));
     assert_eq!(stopped.events, NONE);
-    assert_eq!(stopped.out, "docker\tstopped\n");
+    assert_eq!(told(&stopped.out), planned(json!({"docker": "Stopped"})));
     let active = "systemctl is-active --quiet docker.service";
     assert_eq!(
         stopped.calls,
@@ -1099,7 +1175,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     );
     assert_eq!(denied.code, Some(0));
     assert_eq!(denied.events, NONE);
-    assert_eq!(denied.out, "docker\tdenied\n");
+    assert_eq!(told(&denied.out), planned(json!({"docker": "Denied"})));
     let listens = "systemctl show --property=Listen --value docker.socket";
     assert_eq!(denied.calls[5], listens, "{:?}", denied.calls);
     assert_eq!(denied.calls.len(), 6);
@@ -1141,10 +1217,11 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
             "systemctl show --property=Listen --value docker.socket"
         ]
     );
+    // The images no container uses, and what the images and the build cache free.
+    let unused = json!({"unused": ["a:b", "0123456789ab", "untagged"], "bytes": 2000000000});
     assert_eq!(
-        ready.out,
-        "docker\tready\ndocker-df\t{\"Type\":\"Images\"}\ndocker-df\t{\"Type\":\"Build Cache\"}\n\
-         docker-du\t{\"Images\":[]}\n"
+        told(&ready.out),
+        planned(json!({"docker": {"Ready": unused}}))
     );
     let df = format!("docker --host unix://{socket} system df");
     assert_eq!(
@@ -1157,7 +1234,8 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     );
     assert_eq!((ready.calls.len(), &*ready.err), (8, ""));
 
-    for failing in ["*--verbose*", "*system*"] {
+    // An answer that cannot be read is as good as none.
+    for failing in ["*--verbose*", "*system*", "*never*"] {
         let fails = format!(r#"case "$*" in {failing}) exit 1 ;; esac; echo '{{}}'"#);
         sandbox.stand_in("docker", &fails);
         let failed = sandbox.op_at_once("cleanup plan", &[]);
@@ -1177,7 +1255,10 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
                 "systemctl show --property=Listen --value docker.socket"
             ]
         );
-        assert_eq!((failed.code, &*failed.out), (Some(0), "docker\tfailed\n"));
+        assert_eq!(
+            (failed.code, told(&failed.out)),
+            (Some(0), planned(json!({"docker": "Failed"})))
+        );
     }
 }
 
@@ -1188,7 +1269,8 @@ fn the_plan_lists_the_unused_images_of_podman() {
     sandbox.stand_in("pacman-conf", "exit 0");
     let storage = |images: &str| {
         let answers = r#"case "$1" in
-            system) printf '%s\n' '{"Type":"Images"}' '{"Type":"Containers"}' ;;
+            system) printf '%s\n' '{"Type":"Images","RawReclaimable":100}' \
+                '{"Type":"Containers","RawReclaimable":7}' ;;
             images) IMAGES ;;
         esac"#;
         sandbox.stand_in("podman", &answers.replace("IMAGES", images));
@@ -1218,11 +1300,9 @@ fn the_plan_lists_the_unused_images_of_podman() {
             "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
         ]
     );
-    assert_eq!(
-        ready.out,
-        "podman\tready\npodman-df\t{\"Type\":\"Images\"}\npodman-df\t{\"Type\":\"Containers\"}\n\
-         podman-image\ta:b\t123\npodman-image\t<none>:<none>\t456\n"
-    );
+    let found =
+        |unused: Value| planned(json!({"podman": {"Ready": {"unused": unused, "bytes": 100}}}));
+    assert_eq!(told(&ready.out), found(json!(["a:b", "456"])));
     let (images, each) = (
         "podman images --filter containers=false --format",
         r#"{{.Repository}}:{{.Tag}}{{"\t"}}{{.ID}}"#,
@@ -1258,10 +1338,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
             "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
         ]
     );
-    assert_eq!(
-        unused.out,
-        "podman\tready\npodman-df\t{\"Type\":\"Images\"}\npodman-df\t{\"Type\":\"Containers\"}\n"
-    );
+    assert_eq!(told(&unused.out), found(json!([])));
 
     storage("exit 125");
     let failed = sandbox.op("cleanup plan", &[]);
@@ -1276,7 +1353,8 @@ fn the_plan_lists_the_unused_images_of_podman() {
             "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
         ]
     );
-    assert_eq!((failed.code, &*failed.out), (Some(0), "podman\tfailed\n"));
+    let unasked = planned(json!({"podman": "Failed"}));
+    assert_eq!((failed.code, told(&failed.out)), (Some(0), unasked.clone()));
     sandbox.stand_in("podman", r#"if [ "$1" = system ]; then exit 125; fi"#);
     let failed = sandbox.op("cleanup plan", &[]);
     assert_eq!(
@@ -1290,7 +1368,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
     );
     assert_eq!(failed.code, Some(0));
     assert_eq!(failed.events, NONE);
-    assert_eq!(&*failed.out, "podman\tfailed\n");
+    assert_eq!(told(&failed.out), unasked);
     assert_eq!(failed.calls.len(), 4, "{:?}", failed.calls);
 }
 
@@ -1765,10 +1843,13 @@ fn configuration_updates_are_listed_and_compared() {
     let listed = sandbox.op("pacnew list", &[]);
     assert_eq!(listed.events, NONE);
     assert_eq!(
-        (listed.code, &*listed.out),
-        (Some(0), "/etc/a.pacnew\n/etc/b.pacsave\n")
+        (listed.code, told(&listed.out)),
+        (Some(0), vec![json!(["/etc/a.pacnew", "/etc/b.pacsave"])])
     );
     assert_eq!(listed.calls, ["pacdiff --output"]);
+    sandbox.stand_in("pacdiff", "exit 0");
+    let none = sandbox.op("pacnew list", &[]);
+    assert_eq!((none.code, told(&none.out)), (Some(0), vec![json!([])]));
     sandbox.stand_in("pacdiff", "exit 3");
     let failed = sandbox.op("pacnew list", &[]);
     assert_eq!((failed.code, &*failed.out), (Some(1), ""));
@@ -2989,19 +3070,22 @@ fn a_notification_tells_its_handle_and_what_was_chosen() {
     };
     let button = sent("--action=open=Update ");
     let usual = [ASKED[0], ASKED[1], &button];
+    let shown = |id: u32| json!({"Shown": format!("bus1 :1.42 {id}")});
+    let chosen = |action: &str| json!({"Chosen": action});
+    let open = chosen("open");
 
     sandbox.stand_in("timeout", "echo 17 >&4; echo open");
     let opened = notify("Update");
     assert_eq!(
-        (opened.code, &*opened.out),
-        (Some(0), "shown\tbus1 :1.42 17\nchosen\topen\n")
+        (opened.code, told(&opened.out)),
+        (Some(0), vec![shown(17), open.clone()])
     );
     assert_eq!(opened.calls, usual);
     assert_eq!(opened.events, NONE);
     let plain = notify("");
     assert_eq!(
-        (plain.code, &*plain.out),
-        (Some(0), "shown\tbus1 :1.42 17\nchosen\topen\n")
+        (plain.code, told(&plain.out)),
+        (Some(0), vec![shown(17), open.clone()])
     );
     assert_eq!(plain.calls, [ASKED[0], ASKED[1], &sent("")]);
     assert_eq!(plain.events, NONE);
@@ -3009,8 +3093,8 @@ fn a_notification_tells_its_handle_and_what_was_chosen() {
     sandbox.stand_in("timeout", "echo ' 18 ' >&4; exit 124");
     let standing = notify("Update");
     assert_eq!(
-        (standing.code, &*standing.out),
-        (Some(0), "shown\tbus1 :1.42 18\nstanding\n")
+        (standing.code, told(&standing.out)),
+        (Some(0), vec![shown(18), json!("Standing")])
     );
     assert_eq!(standing.calls, usual);
     assert_eq!(standing.events, NONE);
@@ -3019,8 +3103,8 @@ fn a_notification_tells_its_handle_and_what_was_chosen() {
     sandbox.stand_in("timeout", r"printf 'open\n  spaced\t\n\nlast'");
     let several = notify("Update");
     assert_eq!(
-        several.out,
-        "chosen\topen\nchosen\tspaced\nchosen\t\nchosen\tlast\n"
+        told(&several.out),
+        [&open, &chosen("spaced"), &chosen(""), &chosen("last")].map(Value::clone)
     );
     assert_eq!(
         (several.code, &several.calls[..]),
@@ -3028,30 +3112,31 @@ fn a_notification_tells_its_handle_and_what_was_chosen() {
     );
     assert_eq!(several.events, NONE);
     // An outcome that shows no handle and fails nothing, with what was chosen.
-    let chose = |outcome: Outcome, chosen: &str, why: &str| {
-        assert_eq!((outcome.code, &*outcome.out), (Some(0), chosen), "{why}");
+    let chose = |outcome: Outcome, chosen: &[&Value], why: &str| {
+        let answered: Vec<Value> = chosen.iter().map(|value| (*value).clone()).collect();
+        assert_eq!(
+            (outcome.code, told(&outcome.out)),
+            (Some(0), answered),
+            "{why}"
+        );
         assert_eq!(outcome.events, NONE, "{why}");
         outcome.calls
     };
     sandbox.stand_in("timeout", r"printf 'open\n \t'");
-    assert_eq!(chose(notify("Update"), "chosen\topen\n", "blank"), usual);
+    assert_eq!(chose(notify("Update"), &[&open], "blank"), usual);
     sandbox.stand_in("timeout", "exit 0");
-    assert_eq!(chose(notify("Update"), "", "nothing"), usual);
+    assert_eq!(chose(notify("Update"), &[], "nothing"), usual);
 
     for no_id in ["echo soon >&4", "echo 1a >&4", "echo >&4"] {
         sandbox.stand_in("timeout", &format!("{no_id}; echo open"));
-        assert_eq!(chose(notify("Update"), "chosen\topen\n", no_id), usual);
+        assert_eq!(chose(notify("Update"), &[&open], no_id), usual);
     }
 
     sandbox.stand_in("timeout", "echo 19 >&4; echo open; exit 1");
     let failed = notify("Update");
     assert_eq!(
-        (failed.code, &*failed.out, &failed.events[..]),
-        (
-            Some(1),
-            "shown\tbus1 :1.42 19\n",
-            &["fail\t1".to_string()][..]
-        )
+        (failed.code, told(&failed.out), &failed.events[..]),
+        (Some(1), vec![shown(19)], &["fail\t1".to_string()][..])
     );
     assert_eq!(failed.calls, usual);
 
@@ -3062,9 +3147,9 @@ fn a_notification_tells_its_handle_and_what_was_chosen() {
         r#"case "$*" in *GetNameOwner*) exit 1 ;; esac; echo 's "bus1"'"#,
     );
     let unnamed = notify("Update");
-    assert_eq!(chose(unnamed, "chosen\topen\n", "no server"), usual);
+    assert_eq!(chose(unnamed, &[&open], "no server"), usual);
     sandbox.stand_in("busctl", "exit 1");
-    let unreached = chose(notify("Update"), "chosen\topen\n", "no bus");
+    let unreached = chose(notify("Update"), &[&open], "no bus");
     assert_eq!(unreached, [ASKED[0], &button]);
 }
 
@@ -3080,13 +3165,13 @@ fn a_notification_takes_the_place_of_the_one_standing() {
         assert_eq!(sandbox.tree(), []);
         outcome
     };
-    let standing = "shown\tbus1 :1.42 17\nstanding\n";
+    let standing = [json!({"Shown": "bus1 :1.42 17"}), json!("Standing")];
     let sent = "timeout 5 notify-send --app-name=System Manager \
                 --icon=/usr/share/pixmaps/archlinux-logo.svg \
                 --hint=string:desktop-entry:system-manager --wait --id-fd=4 -- Title Text";
 
     let replaced = notify("bus1 :1.42 16");
-    assert_eq!(replaced.out, standing);
+    assert_eq!(told(&replaced.out), standing);
     assert_eq!(
         replaced.calls,
         [ASKED[0], ASKED[1], &closed("16"), ASKED[0], ASKED[1], sent]
@@ -3095,21 +3180,19 @@ fn a_notification_takes_the_place_of_the_one_standing() {
     for gone in ["bus1 :1.7 16", "bus0 :1.42 16", "16"] {
         let fresh = notify(gone);
         assert_eq!(fresh.calls, [ASKED[0], ASKED[1], ASKED[0], ASKED[1], sent]);
-        assert_eq!(fresh.out, standing, "{gone}");
+        assert_eq!(told(&fresh.out), standing, "{gone}");
     }
     let first = notify("");
     assert_eq!(first.calls, [ASKED[0], ASKED[1], sent]);
-    assert_eq!(first.out, standing);
+    assert_eq!(told(&first.out), standing);
 
-    // The specification answers the close of one already gone with an error.
+    // The specification answers the close of one already gone with an error, and whatever
+    // the call prints is no part of the answer.
     let refuses =
         format!("{SERVER}\ncase \"$*\" in *CloseNotification*) echo gone; exit 1 ;; esac");
     sandbox.stand_in("busctl", &refuses);
     let after = notify("bus1 :1.42 16");
-    assert_eq!(
-        (after.code, &*after.out),
-        (Some(0), "gone\nshown\tbus1 :1.42 17\nstanding\n")
-    );
+    assert_eq!((after.code, told(&after.out)), (Some(0), standing.to_vec()));
     assert_eq!(after.calls, replaced.calls);
 }
 
@@ -3143,11 +3226,11 @@ fn a_notification_tells_its_handle_while_it_still_waits() {
     let mut out = std::io::BufReader::new(shown.stdout.take().unwrap());
     let mut handle = String::new();
     out.read_line(&mut handle).unwrap();
-    assert_eq!(handle, "shown\tbus1 :1.42 17\n");
+    assert_eq!(handle, "{\"Shown\":\"bus1 :1.42 17\"}\n");
     sandbox.file("seen", "");
     let mut chosen = String::new();
     out.read_to_string(&mut chosen).unwrap();
-    assert_eq!(chosen, "chosen\tseen\n");
+    assert_eq!(chosen, "{\"Chosen\":\"seen\"}\n");
     assert_eq!(shown.wait().unwrap().code(), Some(0));
 }
 
@@ -3317,40 +3400,52 @@ fn the_installed_packages_come_as_three_lists() {
         sandbox.stand_in("pacman", &answers.replace("FOREIGN", foreign));
         sandbox.op_at_once("packages installed", &[])
     };
-    let all = r"printf '%s\n' 'a 1.0-1' 'b 2:1.0-3' 'c d e'";
-    let pkg = "pkg\ta\t1.0-1\npkg\tb\t2:1.0-3\npkg\tc\td e\n";
+    // By name, whatever the order pacman lists them in.
+    let all = r"printf '%s\n' 'b 2:1.0-3' 'a 1.0-1' 'c d e'";
+    let packages = |explicit: &str, foreign: &[&str]| {
+        let package = |name: &str, version: &str| {
+            json!({
+                "name": name,
+                "version": version,
+                "explicit": name == explicit,
+                "foreign": foreign.contains(&name),
+            })
+        };
+        vec![json!([
+            package("a", "1.0-1"),
+            package("b", "2:1.0-3"),
+            package("c", "d e"),
+        ])]
+    };
     let listed = lists(all, "echo a", "echo b; echo c");
     assert_eq!((listed.code, &*listed.err), (Some(0), ""));
-    assert_eq!(
-        listed.out,
-        format!("{pkg}explicit\ta\nforeign\tb\nforeign\tc\n")
-    );
+    assert_eq!(told(&listed.out), packages("a", &["b", "c"]));
     assert_eq!(listed.calls, ["pacman -Q", "pacman -Qqe", "pacman -Qqm"]);
     assert_eq!(listed.events, NONE);
 
     // pacman ends with 1 when a list is empty.
     let alone = lists(all, "exit 1", "exit 1");
-    assert_eq!((alone.code, &*alone.out), (Some(0), pkg));
+    assert_eq!((alone.code, told(&alone.out)), (Some(0), packages("", &[])));
     assert_eq!(
         (&alone.calls, &alone.events),
         (&listed.calls, &listed.events)
     );
     let none = lists("true", "exit 1", "exit 1");
-    assert_eq!((none.code, &*none.out), (Some(0), ""));
+    assert_eq!((none.code, told(&none.out)), (Some(0), vec![json!([])]));
     assert_eq!((&none.calls, &none.events), (&listed.calls, &listed.events));
 
     let failed = lists("echo 'a 1-1'; exit 3", "echo a", "echo b");
-    assert_eq!((failed.code, &*failed.out), (Some(1), "pkg\ta\t1-1\n"));
+    assert_eq!((failed.code, &*failed.out), (Some(1), ""));
     assert_eq!(failed.events, ["fail\t3"]);
     assert_eq!(failed.calls, ["pacman -Q", "pacman -Qqm"]);
 
     let failed = lists(all, "echo a; exit 2", "echo b");
-    assert_eq!(failed.out, format!("{pkg}explicit\ta\n"));
+    assert_eq!(failed.out, "");
     assert_eq!(failed.events, ["fail\t2"]);
     assert_eq!((failed.code, &failed.calls), (Some(1), &listed.calls));
 
     let failed = lists(all, "echo a", "echo b; exit 4");
-    assert_eq!(failed.out, format!("{pkg}explicit\ta\n"));
+    assert_eq!(failed.out, "");
     assert_eq!(failed.events, ["fail\t4"]);
     assert_eq!((failed.code, &failed.calls), (Some(1), &listed.calls));
 }
@@ -3358,13 +3453,25 @@ fn the_installed_packages_come_as_three_lists() {
 #[test]
 fn a_search_that_finds_nothing_is_no_failure() {
     let sandbox = Sandbox::new("packages-search");
-    sandbox.stand_in("pacman", "echo 'core/foo 1.0-1'; echo '    Foo'");
+    let matches = "echo 'core/foo 1.0-1'; echo '    Foo'; echo '    for all'
+        echo 'extra/bar 2:3-4 (group) [installed: 2:3-3]'; echo '    Bar'";
+    sandbox.stand_in("pacman", matches);
     let found = sandbox.op_of("packages search", &["^fo+ bar$"], TRACED);
     assert_eq!(sandbox.tree(), []);
-    assert_eq!(
-        (found.code, &*found.out),
-        (Some(0), "core/foo 1.0-1\n    Foo\n")
-    );
+    let package = |repo: &str, name: &str, version: &str, description: &str| {
+        json!({
+            "repo": repo,
+            "name": name,
+            "version": version,
+            "description": description,
+            "installed": name == "bar",
+        })
+    };
+    let listed = json!([
+        package("core", "foo", "1.0-1", "Foo for all"),
+        package("extra", "bar", "2:3-4", "Bar"),
+    ]);
+    assert_eq!((found.code, told(&found.out)), (Some(0), vec![listed]));
     assert_eq!(found.calls, ["pacman -Ss -- ^fo+ bar$"]);
     assert_eq!(found.events, ["cmd\tpacman -Ss -- '^fo+ bar$'"]);
 
@@ -3373,8 +3480,8 @@ fn a_search_that_finds_nothing_is_no_failure() {
     assert_eq!(nothing.events, NONE);
     assert_eq!(nothing.calls, ["pacman -Ss -- foo"]);
     assert_eq!(
-        (nothing.code, &*nothing.out, nothing.events.len()),
-        (Some(0), "", 0)
+        (nothing.code, told(&nothing.out), nothing.events.len()),
+        (Some(0), vec![json!([])], 0)
     );
     sandbox.stand_in("pacman", "exit 2");
     let failed = sandbox.op("packages search foo", &[]);
@@ -3398,12 +3505,32 @@ fn a_search_that_finds_nothing_is_no_failure() {
 fn the_aur_is_asked_a_hundred_names_at_a_time() {
     let sandbox = Sandbox::new("packages-aur");
     let rpc = "https://aur.archlinux.org/rpc/";
-    sandbox.stand_in("curl", r#"printf '{"resultcount":0}'"#);
+    // An answer with one package, named after the last field of the request.
+    let answers = r#"asked="${@: -2:1}"
+        printf '{"type":"multiinfo","results":[{"Name":"%s","PackageBase":"base","Version":"1-1"}]}' "${asked#*=}""#;
+    sandbox.stand_in("curl", answers);
+    let package = |name: &str| {
+        json!({
+            "Name": name,
+            "PackageBase": "base",
+            "Version": "1-1",
+            "Description": null,
+            "URL": null,
+            "NumVotes": 0,
+            "Popularity": 0.0,
+            "OutOfDate": null,
+            "Maintainer": null,
+            "LastModified": 0,
+            "Depends": null,
+            "MakeDepends": null,
+            "CheckDepends": null,
+        })
+    };
     let found = sandbox.op_of("packages aur-search", &["foo bar"], TRACED);
     assert_eq!(sandbox.tree(), []);
     assert_eq!(
-        (found.code, &*found.out),
-        (Some(0), "{\"resultcount\":0}\n")
+        (found.code, told(&found.out)),
+        (Some(0), vec![json!([package("foo bar")])])
     );
     let search = "-G --data-urlencode v=5 --data-urlencode type=search \
                   --data-urlencode by=name-desc --data-urlencode";
@@ -3415,10 +3542,10 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
 
     let names: Vec<String> = (0..201).map(|n| format!("p{n}")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let told = sandbox.op_of("packages aur-info", &names, &[]);
-    assert_eq!(told.events, NONE);
+    let asked = sandbox.op_of("packages aur-info", &names, &[]);
+    assert_eq!(asked.events, NONE);
     assert_eq!(
-        told.calls,
+        asked.calls,
         [
             "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p0 --data-urlencode arg[]=p1 --data-urlencode arg[]=p2 --data-urlencode arg[]=p3 --data-urlencode arg[]=p4 --data-urlencode arg[]=p5 --data-urlencode arg[]=p6 --data-urlencode arg[]=p7 --data-urlencode arg[]=p8 --data-urlencode arg[]=p9 --data-urlencode arg[]=p10 --data-urlencode arg[]=p11 --data-urlencode arg[]=p12 --data-urlencode arg[]=p13 --data-urlencode arg[]=p14 --data-urlencode arg[]=p15 --data-urlencode arg[]=p16 --data-urlencode arg[]=p17 --data-urlencode arg[]=p18 --data-urlencode arg[]=p19 --data-urlencode arg[]=p20 --data-urlencode arg[]=p21 --data-urlencode arg[]=p22 --data-urlencode arg[]=p23 --data-urlencode arg[]=p24 --data-urlencode arg[]=p25 --data-urlencode arg[]=p26 --data-urlencode arg[]=p27 --data-urlencode arg[]=p28 --data-urlencode arg[]=p29 --data-urlencode arg[]=p30 --data-urlencode arg[]=p31 --data-urlencode arg[]=p32 --data-urlencode arg[]=p33 --data-urlencode arg[]=p34 --data-urlencode arg[]=p35 --data-urlencode arg[]=p36 --data-urlencode arg[]=p37 --data-urlencode arg[]=p38 --data-urlencode arg[]=p39 --data-urlencode arg[]=p40 --data-urlencode arg[]=p41 --data-urlencode arg[]=p42 --data-urlencode arg[]=p43 --data-urlencode arg[]=p44 --data-urlencode arg[]=p45 --data-urlencode arg[]=p46 --data-urlencode arg[]=p47 --data-urlencode arg[]=p48 --data-urlencode arg[]=p49 --data-urlencode arg[]=p50 --data-urlencode arg[]=p51 --data-urlencode arg[]=p52 --data-urlencode arg[]=p53 --data-urlencode arg[]=p54 --data-urlencode arg[]=p55 --data-urlencode arg[]=p56 --data-urlencode arg[]=p57 --data-urlencode arg[]=p58 --data-urlencode arg[]=p59 --data-urlencode arg[]=p60 --data-urlencode arg[]=p61 --data-urlencode arg[]=p62 --data-urlencode arg[]=p63 --data-urlencode arg[]=p64 --data-urlencode arg[]=p65 --data-urlencode arg[]=p66 --data-urlencode arg[]=p67 --data-urlencode arg[]=p68 --data-urlencode arg[]=p69 --data-urlencode arg[]=p70 --data-urlencode arg[]=p71 --data-urlencode arg[]=p72 --data-urlencode arg[]=p73 --data-urlencode arg[]=p74 --data-urlencode arg[]=p75 --data-urlencode arg[]=p76 --data-urlencode arg[]=p77 --data-urlencode arg[]=p78 --data-urlencode arg[]=p79 --data-urlencode arg[]=p80 --data-urlencode arg[]=p81 --data-urlencode arg[]=p82 --data-urlencode arg[]=p83 --data-urlencode arg[]=p84 --data-urlencode arg[]=p85 --data-urlencode arg[]=p86 --data-urlencode arg[]=p87 --data-urlencode arg[]=p88 --data-urlencode arg[]=p89 --data-urlencode arg[]=p90 --data-urlencode arg[]=p91 --data-urlencode arg[]=p92 --data-urlencode arg[]=p93 --data-urlencode arg[]=p94 --data-urlencode arg[]=p95 --data-urlencode arg[]=p96 --data-urlencode arg[]=p97 --data-urlencode arg[]=p98 --data-urlencode arg[]=p99 https://aur.archlinux.org/rpc/",
             "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p100 --data-urlencode arg[]=p101 --data-urlencode arg[]=p102 --data-urlencode arg[]=p103 --data-urlencode arg[]=p104 --data-urlencode arg[]=p105 --data-urlencode arg[]=p106 --data-urlencode arg[]=p107 --data-urlencode arg[]=p108 --data-urlencode arg[]=p109 --data-urlencode arg[]=p110 --data-urlencode arg[]=p111 --data-urlencode arg[]=p112 --data-urlencode arg[]=p113 --data-urlencode arg[]=p114 --data-urlencode arg[]=p115 --data-urlencode arg[]=p116 --data-urlencode arg[]=p117 --data-urlencode arg[]=p118 --data-urlencode arg[]=p119 --data-urlencode arg[]=p120 --data-urlencode arg[]=p121 --data-urlencode arg[]=p122 --data-urlencode arg[]=p123 --data-urlencode arg[]=p124 --data-urlencode arg[]=p125 --data-urlencode arg[]=p126 --data-urlencode arg[]=p127 --data-urlencode arg[]=p128 --data-urlencode arg[]=p129 --data-urlencode arg[]=p130 --data-urlencode arg[]=p131 --data-urlencode arg[]=p132 --data-urlencode arg[]=p133 --data-urlencode arg[]=p134 --data-urlencode arg[]=p135 --data-urlencode arg[]=p136 --data-urlencode arg[]=p137 --data-urlencode arg[]=p138 --data-urlencode arg[]=p139 --data-urlencode arg[]=p140 --data-urlencode arg[]=p141 --data-urlencode arg[]=p142 --data-urlencode arg[]=p143 --data-urlencode arg[]=p144 --data-urlencode arg[]=p145 --data-urlencode arg[]=p146 --data-urlencode arg[]=p147 --data-urlencode arg[]=p148 --data-urlencode arg[]=p149 --data-urlencode arg[]=p150 --data-urlencode arg[]=p151 --data-urlencode arg[]=p152 --data-urlencode arg[]=p153 --data-urlencode arg[]=p154 --data-urlencode arg[]=p155 --data-urlencode arg[]=p156 --data-urlencode arg[]=p157 --data-urlencode arg[]=p158 --data-urlencode arg[]=p159 --data-urlencode arg[]=p160 --data-urlencode arg[]=p161 --data-urlencode arg[]=p162 --data-urlencode arg[]=p163 --data-urlencode arg[]=p164 --data-urlencode arg[]=p165 --data-urlencode arg[]=p166 --data-urlencode arg[]=p167 --data-urlencode arg[]=p168 --data-urlencode arg[]=p169 --data-urlencode arg[]=p170 --data-urlencode arg[]=p171 --data-urlencode arg[]=p172 --data-urlencode arg[]=p173 --data-urlencode arg[]=p174 --data-urlencode arg[]=p175 --data-urlencode arg[]=p176 --data-urlencode arg[]=p177 --data-urlencode arg[]=p178 --data-urlencode arg[]=p179 --data-urlencode arg[]=p180 --data-urlencode arg[]=p181 --data-urlencode arg[]=p182 --data-urlencode arg[]=p183 --data-urlencode arg[]=p184 --data-urlencode arg[]=p185 --data-urlencode arg[]=p186 --data-urlencode arg[]=p187 --data-urlencode arg[]=p188 --data-urlencode arg[]=p189 --data-urlencode arg[]=p190 --data-urlencode arg[]=p191 --data-urlencode arg[]=p192 --data-urlencode arg[]=p193 --data-urlencode arg[]=p194 --data-urlencode arg[]=p195 --data-urlencode arg[]=p196 --data-urlencode arg[]=p197 --data-urlencode arg[]=p198 --data-urlencode arg[]=p199 https://aur.archlinux.org/rpc/",
@@ -3426,31 +3553,33 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
         ]
     );
     assert_eq!(sandbox.tree(), []);
-    assert_eq!(
-        (told.code, &*told.out),
-        (Some(0), &*"{\"resultcount\":0}\n".repeat(3))
-    );
+    // The packages of every answer, in the order asked.
+    let each = json!([package("p99"), package("p199"), package("p200")]);
+    assert_eq!((asked.code, told(&asked.out)), (Some(0), vec![each]));
     let info = "-G --data-urlencode v=5 --data-urlencode type=info --data-urlencode";
-    let asked = |call: &String| call.matches(" --data-urlencode arg[]=").count();
+    let names_in = |call: &String| call.matches(" --data-urlencode arg[]=").count();
     assert_eq!(
-        told.calls.iter().map(asked).collect::<Vec<_>>(),
+        asked.calls.iter().map(names_in).collect::<Vec<_>>(),
         [100, 100, 1]
     );
     assert!(
-        told.calls[0].starts_with(&format!(
+        asked.calls[0].starts_with(&format!(
             "{FETCH} {info} arg[]=p0 --data-urlencode arg[]=p1 "
         )),
         "{}",
-        told.calls[0]
+        asked.calls[0]
     );
     assert!(
-        told.calls[1].ends_with(&format!(" --data-urlencode arg[]=p199 {rpc}")),
+        asked.calls[1].ends_with(&format!(" --data-urlencode arg[]=p199 {rpc}")),
         "{}",
-        told.calls[1]
+        asked.calls[1]
     );
-    assert_eq!(told.calls[2], format!("{FETCH} {info} arg[]=p200 {rpc}"));
+    assert_eq!(asked.calls[2], format!("{FETCH} {info} arg[]=p200 {rpc}"));
     let one = sandbox.op_of("packages aur-info", &["a b"], TRACED);
-    assert_eq!((one.code, &*one.out), (Some(0), "{\"resultcount\":0}\n"));
+    assert_eq!(
+        (one.code, told(&one.out)),
+        (Some(0), vec![json!([package("a b")])])
+    );
     assert_eq!(
         one.calls,
         [
@@ -3466,11 +3595,26 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
     assert_eq!(nothing.events, NONE);
     assert_eq!(nothing.calls, NONE);
     assert_eq!(
-        (nothing.code, &*nothing.out, nothing.calls.len()),
-        (Some(0), "", 0)
+        (nothing.code, told(&nothing.out), nothing.calls.len()),
+        (Some(0), vec![json!([])], 0)
     );
 
-    // What the first request brought is told, the rest is not asked.
+    // An answer that is an error, or none, fails with what it says.
+    for (answer, says) in [
+        (
+            r#"{"type":"error","error":"Too many package results."}"#,
+            "AUR: Too many package results.\n",
+        ),
+        ("<html>", "AUR: expected value at line 1 column 1\n"),
+    ] {
+        sandbox.stand_in("curl", &format!("printf '%s' '{answer}'"));
+        let refused = sandbox.op("packages aur-search f", &[]);
+        assert_eq!((refused.code, &*refused.out), (Some(1), ""), "{answer}");
+        assert_eq!(refused.events, ["fail\t1"], "{answer}");
+        assert_eq!(refused.err, says);
+    }
+
+    // A request that fails ends it, and the rest is not asked.
     let refused = r#"case "$*" in *'arg[]=p100 '*) echo offline >&2; exit 6 ;; esac; printf x"#;
     sandbox.stand_in("curl", refused);
     let broken = sandbox.op_of("packages aur-info", &names, &[]);
@@ -3485,7 +3629,7 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
     assert_eq!(sandbox.tree(), []);
     assert_eq!(
         (broken.code, &*broken.out, broken.calls.len()),
-        (Some(10), "x\n", 2)
+        (Some(10), "", 2)
     );
     assert_eq!(broken.events.len(), 0);
     sandbox.stand_in("curl", "printf partial; exit 22");
@@ -3497,7 +3641,7 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
             "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=search --data-urlencode by=name-desc --data-urlencode arg=foo https://aur.archlinux.org/rpc/"
         ]
     );
-    assert_eq!((unreachable.code, &*unreachable.out), (Some(10), "partial"));
+    assert_eq!((unreachable.code, &*unreachable.out), (Some(10), ""));
 }
 
 #[test]
@@ -3508,14 +3652,15 @@ fn the_details_of_a_package_are_of_that_package_only() {
         "-Qq foo") echo foo ;;
         "-Qq sh") echo bash ;;
         "-Qq half") echo half ;;
-        "-Qi foo") echo 'Name            : foo' ;;
+        "-Qi foo") printf '%s\n' 'Name            : foo' 'Depends On      : glibc' \
+            '                  bash' 'Licenses        : None' ;;
         *) echo "error: package '$3' was not found" >&2; exit 1 ;;
     esac"#;
     sandbox.stand_in("pacman", answers);
     let sync = sandbox.op("packages info sync core/foo", TRACED);
     assert_eq!(
-        (sync.code, &*sync.out),
-        (Some(0), "Repository      : core\n")
+        (sync.code, told(&sync.out)),
+        (Some(0), vec![json!([["Repository", "core"]])])
     );
     assert_eq!(sync.calls, ["pacman -Si -- core/foo"]);
     assert_eq!(sync.events, ["cmd\tpacman -Si -- core/foo"]);
@@ -3527,10 +3672,12 @@ fn the_details_of_a_package_are_of_that_package_only() {
 
     let local = sandbox.op("packages info local foo", &[]);
     assert_eq!(local.events, NONE);
-    assert_eq!(
-        (local.code, &*local.out),
-        (Some(0), "Name            : foo\n")
-    );
+    let details = json!([
+        ["Name", "foo"],
+        ["Depends On", "glibc bash"],
+        ["Licenses", "None"]
+    ]);
+    assert_eq!((local.code, told(&local.out)), (Some(0), vec![details]));
     assert_eq!(local.calls, ["pacman -Qq -- foo", "pacman -Qi -- foo"]);
     // A package that provides the name is another.
     let provided = sandbox.op("packages info local sh", &[]);
@@ -3549,10 +3696,29 @@ fn the_details_of_a_package_are_of_that_package_only() {
     assert_eq!(unread.calls, ["pacman -Qq -- half", "pacman -Qi -- half"]);
 
     let neither = sandbox.op("packages info remote foo", &[]);
-    assert_eq!(neither.out, "");
+    assert_eq!(told(&neither.out), [json!([])]);
     assert_eq!(neither.events, NONE);
     assert_eq!(neither.calls, NONE);
     assert_eq!((neither.code, neither.calls.len()), (Some(0), 0));
+}
+
+/// What `packages versions` answers, from a line for each version, with `cache` or `archive`
+/// and where it lies between tabs, and the line `failed`, a tab and `archive` where the archive
+/// was out of reach.
+fn versions(lines: &str) -> Vec<Value> {
+    let (mut versions, mut unreachable) = (Vec::new(), false);
+    for line in lines.lines() {
+        match line.split('\t').collect::<Vec<_>>()[..] {
+            ["failed", "archive"] => unreachable = true,
+            [version, place @ ("cache" | "archive"), location] => versions.push(json!({
+                "version": version,
+                "location": location,
+                "cached": place == "cache",
+            })),
+            _ => panic!("{line}"),
+        }
+    }
+    vec![json!({"versions": versions, "unreachable": unreachable})]
 }
 
 /// pacsort as it is called, in an order that does not depend on the one of its input.
@@ -3601,13 +3767,13 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     let both = sandbox.op("packages versions foo", TRACED);
     assert_eq!(both.code, Some(0));
     assert_eq!(
-        both.out,
-        format!(
+        told(&both.out),
+        versions(&format!(
             "2:1.1-1\tcache\t{dir}/pkg/foo-2:1.1-1-x86_64.pkg.tar.zst\n\
              1:0.9-2\tarchive\t{archive}foo-1%3A0.9-2-x86_64.pkg.tar.zst\n\
              1.2+git-1\tarchive\t{archive}foo-1.2%2Bgit-1-any.pkg.tar.xz\n\
              1.0-1\tcache\t{dir}/pkg/foo-1.0-1-any.pkg.tar.xz\n"
-        )
+        ))
     );
     assert_eq!(
         both.calls,
@@ -3639,7 +3805,7 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
             "pacsort --reverse --separator \t --key 1"
         ]
     );
-    assert_eq!((never.code, &*never.out), (Some(0), &*cached));
+    assert_eq!((never.code, told(&never.out)), (Some(0), versions(&cached)));
     for (status, code) in [("500", "22"), ("000", "6"), ("404", "7")] {
         page(status, code);
         let unreachable = sandbox.op("packages versions foo", &[]);
@@ -3655,8 +3821,8 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
         );
         assert_eq!(unreachable.code, Some(0), "{status}");
         assert_eq!(
-            unreachable.out,
-            format!("failed\tarchive\n{cached}"),
+            told(&unreachable.out),
+            versions(&format!("failed\tarchive\n{cached}")),
             "{status}"
         );
     }
@@ -3672,7 +3838,7 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
         ]
     );
     assert_eq!(unknown.events, NONE);
-    assert_eq!((unknown.code, &*unknown.out), (Some(0), ""));
+    assert_eq!((unknown.code, told(&unknown.out)), (Some(0), versions("")));
     assert_eq!(unknown.calls.len(), 2, "{:?}", unknown.calls);
     assert!(unknown.calls[1].ends_with(" https://archive.archlinux.org/packages/f/fo/"));
 
@@ -3696,12 +3862,12 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     sandbox.stand_in("pacsort", SORTED);
     page("200", "0");
     let remote = sandbox.op("packages versions foo", &[]);
-    assert_eq!(
-        remote.out,
+    let listed = versions(
         "1:0.9-2\tarchive\thttps://archive.archlinux.org/packages/f/foo/foo-1%3A0.9-2-x86_64.pkg.tar.zst\n\
          1.2+git-1\tarchive\thttps://archive.archlinux.org/packages/f/foo/foo-1.2%2Bgit-1-any.pkg.tar.xz\n\
-         1.0-1\tarchive\thttps://archive.archlinux.org/packages/f/foo/foo-1.0-1-x86_64.pkg.tar.zst\n"
+         1.0-1\tarchive\thttps://archive.archlinux.org/packages/f/foo/foo-1.0-1-x86_64.pkg.tar.zst\n",
     );
+    assert_eq!(told(&remote.out), listed);
     assert_eq!(remote.events, NONE);
     assert_eq!(
         remote.calls,
@@ -3713,12 +3879,6 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
         ]
     );
     assert_eq!((remote.code, remote.events.len()), (Some(0), 0));
-    assert_eq!(remote.out.lines().count(), 3, "{}", remote.out);
-    assert!(
-        remote.out.starts_with("1:0.9-2\tarchive\t"),
-        "{}",
-        remote.out
-    );
 }
 
 #[test]
@@ -3738,10 +3898,8 @@ fn unmet_dependencies_are_those_no_repository_provides() {
     let deps = ["a", "b>=2", "c: d"];
     let unmet = sandbox.op_of("packages unmet", &deps, TRACED);
     assert_eq!(sandbox.tree(), []);
-    assert_eq!(
-        (unmet.code, &*unmet.out, &*unmet.err),
-        (Some(0), "c: d\n", "")
-    );
+    assert_eq!((unmet.code, &*unmet.err), (Some(0), ""));
+    assert_eq!(told(&unmet.out), [json!(["c: d"])]);
     let provided = "pacman -Sddp --noconfirm --print-format %n --";
     assert_eq!(
         unmet.calls,
@@ -3767,7 +3925,10 @@ fn unmet_dependencies_are_those_no_repository_provides() {
     assert_eq!(met.events, NONE);
     assert_eq!(met.calls, ["pacman -T -- a b>=2 c: d"]);
     assert_eq!(sandbox.tree(), []);
-    assert_eq!((met.code, &*met.out, met.calls.len()), (Some(0), "", 1));
+    assert_eq!(
+        (met.code, told(&met.out), met.calls.len()),
+        (Some(0), vec![json!([])], 1)
+    );
     missing("echo c; exit 1");
     let failed = sandbox.op_of("packages unmet", &deps, &[]);
     assert_eq!(
@@ -3781,7 +3942,7 @@ fn unmet_dependencies_are_those_no_repository_provides() {
     assert_eq!(sandbox.tree(), []);
     assert_eq!(
         (failed.code, &*failed.out, &failed.events[..]),
-        (Some(1), "c\n", &["fail\t1".to_string()][..])
+        (Some(1), "", &["fail\t1".to_string()][..])
     );
 }
 
@@ -5177,24 +5338,31 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
         kdiff3 vim @gnome @desktop @wayland";
     let probed = sandbox.op_at_once(all, TRACED);
     assert_eq!((probed.code, &*probed.err), (Some(0), ""));
-    let state = |holds: bool| if holds { "ok" } else { "missing" };
     let desktop = sessions("wayland-sessions") || sessions("xsessions");
-    let told = [
-        "paru\tok\t2.0.1-1",
-        "yay\tbroken",
-        "reflector\tmissing",
-        "flatpak\tbroken",
-        "fwupd\tok\t",
-        "gnome-arch-update\tok\t",
-        "libnotify\tok\tlibnotify",
-        "meld\tok\t",
-        "kdiff3\tmissing",
-        "vim\tok\t5-1",
-        "@gnome\tmissing",
-        &format!("@desktop\t{}", state(desktop)),
-        &format!("@wayland\t{}", state(sessions("wayland-sessions"))),
+    let holding = [
+        ("desktop", desktop),
+        ("wayland", sessions("wayland-sessions")),
     ];
-    assert_eq!(probed.out, told.map(|line| format!("{line}\n")).concat());
+    let facts: Vec<&str> = holding
+        .iter()
+        .filter_map(|(fact, holds)| holds.then_some(*fact))
+        .collect();
+    let found = json!({
+        "list": [
+            ["paru", {"Ok": "2.0.1-1"}],
+            ["yay", "Broken"],
+            ["reflector", "Missing"],
+            ["flatpak", "Broken"],
+            ["fwupd", {"Ok": ""}],
+            ["gnome-arch-update", {"Ok": ""}],
+            ["libnotify", {"Ok": "libnotify"}],
+            ["meld", {"Ok": ""}],
+            ["kdiff3", "Missing"],
+            ["vim", {"Ok": "5-1"}],
+        ],
+        "facts": facts,
+    });
+    assert_eq!(told(&probed.out), [found]);
     let asked = |command: &str| format!("timeout 10 {command}");
     let version = |package: &str| format!("pacman -Q -- {package}");
     let mut traced = vec![
@@ -5235,20 +5403,23 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     assert_eq!(silent.code, Some(0));
     assert_eq!(silent.events, NONE);
     assert_eq!(silent.calls, ["timeout 10 vim --version"]);
-    let extension = if packaged() { "ok\t" } else { "missing" };
-    assert_eq!(
-        silent.out,
-        format!("@gnome\tok\nvim\tbroken\ngnome-arch-update\t{extension}\n")
-    );
+    let extension = if packaged() {
+        json!({"Ok": ""})
+    } else {
+        json!("Missing")
+    };
+    let found = json!({
+        "list": [["vim", "Broken"], ["gnome-arch-update", extension]],
+        "facts": ["gnome"],
+    });
+    assert_eq!(told(&silent.out), [found]);
     assert_eq!(silent.calls[0], "timeout 10 vim --version");
 
     let nothing = sandbox.op("features probe", &[]);
     assert_eq!(nothing.events, NONE);
     assert_eq!(nothing.calls, NONE);
-    assert_eq!(
-        (nothing.code, &*nothing.out, nothing.calls.len()),
-        (Some(0), "", 0)
-    );
+    assert_eq!((nothing.code, nothing.calls.len()), (Some(0), 0));
+    assert_eq!(told(&nothing.out), [json!({"list": [], "facts": []})]);
     // A name that is neither a package nor a fact is no missing one.
     for unknown in ["paru nothing", "@nothing vim", "@paru", "desktop"] {
         let refused = sandbox.op(&format!("features probe {unknown}"), &[]);
@@ -5916,6 +6087,35 @@ const FLATPAK: &str = r#"case "$1" in
         com.z.New aarch64 beta f1 3.0 ;;
 esac"#;
 
+/// What a check for updates answers, from a line for each update, with its source, name, old
+/// and new version and for Flatpak its title and branch between tabs, and a line `failed` with
+/// the source for each that could not be asked.
+fn checked(lines: &str) -> Vec<Value> {
+    let source = |name: &str| match name {
+        "repo" => "Repo",
+        "aur" => "Aur",
+        "flatpak" => "Flatpak",
+        _ => panic!("{name}"),
+    };
+    let (mut updates, mut failed) = (Vec::new(), Vec::new());
+    for line in lines.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let field = |at: usize| fields.get(at).copied().unwrap_or_default();
+        match fields[..] {
+            ["failed", from] => failed.push(source(from)),
+            _ => updates.push(json!({
+                "source": source(field(0)),
+                "name": field(1),
+                "old": field(2),
+                "new": field(3),
+                "title": field(4),
+                "branch": field(5),
+            })),
+        }
+    }
+    vec![json!({"updates": updates, "failed": failed})]
+}
+
 /// The lock two checks at once share the copy of the databases by.
 fn check_lock(sandbox: &Sandbox) -> PathBuf {
     let user = rustix::process::getuid().as_raw();
@@ -5946,13 +6146,14 @@ fn pending_updates_come_from_every_source_asked() {
 
     let alone = sandbox.op("upgrade list", &[]);
     assert_eq!(alone.events, NONE);
-    assert_eq!((alone.code, &*alone.out, &*alone.err), (Some(0), repo, ""));
+    assert_eq!((alone.code, &*alone.err), (Some(0), ""));
+    assert_eq!(told(&alone.out), checked(repo));
     assert_eq!(alone.calls, ["checkupdates "]);
     assert!(check_lock(&sandbox).exists());
     let every = sandbox.op_at_once("upgrade list", &all);
     assert_eq!(every.events, NONE);
     assert_eq!(every.code, Some(0));
-    assert_eq!(every.out, format!("{repo}{aur}{flatpak}"));
+    assert_eq!(told(&every.out), checked(&format!("{repo}{aur}{flatpak}")));
     assert_eq!(
         every.calls,
         ["checkupdates ", asked[0], asked[1], "paru -Qua"]
@@ -5968,7 +6169,7 @@ fn pending_updates_come_from_every_source_asked() {
             "flatpak remote-ls --updates --columns=application,arch,branch,commit,version"
         ]
     );
-    assert_eq!(apps.out, format!("{repo}{flatpak}"));
+    assert_eq!(told(&apps.out), checked(&format!("{repo}{flatpak}")));
 
     // checkupdates ends with 2 when nothing is pending, and what it leaves empty is a line.
     sandbox.stand_in("checkupdates", "exit 2");
@@ -5984,14 +6185,17 @@ fn pending_updates_come_from_every_source_asked() {
         ]
     );
     assert_eq!(
-        (others.code, &*others.out),
-        (Some(0), &*format!("{aur}{flatpak}"))
+        (others.code, told(&others.out)),
+        (Some(0), checked(&format!("{aur}{flatpak}")))
     );
     sandbox.stand_in("checkupdates", "exit 0");
     let empty = sandbox.op("upgrade list", &[]);
     assert_eq!(empty.events, NONE);
     assert_eq!(empty.calls, ["checkupdates "]);
-    assert_eq!((empty.code, &*empty.out), (Some(0), "repo\t\t\t\n"));
+    assert_eq!(
+        (empty.code, told(&empty.out)),
+        (Some(0), checked("repo\t\t\t\n"))
+    );
 
     // The AUR or Flatpak out of reach leaves the others.
     sandbox.stand_in("checkupdates", pending);
@@ -6015,13 +6219,19 @@ fn pending_updates_come_from_every_source_asked() {
     );
     assert_eq!(failed.events, NONE);
     assert_eq!((failed.code, &*failed.err), (Some(0), "error: offline\n"));
-    assert_eq!(failed.out, format!("{repo}failed\taur\nfailed\tflatpak\n"));
+    assert_eq!(
+        told(&failed.out),
+        checked(&format!("{repo}failed\taur\nfailed\tflatpak\n"))
+    );
     assert_eq!(failed.calls.len(), 4, "{:?}", failed.calls);
     sandbox.stand_in("flatpak", "exit 1");
     let unlisted = sandbox.op_at_once("upgrade list", &all[1..]);
     assert_eq!(unlisted.code, Some(0));
     assert_eq!(unlisted.events, NONE);
-    assert_eq!(unlisted.out, format!("{repo}failed\tflatpak\n"));
+    assert_eq!(
+        told(&unlisted.out),
+        checked(&format!("{repo}failed\tflatpak\n"))
+    );
     assert_eq!(unlisted.calls, ["checkupdates ", asked[0]]);
     // What a helper says beside what it lists is no failure, and one that is not there is.
     helper(
@@ -6035,13 +6245,16 @@ fn pending_updates_come_from_every_source_asked() {
     assert_eq!(warned.code, Some(0));
     assert_eq!(warned.events, NONE);
     assert_eq!(warned.calls, ["checkupdates ", "paru -Qua"]);
-    assert_eq!(warned.out, format!("{repo}aur\tbar\t1\t2\n"));
+    assert_eq!(
+        told(&warned.out),
+        checked(&format!("{repo}aur\tbar\t1\t2\n"))
+    );
     let missing = sandbox.op_at_once("upgrade list", &[("SM_AUR", "nohelper")]);
     assert_eq!(missing.events, NONE);
     assert_eq!(missing.calls, ["checkupdates "]);
     assert_eq!(
-        (missing.code, &*missing.out),
-        (Some(0), &*format!("{repo}failed\taur\n"))
+        (missing.code, told(&missing.out)),
+        (Some(0), checked(&format!("{repo}failed\taur\n")))
     );
     assert!(missing.err.contains("nohelper"), "{}", missing.err);
 
@@ -6091,8 +6304,8 @@ fn a_check_waits_for_another_that_syncs_the_same_copy() {
     let lock = check_lock(&sandbox);
     let program = while_held(&sandbox, &lock, "upgrade list");
     assert_eq!(
-        (program.code, &*program.out),
-        (Some(0), "repo\tlinux\t6.1\t6.2\n")
+        (program.code, told(&program.out)),
+        (Some(0), checked("repo\tlinux\t6.1\t6.2\n"))
     );
     assert_eq!(program.calls, ["checkupdates "]);
 }
@@ -6110,26 +6323,31 @@ fn the_aur_is_asked_anew_before_an_update() {
         assert_eq!(sandbox.tree(), [], "{pending}");
         outcome
     };
-    let pending = asked("echo 'foo 1-1 -> 2-1'; echo 'bar 1 -> 2 [ignored]'; echo 'baz 2 -> 3'");
-    assert_eq!((pending.code, &*pending.err), (Some(0), ""));
-    assert_eq!(pending.out, "aur\tfoo\t1-1\t2-1\naur\tbaz\t2\t3\n");
-    assert_eq!(pending.calls, ["paru -Qua"]);
-    assert_eq!(pending.events, ["cmd\tparu -Qua"]);
+    let listed = asked("echo 'foo 1-1 -> 2-1'; echo 'bar 1 -> 2 [ignored]'; echo 'baz 2 -> 3'");
+    assert_eq!((listed.code, &*listed.err), (Some(0), ""));
+    assert_eq!(
+        told(&listed.out),
+        checked("aur\tfoo\t1-1\t2-1\naur\tbaz\t2\t3\n")
+    );
+    assert_eq!(listed.calls, ["paru -Qua"]);
+    assert_eq!(listed.events, ["cmd\tparu -Qua"]);
     assert_eq!(sandbox.tree(), []);
 
     // The helper ends with 1 both when nothing is pending and when it failed.
     let none = asked("exit 1");
-    assert_eq!((none.code, &*none.out, &*none.err), (Some(0), "", ""));
+    assert_eq!((none.code, &*none.err), (Some(0), ""));
+    assert_eq!(told(&none.out), checked(""));
     let failed = asked("echo 'error: offline' >&2; exit 1");
-    assert_eq!((failed.code, &*failed.out), (Some(0), "failed\taur\n"));
+    assert_eq!(
+        (failed.code, told(&failed.out)),
+        (Some(0), checked("failed\taur\n"))
+    );
     assert_eq!(failed.err, "error: offline\n");
     let warned = asked("echo warning >&2; echo 'foo 1 -> 2'; exit 1");
-    assert_eq!(
-        (warned.code, &*warned.out, &*warned.err),
-        (Some(0), "aur\tfoo\t1\t2\n", "")
-    );
+    assert_eq!((warned.code, &*warned.err), (Some(0), ""));
+    assert_eq!(told(&warned.out), checked("aur\tfoo\t1\t2\n"));
     let ignored = asked("echo 'bar 1 -> 2 [ignored]'");
-    assert_eq!((ignored.code, &*ignored.out), (Some(0), ""));
+    assert_eq!((ignored.code, told(&ignored.out)), (Some(0), checked("")));
     assert_eq!(sandbox.tree(), []);
 
     // No helper chosen, or one that is not there, cannot be asked.
@@ -6138,8 +6356,8 @@ fn the_aur_is_asked_anew_before_an_update() {
         assert_eq!(none.events, NONE);
         assert_eq!(none.calls, NONE);
         assert_eq!(
-            (none.code, &*none.out),
-            (Some(0), "failed\taur\n"),
+            (none.code, told(&none.out)),
+            (Some(0), checked("failed\taur\n")),
             "{helper}"
         );
         assert_ne!(none.err, "", "{helper}");
@@ -6149,11 +6367,19 @@ fn the_aur_is_asked_anew_before_an_update() {
 #[test]
 fn the_news_come_from_the_feed() {
     let sandbox = Sandbox::new("upgrade-news");
-    sandbox.stand_in("curl", "printf '<rss>\\n<item/>\\n</rss>\\n\\n'");
+    let feed = "<rss>\n<item/>\n<item><title> Moved </title><link>https://archlinux.org/news/moved/</link>\
+        <description>&lt;p&gt;Read on.&lt;/p&gt;</description></item>\n</rss>\n\n";
+    sandbox.stand_in("curl", &format!("printf '{}'", feed.replace('\n', "\\n")));
     let news = sandbox.op("upgrade news", TRACED);
+    let item = |title: &str, link: &str, html: &str| json!({"title": title, "link": link, "date": "", "html": html});
+    let moved = item(
+        "Moved",
+        "https://archlinux.org/news/moved/",
+        "<p>Read on.</p>",
+    );
     assert_eq!(
-        (news.code, &*news.out),
-        (Some(0), "<rss>\n<item/>\n</rss>\n\n")
+        (news.code, told(&news.out)),
+        (Some(0), vec![json!([item("", "", ""), moved])])
     );
     let fetched = format!("{FETCH} https://archlinux.org/feeds/news/");
     assert_eq!(news.calls, [&*fetched]);
@@ -6167,8 +6393,14 @@ fn the_news_come_from_the_feed() {
             "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 https://archlinux.org/feeds/news/"
         ]
     );
-    assert_eq!((offline.code, &*offline.out), (Some(14), "partial\n"));
+    assert_eq!((offline.code, &*offline.out), (Some(14), ""));
     assert_eq!(offline.events.len(), 0, "{:?}", offline.events);
+    // An answer that is no feed, as a captive portal gives, is none.
+    sandbox.stand_in("curl", "echo '<html><p>Log in'");
+    let portal = sandbox.op("upgrade news", &[]);
+    assert_eq!((portal.code, &*portal.out), (Some(1), ""));
+    assert_eq!(portal.events, ["fail\t1"]);
+    assert!(portal.err.starts_with("news feed: "), "{}", portal.err);
 }
 
 #[test]
@@ -6266,9 +6498,9 @@ fn a_second_update_ends_before_pacman() {
     assert_eq!(first.calls, ["systemd-inhibit --list", "sudo pacman -Syu"]);
     assert_eq!(first.events, ["step\trepo", "cmd\tsudo pacman -Syu"]);
     // A query takes no lock, so a check is free to wait on the update alone.
-    sandbox.stand_in("curl", UPDATING);
+    sandbox.stand_in("curl", &format!("{UPDATING}\necho '<rss/>'"));
     let query = sandbox.op("upgrade news", &[]);
-    assert_eq!((query.code, &*query.out), (Some(0), ""));
+    assert_eq!((query.code, told(&query.out)), (Some(0), vec![json!([])]));
     assert_eq!(query.events, NONE);
     assert_eq!(
         query.calls,
