@@ -481,8 +481,9 @@ fn keep_news(archive: std::path::PathBuf, all: &[data::news::Item]) {
 }
 
 fn load_services() -> Result<Vec<data::services::Service>, Failure> {
-    let user = std::thread::spawn(|| query(ops::services::LIST, &["user"]));
-    let mut all = query(ops::services::LIST, &["system"])?;
+    use ops::services::scope;
+    let user = std::thread::spawn(|| query(ops::services::LIST, &[scope(true)]));
+    let mut all = query(ops::services::LIST, &[scope(false)])?;
     // Without a service manager of the user's own, as over ssh, the system's still count.
     match user.join() {
         Ok(Ok(user)) => all.extend(user),

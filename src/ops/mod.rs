@@ -8,6 +8,7 @@ pub mod desktop;
 pub mod exec;
 pub mod features;
 pub mod firmware;
+pub mod link;
 pub mod mirrors;
 pub mod packages;
 pub mod pacnew;
@@ -18,6 +19,7 @@ pub mod upgrade;
 
 pub use aur::makepkg;
 pub use exec::{Cx, Fail, Lock, Result, exit};
+pub use link::{Event, Failed, Given};
 
 use std::marker::PhantomData;
 use std::process::ExitCode;
@@ -354,6 +356,119 @@ mod tests {
         assert_eq!(mirrors::RANK, find("mirrors", "rank").unwrap());
         assert_ne!(mirrors::RANK, mirrors::SAVE);
         assert_ne!(find("services", "list"), find("mirrors", "list"));
+    }
+
+    /// The code of an area up to its tests, without comments.
+    fn source(area: &Area) -> String {
+        let file = format!("{}/src/ops/{}.rs", env!("CARGO_MANIFEST_DIR"), area.name);
+        let text = std::fs::read_to_string(file).unwrap();
+        let code = text.split("\n#[cfg(test)]").next().unwrap();
+        let lines = code
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"));
+        lines.flat_map(|line| [line, "\n"]).collect()
+    }
+
+    /// What stands in the code between each `open` and the next `close`.
+    fn between<'a>(code: &'a str, open: &str, close: char) -> Vec<&'a str> {
+        let rest = code.split(open).skip(1);
+        rest.map(|rest| rest.split(close).next().unwrap()).collect()
+    }
+
+    #[test]
+    fn an_area_ends_with_the_codes_it_declares_and_names_the_steps_it_declares() {
+        for area in AREAS {
+            let code = source(area);
+            let number = |word: &str| {
+                let named = || between(&code, &format!("const {word}: i32 = "), ';')[0];
+                word.parse()
+                    .unwrap_or_else(|_| named().parse::<i32>().unwrap())
+            };
+            let mut used: Vec<i32> = between(&code, "exit(", ')')
+                .into_iter()
+                .map(number)
+                .collect();
+            used.sort();
+            used.dedup();
+            let declared = area
+                .errors
+                .iter()
+                .chain(area.declined)
+                .map(|(code, _)| *code);
+            let mut declared: Vec<i32> = declared.collect();
+            declared.sort();
+            declared.dedup();
+            assert_eq!(used, declared, "{}", area.name);
+
+            let mut used = between(&code, ".step(\"", '"');
+            used.sort();
+            used.dedup();
+            let steps = area.ops.iter().flat_map(|operation| operation.steps);
+            let mut declared: Vec<&str> = steps.map(|(key, _)| *key).collect();
+            declared.sort();
+            declared.dedup();
+            assert_eq!(used, declared, "{}", area.name);
+        }
+    }
+
+    #[test]
+    fn an_operation_that_asks_for_the_password_calls_sudo() {
+        for area in AREAS {
+            let code = source(area);
+            let code = code.replace("cmd(\n", "cmd(");
+            let functions = || {
+                // A table of functions counts as one that calls them.
+                let starts = code
+                    .split("\nfn ")
+                    .flat_map(|part| part.split("\nconst "))
+                    .skip(1);
+                starts.map(|text| {
+                    let name = text.split(['(', '<', ':']).next().unwrap();
+                    (name, text.split("\n}\n").next().unwrap())
+                })
+            };
+            let calls = |body: &str, name: &str| {
+                let own = |c: char| c == '_' || c.is_alphanumeric();
+                let other = |c: char| own(c) || c == '.' || c == '"';
+                let mut named = body.match_indices(name);
+                named.any(|(at, _)| {
+                    let apart = name.starts_with('.')
+                        || name.ends_with('"')
+                        || !body[..at].ends_with(other);
+                    apart && !body[at + name.len()..].starts_with(own)
+                })
+            };
+            // Those that call it, and round by round those that call one of them.
+            let mut asking = vec![".sudo", "cmd(\"sudo\""];
+            loop {
+                let known = asking.len();
+                for (name, body) in functions() {
+                    let body = &body[name.len()..];
+                    if !asking.contains(&name) && asking.iter().any(|asks| calls(body, asks)) {
+                        asking.push(name);
+                    }
+                }
+                if asking.len() == known {
+                    break;
+                }
+            }
+            for operation in area.ops {
+                let entries = between(&code, "Operation::new(", ')');
+                let quoted = format!("\"{}\"", operation.name);
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry.trim().starts_with(&quoted));
+                let function = entry.unwrap().trim_end_matches([',', ' ', '\n']);
+                let function = function.rsplit([',', ' ', '\n']).next().unwrap();
+                assert_eq!(
+                    operation.sudo,
+                    asking.contains(&function),
+                    "{} {}",
+                    area.name,
+                    operation.name
+                );
+            }
+        }
     }
 
     #[test]

@@ -5,8 +5,11 @@ use super::{Area, Cx, Op, Operation, Query, Result, exit};
 use crate::data::journal::{self, Entry};
 use crate::data::system::System;
 
+/// The code of a sudo that needs the password.
+pub const PASSWORD: i32 = 10;
+
 pub static AREA: Area = Area {
-    errors: &[(10, "sudo password required")],
+    errors: &[(PASSWORD, "sudo password required")],
     ..Area::new(
         "system",
         &[
@@ -86,7 +89,7 @@ fn validate(cx: &mut Cx, _: &[String]) -> Result {
     {
         return Ok(());
     }
-    exit(10)
+    exit(PASSWORD)
 }
 
 fn reboot(cx: &mut Cx, _: &[String]) -> Result {

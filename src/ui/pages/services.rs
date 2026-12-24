@@ -150,10 +150,7 @@ pub struct ServicePage {
 
 impl ServicePage {
     fn new(service: Service) -> ServicePage {
-        let (scope, unit) = (
-            if service.user { "user" } else { "system" },
-            service.unit.clone(),
-        );
+        let (scope, unit) = (ops::services::scope(service.user), service.unit.clone());
         let log = Fetch::new(move || query(ops::services::LOG, &[scope, &unit]));
         ServicePage {
             service,

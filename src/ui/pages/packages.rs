@@ -13,6 +13,7 @@ use crate::data::versions::Versions;
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
 use crate::ops;
+use crate::ops::packages::{AUR, OUT, REPO, changed};
 use crate::run::{self, Failure, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::{Fetch, Task};
@@ -430,9 +431,9 @@ impl PackagePage {
         let info = |from: &str, id: &str| query(ops::packages::INFO, &[from, id]).ok();
         let mut fetch = Fetch::new(move || {
             let (local, (sync, aur)) = std::thread::scope(|s| {
-                let local = s.spawn(|| info("local", &n));
+                let local = s.spawn(|| info(ops::packages::LOCAL, &n));
                 let other = match &source {
-                    Source::Repo(id) => (info("sync", id), None),
+                    Source::Repo(id) => (info(ops::packages::SYNC, id), None),
                     Source::Aur => (
                         None,
                         query(ops::packages::AUR_INFO, &[&n])
@@ -448,7 +449,7 @@ impl PackagePage {
             if local.is_none() && sync.is_none() && aur.is_none() {
                 return Err(Failure::classify(
                     ops::packages::INFO.op,
-                    Some(11),
+                    Some(ops::packages::NOT_FOUND),
                     None,
                     Vec::new(),
                 ));
@@ -610,7 +611,7 @@ impl PackagePage {
             acts.push(
                 Act::new(t("Install"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(ops::packages::INSTALL, vec!["repo".into(), id.clone()]),
+                        Job::new(ops::packages::INSTALL, vec![REPO.into(), id.clone()]),
                         ctx,
                     ))
                 })
@@ -624,7 +625,7 @@ impl PackagePage {
             acts.push(
                 Act::new(t("Install from the AUR"), move |ctx: &mut Ctx| {
                     Flow::Push(start(
-                        Job::new(ops::packages::INSTALL, vec!["aur".into(), name.clone()])
+                        Job::new(ops::packages::INSTALL, vec![AUR.into(), name.clone()])
                             .named(t("Install"))
                             .builds(Builds::Named(vec![name.clone()])),
                         ctx,
@@ -743,9 +744,9 @@ impl MarkedPage {
             );
             let args: Vec<String> = repo
                 .iter()
-                .map(|p| format!("repo:{p}"))
-                .chain(from_aur.iter().map(|p| format!("aur:{p}")))
-                .chain(local.iter().map(|p| format!("remove:{p}")))
+                .map(|p| changed(REPO, p))
+                .chain(from_aur.iter().map(|p| changed(AUR, p)))
+                .chain(local.iter().map(|p| changed(OUT, p)))
                 .collect();
             let helper = (!from_aur.is_empty() && run::aur().is_none())
                 .then(|| t("needs paru or yay").to_string());
@@ -772,7 +773,7 @@ impl MarkedPage {
                         Flow::Push(start(
                             Job::new(
                                 ops::packages::INSTALL,
-                                [vec!["repo".to_string()], repo.clone()].concat(),
+                                [vec![REPO.to_string()], repo.clone()].concat(),
                             )
                             .named(t("Install")),
                             ctx,
@@ -793,7 +794,7 @@ impl MarkedPage {
                         Flow::Push(start(
                             Job::new(
                                 ops::packages::INSTALL,
-                                [vec!["aur".to_string()], from_aur.clone()].concat(),
+                                [vec![AUR.to_string()], from_aur.clone()].concat(),
                             )
                             .named(t("Install"))
                             .builds(Builds::Named(from_aur.clone())),

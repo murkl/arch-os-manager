@@ -49,7 +49,7 @@ pub struct Run {
     /// as they start. It then ends as if it failed, unless it goes on to ask again.
     declined: Option<usize>,
     program: usize,
-    fail: Option<String>,
+    failed: Option<ops::Failed>,
     exit: Option<(i32, Instant)>,
     /// The unfinished line last answered, so it is answered once.
     answered: Option<String>,
@@ -150,7 +150,7 @@ impl Run {
             handed: false,
             declined: None,
             program: 0,
-            fail: None,
+            failed: None,
             exit: None,
             answered: None,
             given: 0,
@@ -201,31 +201,29 @@ impl Run {
                 }
                 self.check_prompt();
             }
-            Event::Line(line) => {
-                if let Some(key) = line.strip_prefix("step\t") {
+            Event::Told(told) => match told {
+                ops::Event::Step(key) => {
                     crate::info!("{}: step {key}", self.op);
-                    let step = ops::text(self.op.operation.steps, key);
+                    let step = ops::text(self.op.operation.steps, &*key);
                     self.step = step.map(|s| t(s).to_string());
-                } else if let Some(command) = line.strip_prefix("cmd\t") {
+                }
+                ops::Event::Program(command) => {
                     crate::log::write("RUN", &format!("{}| {command}", self.op));
-                    self.trace(command);
-                    self.command = Some(command.to_string());
+                    self.trace(&command);
+                    self.command = Some(command);
                     self.tried = false;
                     self.program += 1;
-                } else if let Some(state) = line.strip_prefix("terminal\t") {
-                    self.handed = state == "on";
-                } else if let Some(item) = line.strip_prefix("found\t") {
-                    self.found.push(item.to_string());
-                } else if line.starts_with("fail\t") && self.fail.is_none() {
-                    self.fail = Some(line);
-                } else if line == "refused" {
+                }
+                ops::Event::Terminal(handed) => self.handed = handed,
+                ops::Event::Found(item) => self.found.push(item),
+                ops::Event::Failed(failed) => drop(self.failed.get_or_insert(failed)),
+                ops::Event::Refused => {
                     sudo::forget();
                     self.rejected = true;
                     self.session.release();
-                } else if line == "last" {
-                    self.session.release();
                 }
-            }
+                ops::Event::Settled => self.session.release(),
+            },
             Event::Exit(code) => {
                 crate::info!("{}: exit {code}", self.op);
                 self.exit = Some((code, Instant::now()));
@@ -471,7 +469,7 @@ impl Run {
         if !current.trim().is_empty() {
             tail.push(current);
         }
-        let mut failure = Failure::classify(self.op, Some(code), self.fail.as_deref(), tail);
+        let mut failure = Failure::classify(self.op, Some(code), self.failed.as_ref(), tail);
         if self.declined.is_some()
             && let Some(text) = ops::text(self.op.area.declined, code)
         {
@@ -528,7 +526,7 @@ mod tests {
         let mut cmd = std::process::Command::new("/usr/bin/bash");
         let script = r#"echo lecture; echo "$0"; sleep 0.3
             read -r first <&4; echo Sorry, try again.
-            echo "$0"; read -r next <&4; echo last >&3
+            echo "$0"; read -r next <&4; echo '"Settled"' >&3
             read -r -d '' all <&5; echo "$first $next, ${all//$'\n'/ }""#;
         cmd.args(["-c", script, sudo::PROMPT]).env_clear();
         let given = [(); 2].map(|()| sudo::holding("wrong").unwrap());
@@ -559,10 +557,10 @@ mod tests {
     fn the_person_is_asked_only_for_a_password_sudo_refused() {
         let mut cmd = std::process::Command::new("/usr/bin/bash");
         let script = r#"while printf '%s\n' "$0" && read -r word <&4; do
-                if [ "$word" = right ]; then echo last >&3; exit 0; fi
+                if [ "$word" = right ]; then echo '"Settled"' >&3; exit 0; fi
                 echo Wrong, again.
             done
-            echo refused >&3; exit 1"#;
+            echo '"Refused"' >&3; exit 1"#;
         cmd.args(["-c", script, sudo::PROMPT]).env_clear();
         let given = vec![sudo::holding("wrong").unwrap()];
         let (tx, events) = std::sync::mpsc::channel();

@@ -55,6 +55,47 @@ fn settled(line: &str) -> String {
     settled + rest
 }
 
+/// Whether a pair is a field of what the interface gives an operation, named small, and not a
+/// variable of its environment.
+fn given_by_the_interface(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+}
+
+/// What the interface gives an operation, by the pairs that name a field. `terminal` says that
+/// a page shows it, with verbose output where on.
+fn given_as(env: &[(&str, &str)]) -> String {
+    let mut given = serde_json::Map::new();
+    for (name, value) in env.iter().filter(|(name, _)| given_by_the_interface(name)) {
+        let on = Value::from(*value == "on");
+        match *name {
+            "terminal" => {
+                given.insert("shown".into(), true.into());
+                given.insert("verbose".into(), on);
+            }
+            "flatpak" | "password" => drop(given.insert(name.to_string(), on)),
+            _ => drop(given.insert(name.to_string(), Value::from(*value))),
+        }
+    }
+    Value::from(given).to_string()
+}
+
+/// An event in a line, its text as in a call. Of a failure only the code: where it was is a
+/// line of the source, which moves with every change.
+fn event(told: &Value) -> String {
+    if let Some(name) = told.as_str() {
+        return name.to_lowercase();
+    }
+    let (name, held) = told.as_object().unwrap().iter().next().unwrap();
+    match name.as_str() {
+        "Step" => format!("step\t{}", held.as_str().unwrap()),
+        "Program" => format!("cmd\t{}", settled(held.as_str().unwrap())),
+        "Found" => format!("found\t{}", settled(held.as_str().unwrap())),
+        "Terminal" => format!("terminal\t{}", if held == true { "on" } else { "off" }),
+        "Failed" => format!("fail\t{}", held["code"]),
+        _ => panic!("no event: {told}"),
+    }
+}
+
 impl Sandbox {
     fn new(name: &str) -> Sandbox {
         let dir = std::env::temp_dir().join(format!("sm-ops-{name}-{}", std::process::id()));
@@ -105,9 +146,14 @@ impl Sandbox {
             .env("HOME", self.path("home"))
             .env("XDG_RUNTIME_DIR", self.path("runtime"))
             .env("TMPDIR", self.path("tmp"))
-            .envs([("LC_ALL", "C.UTF-8"), ("SM_AUR", ""), ("SM_FLATPAK", "off")])
+            .env("LC_ALL", "C.UTF-8")
             .env("SUDO_PROMPT", "[sudo] password (system-manager): ")
-            .envs(env.iter().copied());
+            .envs(
+                env.iter()
+                    .copied()
+                    .filter(|(name, _)| !given_by_the_interface(name)),
+            )
+            .env("SM_GIVEN", given_as(env));
         if let Some(cwd) = &self.cwd {
             wrapped.current_dir(cwd);
         }
@@ -119,24 +165,13 @@ impl Sandbox {
 
     fn run(&self, command: &[String], env: &[(&str, &str)], given: &str) -> Outcome {
         let out = self.command(command, env, given).output().unwrap();
-        let lines = |file: &str| -> Vec<String> {
-            let text = std::fs::read_to_string(self.path(file)).unwrap();
-            text.lines().map(settled).collect()
-        };
-        let events = lines("events")
-            .into_iter()
-            // Where it failed is a line of the source, which moves with every change.
-            .map(|line| match line.strip_prefix("fail\t") {
-                Some(rest) => format!("fail\t{}", rest.split('\t').next().unwrap_or_default()),
-                None => line,
-            })
-            .collect();
+        let text = |file: &str| std::fs::read_to_string(self.path(file)).unwrap();
         Outcome {
             code: out.status.code(),
             out: String::from_utf8_lossy(&out.stdout).into_owned(),
             err: String::from_utf8_lossy(&out.stderr).into_owned(),
-            events,
-            calls: lines("calls"),
+            events: told(&text("events")).iter().map(event).collect(),
+            calls: text("calls").lines().map(settled).collect(),
         }
     }
 
@@ -255,7 +290,7 @@ impl Drop for Sandbox {
 }
 
 /// A run that elevates, its programs named on fd 3.
-const RUN: &[(&str, &str)] = &[("SM_RUN", "Test"), ("SM_TERMINAL", "off")];
+const RUN: &[(&str, &str)] = &[("holds", "Test"), ("terminal", "off")];
 
 /// No event and no call.
 const NONE: [&str; 0] = [];
@@ -443,7 +478,7 @@ done
 echo looked >>"${0%/bin/*}/calls""#;
     sandbox.stand_in("systemd-inhibit", held);
     sandbox.stand_in("sudo", LOOKED);
-    let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let env = [RUN, &[("password", "on")]].concat();
     let ran = sandbox.op_given("system validate", &env, "secret\n");
     assert_eq!(ran.code, Some(0));
     assert!(ran.calls.iter().any(|call| call == "looked"));
@@ -529,7 +564,7 @@ fn a_terminal_that_is_gone_stops_no_operation() {
     sandbox.stand_in("sudo", "exit 0");
     let list = sandbox.file("list", "Server = https://example.org/$repo\n");
     let op = as_program(&format!("mirrors save {}", list.display()));
-    let env = [("SM_RUN", "Test"), ("SM_TERMINAL", "on")];
+    let env = [("holds", "Test"), ("terminal", "on")];
     let ended = sandbox.command(&op, &env, "").stderr(unread()).status();
     assert_eq!(ended.unwrap().code(), Some(0));
     let calls = std::fs::read_to_string(sandbox.path("calls")).unwrap();
@@ -560,7 +595,7 @@ done"#;
 const STARTED: &str = r#"
 read -r _ ignored < <(/usr/bin/grep SigIgn /proc/self/status)
 if (( 0x$ignored & 1 )); then echo "hangup ignored" >>"${0%/bin/*}/calls"; fi
-if [ -n "${SM_PASSWORD:-}" ]; then echo "password flag passed on" >>"${0%/bin/*}/calls"; fi
+if [ -n "${SM_GIVEN:-}" ]; then echo "password flag passed on" >>"${0%/bin/*}/calls"; fi
 "#;
 
 #[test]
@@ -585,7 +620,7 @@ fn sudo_gets_the_password_before_the_first_program() {
         if [ "$1" = --stdin ]; then read -r line; echo "read $line" >>"${{0%/bin/*}}/calls"; fi"#
     );
     sandbox.stand_in("sudo", &take);
-    let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let env = [RUN, &[("password", "on")]].concat();
     let taken = sandbox.op_given("mirrors rank", &env, "secret\n");
     assert_eq!((taken.code, &*taken.out), (Some(10), ""));
     assert_eq!(
@@ -602,7 +637,7 @@ fn sudo_gets_the_password_before_the_first_program() {
     );
     assert_eq!(
         taken.events,
-        ["last", "cmd\tsudo systemctl start reflector.service"]
+        ["settled", "cmd\tsudo systemctl start reflector.service"]
     );
 }
 
@@ -614,7 +649,7 @@ fn a_locked_account_ends_the_run_after_the_refused_password() {
     let attempts = r#"echo "someone:"; echo "When  Type  Source  Valid"
         for _ in {1..50}; do /usr/bin/date '+%F %T  TTY  /dev/pts/0  V'; done"#;
     sandbox.stand_in("faillock", attempts);
-    let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let env = [RUN, &[("password", "on")]].concat();
     let locked = sandbox.op_given("mirrors rank", &env, "wrong\n");
     assert_eq!(locked.out, "");
     assert_eq!(
@@ -630,7 +665,7 @@ fn a_locked_account_ends_the_run_after_the_refused_password() {
         ]
     );
     assert_eq!(locked.code, Some(1));
-    assert_eq!(locked.events, ["last", "refused"]);
+    assert_eq!(locked.events, ["settled", "refused"]);
 
     sandbox.stand_in("faillock", "exit 0");
     let open = sandbox.op_given("mirrors rank", &env, "wrong\n");
@@ -789,7 +824,7 @@ fn sudo_that_refused_a_password_takes_the_next() {
     sandbox.stand_in("sudo", ASKS);
     sandbox.stand_in("id", "echo someone");
     sandbox.stand_in("faillock", "exit 1");
-    let held = [("SM_PASSWORD", "on")];
+    let held = [("password", "on")];
     let question = "[sudo] password (system-manager): \n";
     let asked_twice = format!("{question}Wrong, again.\n{question}");
     let locked = ["id -un", "faillock --user someone"];
@@ -801,7 +836,7 @@ fn sudo_that_refused_a_password_takes_the_next() {
 
     let taken = sandbox.op_given("system validate", &held, "wrong\nright\n");
     assert_eq!((taken.code, &*taken.out), (Some(0), &*asked_twice));
-    assert_eq!(taken.events, ["last"]);
+    assert_eq!(taken.events, ["settled"]);
     assert_eq!(taken.calls, [&locked[..], &given, &checked].concat());
 
     // Without another one sudo took none, and the check goes on without a question.
@@ -903,7 +938,7 @@ fn firmware_with_nothing_to_update_is_no_failure() {
             &format!("cmd\t{update}"),
         ]
     );
-    let asking = sandbox.op("firmware update", &[("SM_TERMINAL", "on")]);
+    let asking = sandbox.op("firmware update", &[("terminal", "on")]);
     assert_eq!((asking.code, &*asking.out), (Some(0), ""));
     assert_eq!(asking.events, ["step\trefresh", "step\tupdate"]);
     assert_eq!(
@@ -1419,7 +1454,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
         sandbox.stand_in("podman", &answers.replace("IMAGES", images));
     };
     storage(r"printf 'a:b\t123\n<none>:<none>\t456\n'");
-    let trace = [("SM_TERMINAL", "off")];
+    let trace = [("terminal", "off")];
     let ready = sandbox.op("cleanup plan", &trace);
     assert_eq!(ready.code, Some(0));
     assert_eq!(
@@ -1603,7 +1638,7 @@ fn the_clean_up_removes_each_part_with_its_tool() {
 
     let asking = sandbox.op(
         "cleanup run orphans flatpak docker podman",
-        &[("SM_TERMINAL", "on")],
+        &[("terminal", "on")],
     );
     assert_eq!((asking.code, &*asking.out), (Some(0), ""));
     assert_eq!(
@@ -2310,7 +2345,7 @@ fn a_merge_goes_into_the_configuration_with_its_owner_and_mode() {
     // Only this user enters the folder of the copies.
     let entered = r#"/usr/bin/stat -c 'folder %a' "${1%/*}" >>"${0%/bin/*}/calls""#;
     diff_tool(&sandbox, "meld", entered);
-    let meld = [("SM_DIFF", "meld")];
+    let meld = [("diff", "meld")];
     let unmerged = sandbox.op(&merge, &meld);
     assert_eq!(unmerged.out, "");
     assert_eq!((unmerged.code, &unmerged.events[..]), (Some(12), &[][..]));
@@ -2356,7 +2391,7 @@ fn a_merge_goes_into_the_configuration_with_its_owner_and_mode() {
 
     diff_tool(&sandbox, "kdiff3", r#"echo merged >"$4""#);
     pending();
-    let kdiff3 = sandbox.op_of(&merge, &[], &[("SM_DIFF", "kdiff3")]);
+    let kdiff3 = sandbox.op_of(&merge, &[], &[("diff", "kdiff3")]);
     assert_eq!(kdiff3.out, "");
     assert_eq!(kdiff3.events, NONE);
     assert_eq!(kdiff3.calls[..4], copied);
@@ -2379,7 +2414,7 @@ fn a_merge_goes_into_the_configuration_with_its_owner_and_mode() {
         &format!("{AS_ROOT}\nif [ \"$1\" = stat ]; then exit 7; fi"),
     );
     pending();
-    let unknown = sandbox.op_of(&merge, &[], &[("SM_DIFF", "kdiff3")]);
+    let unknown = sandbox.op_of(&merge, &[], &[("diff", "kdiff3")]);
     assert_eq!((unknown.code, &*unknown.out), (Some(1), ""));
     assert_eq!(unknown.calls[..6], kdiff3.calls[..6]);
     assert_eq!(unknown.calls[6..], written[2..3]);
@@ -2399,7 +2434,7 @@ fn vim_merges_on_the_terminal_of_the_run() {
         sandbox.file("etc/a.conf", "current\n");
         sandbox.file("etc/a.conf.pacnew", "new\n");
     };
-    let vim = [("SM_DIFF", "vim")];
+    let vim = [("diff", "vim")];
     let own = owner();
     diff_tool(&sandbox, "vim", r#"echo merged >>"$2""#);
     pending();
@@ -2447,7 +2482,7 @@ fn vim_merges_on_the_terminal_of_the_run() {
 
     diff_tool(&sandbox, "meld", "exit 4");
     pending();
-    let failed = sandbox.op_of(&merge, &[], &[("SM_DIFF", "meld")]);
+    let failed = sandbox.op_of(&merge, &[], &[("diff", "meld")]);
     assert_eq!((failed.code, &*failed.out), (Some(1), ""));
     assert_eq!(
         failed.calls,
@@ -2466,7 +2501,7 @@ fn vim_merges_on_the_terminal_of_the_run() {
     // A tool that took the copy away merged nothing that could go in.
     diff_tool(&sandbox, "meld", r#"/usr/bin/rm "$1""#);
     pending();
-    let removed = sandbox.op_of(&merge, &[], &[("SM_DIFF", "meld")]);
+    let removed = sandbox.op_of(&merge, &[], &[("diff", "meld")]);
     assert_eq!((removed.code, &*removed.out), (Some(1), ""));
     assert_eq!(
         removed.calls,
@@ -2496,7 +2531,7 @@ fn sudoers_goes_in_only_where_it_parses() {
         &format!("{AS_ROOT}\nif [ \"$1\" = visudo ]; then exit 1; fi"),
     );
     diff_tool(&sandbox, "meld", r#"echo broken >>"$1""#);
-    let (meld, own) = ([("SM_DIFF", "meld")], owner());
+    let (meld, own) = ([("diff", "meld")], owner());
     for name in ["etc/sudoers", "etc/sudoers.d/admins"] {
         let file = format!("{dir}/{name}.pacnew");
         sandbox.stand_in("pacdiff", &format!("echo {file}"));
@@ -2589,7 +2624,7 @@ fn a_merge_takes_its_snapshot_only_once_something_changes() {
         sandbox.file("etc/a.conf", "current\n");
         sandbox.file("etc/a.conf.pacnew", "new\n");
     };
-    let (meld, own) = ([("SM_DIFF", "meld")], owner());
+    let (meld, own) = ([("diff", "meld")], owner());
     diff_tool(&sandbox, "meld", "");
     pending();
     let unmerged = sandbox.op_of(&format!("pacnew merge {file}"), &[], &meld);
@@ -2663,7 +2698,7 @@ fn a_merge_that_a_signal_ends_leaves_no_copy_behind() {
     ] {
         sandbox.stand_in("meld", ended);
         pending();
-        let stopped = sandbox.op_of(&format!("pacnew merge {file}"), &[], &[("SM_DIFF", "meld")]);
+        let stopped = sandbox.op_of(&format!("pacnew merge {file}"), &[], &[("diff", "meld")]);
         assert_eq!(stopped.events, NONE);
         assert_eq!((stopped.code, &*stopped.out), (None, ""), "{ended}");
         let (target, work, own) = (
@@ -3443,7 +3478,7 @@ fn the_manager_opens_as_a_unit_of_its_own() {
 fn the_extension_comes_and_goes_through_the_running_shell() {
     let sandbox = Sandbox::new("desktop-extension");
     let dir = sandbox.dir.display().to_string();
-    let traced = [("SM_TERMINAL", "off")];
+    let traced = [("terminal", "off")];
     let install = "busctl --user --timeout=300s call org.gnome.Shell /org/gnome/Shell \
                    org.gnome.Shell.Extensions InstallRemoteExtension s arch-update@RaphaelRochet";
     sandbox.stand_in("busctl", r#"echo 's "successful"'"#);
@@ -3524,7 +3559,7 @@ fn the_extension_comes_and_goes_through_the_running_shell() {
 }
 
 /// The programs of an operation named on fd 3, without a run around it.
-const TRACED: &[(&str, &str)] = &[("SM_TERMINAL", "off")];
+const TRACED: &[(&str, &str)] = &[("terminal", "off")];
 
 /// What comes before the arguments of every request that leaves the machine.
 const FETCH: &str =
@@ -3837,12 +3872,6 @@ fn the_details_of_a_package_are_of_that_package_only() {
     assert_eq!(unread.events, NONE);
     assert_eq!(unread.code, Some(11));
     assert_eq!(unread.calls, ["pacman -Qq -- half", "pacman -Qi -- half"]);
-
-    let neither = sandbox.op("packages info remote foo", &[]);
-    assert_eq!(told(&neither.out), [json!([])]);
-    assert_eq!(neither.events, NONE);
-    assert_eq!(neither.calls, NONE);
-    assert_eq!((neither.code, neither.calls.len()), (Some(0), 0));
 }
 
 /// What `packages versions` answers, from a line for each version, with `cache` or `archive`
@@ -4341,7 +4370,7 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         );
     }
     up_to_date(&sandbox, "echo 'linux 6.1 -> 6.2'");
-    for source in ["repo", "aur", "flatpak"] {
+    for source in ["repo", "aur"] {
         let behind = sandbox.op(&format!("packages install {source} a"), &[]);
         assert_eq!(behind.out, "");
         assert_eq!(behind.events, NONE);
@@ -4371,15 +4400,8 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         repo.events,
         ["cmd\tpacman -Qu", &format!("cmd\t{installed}")]
     );
-    let other = sandbox.op("packages install flatpak a", &[]);
-    assert_eq!(other.out, "");
-    assert_eq!(other.events, NONE);
-    assert_eq!(
-        (other.code, &other.calls[..]),
-        (Some(0), &["pacman -Qu".to_string()][..])
-    );
 
-    let paru = [("SM_AUR", "paru")];
+    let paru = [("aur", "paru")];
     sandbox.stand_in("pgrep", "echo 4711");
     let building = sandbox.op("packages install aur a", &paru);
     assert_eq!(building.events, NONE);
@@ -4412,7 +4434,7 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         built.events,
         [asked[0], asked[1], sync].map(|call| format!("cmd\t{call}"))
     );
-    let yay = sandbox.op("packages install aur a", &[("SM_AUR", "yay")]);
+    let yay = sandbox.op("packages install aur a", &[("aur", "yay")]);
     assert_eq!((yay.code, &*yay.out), (Some(0), ""));
     assert_eq!(yay.events, NONE);
     assert_eq!(
@@ -4430,7 +4452,7 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
     );
 
     // In verbose output the person answers the helper on the terminal of the run.
-    let asking = [paru[0], ("SM_TERMINAL", "on")];
+    let asking = [paru[0], ("terminal", "on")];
     let answered = sandbox.op("packages install aur a", &asking);
     assert_eq!((answered.code, &*answered.out), (Some(0), ""));
     assert_eq!(
@@ -4515,14 +4537,37 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
 }
 
 #[test]
+fn a_word_no_page_passes_is_refused_before_anything_runs() {
+    let sandbox = Sandbox::new("unknown-words");
+    for op in [
+        "packages info remote foo",
+        "packages install flatpak a",
+        "packages change repo:a other:b",
+        "packages change a",
+        "services list all",
+        "services log all a.service",
+        "services system mask a.service",
+        "cleanup run everything",
+        "desktop apply /bin/sm yes off off",
+        "desktop apply /bin/sm on monthly off",
+        "desktop apply /bin/sm on off maybe",
+    ] {
+        let refused = sandbox.op(op, &[]);
+        assert_eq!((refused.code, &*refused.out), (Some(1), ""), "{op}");
+        assert_eq!(refused.events, ["fail\t1"], "{op}");
+        assert_eq!(refused.calls, NONE, "{op}");
+    }
+}
+
+#[test]
 fn a_change_installs_first_and_removes_only_what_is_still_there() {
     let sandbox = Sandbox::new("packages-change");
     sandbox.stand_in("sudo", "exit 0");
     sandbox.stand_in("pgrep", "exit 1");
     sandbox.stand_in("paru", "exit 0");
     up_to_date(&sandbox, "exit 1");
-    let paru = [("SM_AUR", "paru"), TRACED[0]];
-    let all = "packages change remove:c repo:core/a aur:b other:e remove:gone repo:d remove:x";
+    let paru = [("aur", "paru"), TRACED[0]];
+    let all = "packages change remove:c repo:core/a aur:b remove:gone repo:d remove:x";
     let changed = sandbox.op(all, &paru);
     assert_eq!(changed.out, "");
     assert_eq!(changed.code, Some(0));
@@ -4784,7 +4829,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
         outcome
     };
     let checked = ["pacman -Qu", "pgrep -x makepkg"];
-    let paru = [("SM_AUR", "paru"), TRACED[0]];
+    let paru = [("aur", "paru"), TRACED[0]];
     let built = install(&["aur", "foo", "bar"], &paru);
     assert_eq!(built.code, Some(0), "{}", built.err);
     let work = format!("{dir}/tmp/tmp.*");
@@ -4812,7 +4857,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
         checked.map(|call| format!("cmd\t{call}"))
     );
     assert_eq!(sandbox.tree(), []);
-    let yay = install(&["aur", "foo"], &[("SM_AUR", "yay")]);
+    let yay = install(&["aur", "foo"], &[("aur", "yay")]);
     assert_eq!(
         yay.calls[2],
         format!(
@@ -4876,7 +4921,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
     assert_eq!(refused.calls.len(), 3, "{:?}", refused.calls);
 
     // A helper that is neither builds nothing where a review came with it.
-    let other = [("SM_AUR", "pikaur")];
+    let other = [("aur", "pikaur")];
     let args = [&reviewed[..], &["aur", "foo"]].concat();
     let unbuilt = sandbox.op_of("packages install", &args, &other);
     assert_eq!(unbuilt.out, "");
@@ -4909,7 +4954,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     sandbox.stand_in("pgrep", "exit 1");
     sandbox.stand_in("paru", "exit 0");
     up_to_date(&sandbox, "exit 1");
-    let env = [RUN, &[("SM_PASSWORD", "on"), ("SM_AUR", "paru")]].concat();
+    let env = [RUN, &[("password", "on"), ("aur", "paru")]].concat();
     let validated = [
         "systemd-inhibit --list",
         "sudo --stdin --prompt=[sudo] password (system-manager): ",
@@ -4920,7 +4965,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     let unlaid = sandbox.op_of("packages install", &missing, &env);
     assert_eq!(unlaid.out, "");
     assert_eq!(unlaid.code, Some(1));
-    assert_eq!(unlaid.events, ["last", "fail\t1"]);
+    assert_eq!(unlaid.events, ["settled", "fail\t1"]);
     assert_eq!(unlaid.calls, validated);
     assert_eq!(sandbox.tree(), []);
 
@@ -4969,7 +5014,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     assert_eq!(
         built.events,
         [
-            "last",
+            "settled",
             "cmd\tpacman -Qu",
             "cmd\tpgrep -x makepkg",
             &*format!(
@@ -4994,7 +5039,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     assert_eq!(sandbox.tree(), []);
     assert_eq!(built.code, Some(0));
     assert_eq!(built.calls[..3], validated);
-    assert_eq!(built.events[0], "last");
+    assert_eq!(built.events[0], "settled");
     assert_eq!(built.events.len(), 4, "{:?}", built.events);
 }
 
@@ -5049,10 +5094,10 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     sandbox.stand_in("makepkg", MAKEPKG);
     up_to_date(&sandbox, "exit 1");
     let mine = sandbox.file("mine", "mine\n").display().to_string();
-    let env = with(&hostile, &[("SM_AUR", "paru"), ("SM_PASSWORD", "on")]);
+    let env = with(&hostile, &[("aur", "paru"), ("password", "on")]);
     let install = |args: &[&str]| {
         let outcome = sandbox.op_of("packages install", args, &env);
-        assert_eq!(outcome.events, ["last"]);
+        assert_eq!(outcome.events, ["settled"]);
         assert_eq!(sandbox.tree(), []);
         outcome
     };
@@ -5862,7 +5907,7 @@ fn a_helper_is_built_from_the_commit_shown() {
     assert_eq!(sandbox.tree(), []);
 
     // In verbose output makepkg asks, and what fails it fails the install.
-    let asking = with(&hostile, &[("SM_TERMINAL", "on")]);
+    let asking = with(&hostile, &[("terminal", "on")]);
     let asked = sandbox.op("features install paru", &asking);
     assert_eq!((asked.code, &*asked.out), (Some(0), "unseen\n"));
     assert_eq!(asked.events, NONE);
@@ -6057,12 +6102,12 @@ fn a_build_goes_on_with_the_password_given() {
         r#"[[ $* == *--force* ]] && echo "${PACMAN_AUTH-none}""#,
     );
     up_to_date(&sandbox, "exit 1");
-    let env = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let env = [RUN, &[("password", "on")]].concat();
     let built = sandbox.op_given("features install paru", &env, "secret\n");
     assert_eq!(
         built.events,
         [
-            "last",
+            "settled",
             "cmd\tpacman -Qu",
             "cmd\tsudo pacman -S --needed base-devel",
             &*format!("cmd\tgit -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
@@ -6088,7 +6133,7 @@ fn a_build_goes_on_with_the_password_given() {
         ]
     );
     assert_eq!((built.code, &*built.out), (Some(0), "sudo\n"));
-    assert_eq!(built.events[0], "last");
+    assert_eq!(built.events[0], "settled");
     let asked = sandbox.op("features install paru", RUN);
     assert_eq!(
         asked.events,
@@ -6285,7 +6330,7 @@ fn pending_updates_come_from_every_source_asked() {
         "flatpak list --columns=application,arch,branch,active,name,version",
         "flatpak remote-ls --updates --columns=application,arch,branch,commit,version",
     ];
-    let all = [("SM_AUR", "paru"), ("SM_FLATPAK", "on")];
+    let all = [("aur", "paru"), ("flatpak", "on")];
 
     let alone = sandbox.op("upgrade list", &[]);
     assert_eq!(alone.events, NONE);
@@ -6392,7 +6437,7 @@ fn pending_updates_come_from_every_source_asked() {
         told(&warned.out),
         checked(&format!("{repo}aur\tbar\t1\t2\n"))
     );
-    let missing = sandbox.op_at_once("upgrade list", &[("SM_AUR", "nohelper")]);
+    let missing = sandbox.op_at_once("upgrade list", &[("aur", "nohelper")]);
     assert_eq!(missing.events, NONE);
     assert_eq!(missing.calls, ["checkupdates "]);
     assert_eq!(
@@ -6456,7 +6501,7 @@ fn a_check_waits_for_another_that_syncs_the_same_copy() {
 #[test]
 fn the_aur_is_asked_anew_before_an_update() {
     let sandbox = Sandbox::new("upgrade-aur");
-    let paru = [("SM_AUR", "paru"), TRACED[0]];
+    let paru = [("aur", "paru"), TRACED[0]];
     let asked = |pending: &str| {
         helper(&sandbox, "paru", "exit 9", "exit 9", pending);
         let outcome = sandbox.op_of("upgrade aur", &[], &paru);
@@ -6495,7 +6540,7 @@ fn the_aur_is_asked_anew_before_an_update() {
 
     // No helper chosen, or one that is not there, cannot be asked.
     for helper in ["", "nohelper"] {
-        let none = sandbox.op("upgrade aur", &[("SM_AUR", helper)]);
+        let none = sandbox.op("upgrade aur", &[("aur", helper)]);
         assert_eq!(none.events, NONE);
         assert_eq!(none.calls, NONE);
         assert_eq!(
@@ -6657,7 +6702,7 @@ fn a_second_update_ends_before_pacman() {
 
 /// A run of an update with the helper `paru` and Flatpak.
 fn updating() -> Vec<(&'static str, &'static str)> {
-    [RUN, &[("SM_AUR", "paru"), ("SM_FLATPAK", "on")]].concat()
+    [RUN, &[("aur", "paru"), ("flatpak", "on")]].concat()
 }
 
 const REPO: &str = "sudo pacman -Syu";
@@ -6710,7 +6755,7 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
     assert_eq!(all.events, noted(&calls));
 
     let yay = "yay --answerclean None --answerdiff None --answeredit None -Sua";
-    let other = sandbox.op("upgrade run", &[RUN, &[("SM_AUR", "yay")]].concat());
+    let other = sandbox.op("upgrade run", &[RUN, &[("aur", "yay")]].concat());
     assert_eq!((other.code, &*other.out), (Some(0), ""));
     assert_eq!(
         other.calls,
@@ -6735,7 +6780,7 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
         (Some(0), &[REPO.to_string()][..])
     );
     assert_eq!(neither.events, noted(&[REPO]));
-    let apps = sandbox.op("upgrade run", &[RUN, &[("SM_FLATPAK", "on")]].concat());
+    let apps = sandbox.op("upgrade run", &[RUN, &[("flatpak", "on")]].concat());
     assert_eq!((apps.code, &*apps.out), (Some(0), ""));
     assert_eq!(
         apps.calls,
@@ -6767,7 +6812,7 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
     assert_eq!(named.calls[4], "pins none");
 
     // In verbose output the tools ask, the helper on the terminal of the run.
-    let asking = [("SM_RUN", "Test"), ("SM_TERMINAL", "on"), env[2], env[3]];
+    let asking = [("holds", "Test"), ("terminal", "on"), env[2], env[3]];
     let asked = sandbox.op("upgrade run", &asking);
     assert_eq!((asked.code, &*asked.out), (Some(0), ""));
     assert_eq!(
@@ -6865,7 +6910,7 @@ fn an_update_builds_nothing_beside_another_build() {
         assert_eq!(building.events, noted(&[REPO, BUILDING, APPS]), "{update}");
     }
     // Without a helper nobody asks.
-    let apps = sandbox.op("upgrade run", &[RUN, &[("SM_FLATPAK", "on")]].concat());
+    let apps = sandbox.op("upgrade run", &[RUN, &[("flatpak", "on")]].concat());
     assert_eq!(apps.out, "");
     assert_eq!(
         apps.events,
@@ -6939,7 +6984,7 @@ fn an_update_builds_nothing_beside_another_build() {
     assert_eq!(unknown.events[3..], ["fail\t2"]);
     assert_eq!(unknown.calls.len(), 3, "{:?}", unknown.calls);
 
-    // A helper that ends as the update does for a build reads as one.
+    // A helper that ends with the code the update has for another build is none.
     sandbox.stand_in("pgrep", "exit 1");
     sandbox.stand_in("flatpak", "exit 0");
     helper(&sandbox, "paru", "exit 15", "exit 0", "exit 1");
@@ -6952,14 +6997,12 @@ fn an_update_builds_nothing_beside_another_build() {
             "sudo pacman -Syu",
             "pgrep -x makepkg",
             "paru --skipreview -Sua",
-            "flatpak update --assumeyes --noninteractive"
+            "flatpak update --assumeyes --noninteractive",
+            "paru --version",
+            "paru -Qua"
         ]
     );
-    assert_eq!(ended.code, Some(15));
-    assert_eq!(
-        ended.events,
-        noted(&[REPO, BUILDING, "paru --skipreview -Sua", APPS])
-    );
+    assert_eq!(ended.code, Some(0));
 }
 
 #[test]
@@ -7023,13 +7066,17 @@ fn a_failed_aur_update_ends_by_what_it_left() {
         (&done.calls, &done.events)
     );
 
-    // A helper that no longer starts ends the update as it ended itself.
+    // A helper that no longer starts is named as what failed.
     let broken = update(
         "echo 'error while loading shared libraries' >&2; exit 127",
         "exit 1",
     );
-    assert_eq!((broken.code, &*broken.err), (Some(5), ""));
-    assert_eq!(broken.events, noted(&[REPO, BUILDING, sync, APPS, version]));
+    assert_eq!((broken.code, &*broken.err), (Some(1), ""));
+    let noted_failed = [
+        noted(&[REPO, BUILDING, sync, APPS, version]),
+        vec!["fail\t127".to_string()],
+    ];
+    assert_eq!(broken.events, noted_failed.concat());
     assert_eq!(broken.calls, all[..6]);
 
     // The same after the packages named, and Flatpak failing after it fails the update.
@@ -7128,7 +7175,7 @@ fn an_update_builds_no_package_named_without_its_review() {
     sandbox.stand_in("pikaur", HELPER);
     let builds = r#"case "$1" in --packagelist) ;; *) echo "built ${PWD##*/}" ;; esac"#;
     sandbox.stand_in("makepkg", builds);
-    let env = [RUN, &[("SM_AUR", "paru")]].concat();
+    let env = [RUN, &[("aur", "paru")]].concat();
     let update = |args: &[&str]| {
         let outcome = sandbox.op_of("upgrade run", args, &env);
         assert_eq!(sandbox.tree(), []);
@@ -7202,7 +7249,7 @@ fn an_update_builds_no_package_named_without_its_review() {
     }
 
     // A helper that is neither builds nothing where a review is asked for.
-    let other = [RUN, &[("SM_AUR", "pikaur")]].concat();
+    let other = [RUN, &[("aur", "pikaur")]].concat();
     let program = sandbox.op("upgrade run --reviewed foo", &other);
     assert_eq!(program.out, "");
     assert_eq!(
@@ -7243,7 +7290,7 @@ fn a_locked_account_is_told_only_after_a_refused_password() {
         );
         sandbox.stand_in("faillock", &listed);
     };
-    let given = [RUN, &[("SM_PASSWORD", "on")]].concat();
+    let given = [RUN, &[("password", "on")]].concat();
     let refused = ["refused", "step\trepo", "cmd\tsudo pacman -Syu", "fail\t1"];
 
     // Fifty attempts that count lock the account, unless pam_faillock is set never to.
@@ -7262,7 +7309,7 @@ fn a_locked_account_is_told_only_after_a_refused_password() {
         ]
     );
     assert_eq!((locked.code, &*locked.out), (Some(1), ""));
-    assert_eq!(locked.events, ["last", "refused"]);
+    assert_eq!(locked.events, ["settled", "refused"]);
     assert_eq!(locked.calls.last().unwrap(), "faillock --user someone");
     // Not asked for the password, the update gets to pacman, which asks itself.
     let unasked = sandbox.op("upgrade run", RUN);

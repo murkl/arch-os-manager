@@ -22,7 +22,7 @@ pub struct SettingsPage {
     list: List<Target>,
     focus: Option<Target>,
     /// The app menu entry is being put in place. Its row waits and takes no press.
-    applying: Option<(Instant, Task<Result<crate::integration::Applied, Failure>>)>,
+    applying: Option<(Instant, Task<Result<crate::ops::desktop::Applied, Failure>>)>,
     /// Why the last switch could not be put in place.
     failed: Option<String>,
 }

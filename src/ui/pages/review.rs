@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::run::{Builds, Job, ask};
 use crate::data::aur;
 use crate::i18n::{t, tf};
-use crate::ops;
+use crate::ops::{self, upgrade::REVIEWED};
 use crate::run::{self, Failure, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
 use crate::ui::draw::{cut, put};
@@ -314,7 +314,7 @@ impl ReviewPage {
             return Ok(job);
         };
         if matches!(self.builds, Builds::Pending) {
-            job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
+            job.args = [vec![REVIEWED.to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
         for (at, base) in plan.bases.iter().enumerate() {
@@ -348,7 +348,7 @@ impl ReviewPage {
     /// The update of everything else, as where the AUR has nothing to build.
     fn without_aur(&self) -> Job {
         let mut job = self.job.clone();
-        job.args = vec!["--reviewed".to_string()];
+        job.args = vec![REVIEWED.to_string()];
         job
     }
 
@@ -667,7 +667,10 @@ mod tests {
     /// A page that has read one package with these files. Read anew, there would be nothing to
     /// build.
     fn page_of(pkgbuild: &str, others: Vec<aur::File>) -> ReviewPage {
-        let job = Job::new(ops::packages::INSTALL, vec!["aur".into(), "foo".into()]);
+        let job = Job::new(
+            ops::packages::INSTALL,
+            vec![ops::packages::AUR.into(), "foo".into()],
+        );
         let mut page = ReviewPage::new(job, Builds::Named(Vec::new()));
         let plan = Plan {
             names: vec!["foo".into()],
@@ -716,7 +719,7 @@ mod tests {
         };
         let mut update = failed(Builds::Pending);
         assert_eq!(offers(&mut update), (true, true));
-        assert_eq!(update.without_aur().args, ["--reviewed"]);
+        assert_eq!(update.without_aur().args, [REVIEWED]);
         let mut install = failed(Builds::Named(vec!["foo".into()]));
         assert_eq!(offers(&mut install), (false, false));
     }

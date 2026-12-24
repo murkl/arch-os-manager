@@ -87,7 +87,10 @@ fn aur_list(cx: &Cx) -> Result<Pending> {
     let work = Scratch::new()?;
     let errors = work.file("errors");
     let said = File::create(&errors).or_fail(&errors)?;
-    let helper = cx.cmd(cx.aur(), ["-Qua"]).heard(&said).or_fail(&errors)?;
+    let helper = cx
+        .cmd(&cx.given.aur, ["-Qua"])
+        .heard(&said)
+        .or_fail(&errors)?;
     let (pending, _) = helper.said();
     let said = std::fs::read(&errors).unwrap_or_default();
     let mut list = Pending::default();
@@ -192,10 +195,10 @@ fn list(cx: &mut Cx, _: &[String]) -> Result {
         None => Ok(Pending::default()),
     };
     std::thread::scope(|beside| {
-        let from_aur = !cx.aur().is_empty();
+        let from_aur = !cx.given.aur.is_empty();
         // One that cannot start to ask tells nothing.
         let aur = from_aur.then(|| beside.spawn(|| aur_list(cx).unwrap_or_default()));
-        let flatpak = cx.flatpak().then(|| beside.spawn(|| flatpak_list(cx)));
+        let flatpak = cx.given.flatpak.then(|| beside.spawn(|| flatpak_list(cx)));
         let repo = repo_list(cx);
         let (aur, flatpak) = (told(aur)?, told(flatpak)?);
         let mut pending = Pending {
@@ -240,10 +243,10 @@ fn idle(_: &mut Cx, args: &[String]) -> Result {
     }
 }
 
-/// What a run ends with where another package is built, which a helper may end with too.
-const BUILDING: i32 = 15;
+/// Before the AUR packages of a review, or alone where it left none.
+pub const REVIEWED: &str = "--reviewed";
 
-/// Repositories first, then what is built on top of them: after --reviewed the AUR packages
+/// Repositories first, then what is built on top of them: after `REVIEWED` the AUR packages
 /// given and no other, else all the helper finds, none while another package is built. A
 /// failing AUR helper leaves Flatpak still to update. It also fails where nothing is left to do
 /// and the AUR is out of reach, so what it left decides the end.
@@ -252,7 +255,7 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
         return exit(17);
     }
     let (reviewed, names) = match args {
-        [first, names @ ..] if first == "--reviewed" => (true, names),
+        [first, names @ ..] if first == REVIEWED => (true, names),
         names => (false, names),
     };
     // Named without a pin, a package is refused like any other that was not shown.
@@ -262,11 +265,10 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     let cx = &*cx;
     cx.step("repo");
     cx.sudo("pacman", ["-Syu"]).run()?;
-    let helper = !cx.aur().is_empty();
-    let built = if !helper {
+    let helper = !cx.given.aur.is_empty();
+    let building = helper && cx.building()?;
+    let built = if !helper || building {
         0
-    } else if cx.building()? {
-        BUILDING
     } else if !names.is_empty() {
         cx.step("aur");
         let named = names.iter().map(|name| format!("aur/{name}"));
@@ -278,44 +280,41 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     } else {
         0
     };
-    if cx.flatpak() {
+    if cx.given.flatpak {
         cx.step("flatpak");
         let yes = cx.unasked(&["--assumeyes", "--noninteractive"]);
         cx.cmd("flatpak", ["update"].iter().chain(yes)).run()?;
     }
-    if built == BUILDING {
+    if building {
         return exit(15);
     }
     if aur::unreviewed(cx) {
         return exit(16);
     }
     if built != 0 {
-        // A helper that no longer starts, as after a pacman update until it is rebuilt, ends
-        // with its own status, so its error names the cause.
-        if !cx.cmd(cx.aur(), ["--version"]).mute().quiet().ok() {
-            return exit(built);
+        // Fails by itself where it no longer starts, as after a pacman update until it is
+        // rebuilt.
+        cx.cmd(&cx.given.aur, ["--version"]).mute().quiet().run()?;
+        if left(cx)? {
+            return exit(11);
         }
-        return left(cx, 11);
+        return Ok(());
     }
-    if helper && reviewed && names.is_empty() {
-        // A review that could not ask the AUR showed nothing either, and the person may leave
-        // out what it could not show.
-        return left(cx, 18);
+    // A review that could not ask the AUR showed nothing either, and the person may leave out
+    // what it could not show.
+    if helper && reviewed && names.is_empty() && left(cx)? {
+        return exit(18);
     }
     Ok(())
 }
 
-/// Ends a run by what the AUR still has pending: nothing is no error, out of reach is its own,
-/// anything else the one given.
-fn left(cx: &Cx, code: i32) -> Result {
+/// Whether the AUR still has something pending. Out of reach ends the run.
+fn left(cx: &Cx) -> Result<bool> {
     let pending = aur_list(cx)?;
     if !pending.failed.is_empty() {
-        exit(13)
-    } else if pending.updates.is_empty() {
-        Ok(())
-    } else {
-        exit(code)
+        return exit(13);
     }
+    Ok(!pending.updates.is_empty())
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::exec::{ARCH_UPDATE, Cmd, OrFail, arch_update_dir, arg, base};
+use super::exec::{ARCH_UPDATE, Cmd, OrFail, arch_update_dir, arg, base, unknown};
 use super::{Area, Cx, Op, Operation, Query, Result, exit};
 
 pub static AREA: Area = Area {
@@ -115,9 +115,26 @@ fn remove(files: &[&Path]) -> Result {
     removed
 }
 
-/// The program, then on or off for the menu entry, how often the timer announces or off, and
-/// on or off for the update indicator, set up only where installed. All follow the program
-/// wherever it lies.
+/// What `apply` puts in place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Applied {
+    /// The menu entry.
+    pub entry: bool,
+    /// How often the timer announces, or `off`.
+    pub timer: &'static str,
+    /// The update indicator, set up only where installed.
+    pub indicator: bool,
+}
+
+impl Applied {
+    /// The arguments of `apply` for the program at `path`.
+    pub fn args<'a>(&self, path: &'a str) -> [&'a str; 4] {
+        let on = |on| if on { "on" } else { "off" };
+        [path, on(self.entry), self.timer, on(self.indicator)]
+    }
+}
+
+/// What `Applied::args` names. All of it follows the program wherever it lies.
 fn apply(cx: &mut Cx, args: &[String]) -> Result {
     let program = arg(args, 0)?;
     if program.contains(['"', '\\', '`', '$', '%']) {
@@ -128,9 +145,14 @@ fn apply(cx: &mut Cx, args: &[String]) -> Result {
         "daily" => Some("1d"),
         "weekly" => Some("1w"),
         "off" => None,
-        other => return Err("hourly, daily, weekly or off").or_fail(other),
+        other => return unknown(other),
     };
-    let (entry, indicator) = (arg(args, 1)? == "on", arg(args, 3)? == "on");
+    let on = |index| match arg(args, index)? {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => unknown(other),
+    };
+    let (entry, indicator) = (on(1)?, on(3)?);
     let data = base("XDG_DATA_HOME", "/.local/share")?;
     let config = base("XDG_CONFIG_HOME", "/.config")?;
     menu_entry(&data, program, entry)?;

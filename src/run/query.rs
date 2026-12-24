@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 
-use super::{Failure, Op, attach, command, pipe};
-use crate::ops::Query;
+use super::{Failure, GIVEN, Op, attach, command, pipe};
+use crate::ops::{Event, Query};
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -110,7 +110,8 @@ fn run(
     each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let cmd = command(op, &args).map_err(|e| Failure::new(op, e))?;
+    let given = GIVEN.lock().unwrap().clone();
+    let cmd = command(op, &args, &given).map_err(|e| Failure::new(op, e))?;
     collect(op, cmd, limit, each)
 }
 
@@ -177,6 +178,7 @@ fn collect(
     let events = events.join().unwrap_or_default();
     let _ = done.send(());
 
+    let stderr = String::from_utf8_lossy(&stderr);
     if timed_out.load(Ordering::SeqCst) {
         let mut f = Failure::new(op, format!("{op}: no answer within {} s", limit.as_secs()));
         f.tail = stderr.lines().map(str::to_string).collect();
@@ -185,21 +187,27 @@ fn collect(
     if status.success() {
         return Ok(out);
     }
-    let fail = events.lines().find(|l| l.starts_with("fail\t"));
+    let failed = events
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .find_map(|line| match Event::read(line) {
+            Some(Event::Failed(failed)) => Some(failed),
+            _ => None,
+        });
     let code = status.code().or(status.signal().map(|s| 128 + s));
     let lines: Vec<&str> = stderr.lines().collect();
     let tail = lines[lines.len().saturating_sub(20)..]
         .iter()
         .map(|l| l.to_string())
         .collect();
-    Err(Failure::classify(op, code, fail, tail))
+    Err(Failure::classify(op, code, failed.as_ref(), tail))
 }
 
-fn read_thread(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+fn read_thread(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = r.read_to_end(&mut buf);
-        String::from_utf8_lossy(&buf).into_owned()
+        buf
     })
 }
 

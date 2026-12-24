@@ -2,19 +2,10 @@
 //! settings and the optional packages say.
 
 use crate::data::features::Features;
-use crate::ops;
+use crate::ops::{self, desktop::Applied};
 use crate::run::{self, Failure, query_bytes};
 use crate::settings::Settings;
 use crate::state::State;
-
-/// What is in place after `apply`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Applied {
-    pub entry: bool,
-    /// How often the timer announces, or `off`.
-    pub timer: &'static str,
-    pub indicator: bool,
-}
 
 /// Writes or removes the entry, its icon and the timer, for this program where it lies now.
 /// The update indicator, where it is installed, checks and updates through this program.
@@ -27,16 +18,8 @@ pub fn apply(settings: &Settings, features: &Features) -> Result<Applied, Failur
         return Err(Failure::new(ops::desktop::APPLY, gone));
     }
     let applied = plan(settings, features);
-    let on = |b: bool| if b { "on" } else { "off" };
-    query_bytes(
-        ops::desktop::APPLY,
-        &[
-            &exe.display().to_string(),
-            on(applied.entry),
-            applied.timer,
-            on(applied.indicator),
-        ],
-    )?;
+    let args = exe.display().to_string();
+    query_bytes(ops::desktop::APPLY, &applied.args(&args))?;
     Ok(applied)
 }
 

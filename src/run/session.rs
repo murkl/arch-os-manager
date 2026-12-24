@@ -12,13 +12,14 @@ use rustix::io::Errno;
 use rustix::pty::OpenptFlags;
 use rustix::termios::{LocalModes, Winsize};
 
-use super::{Op, attach, command, pipe};
+use super::{GIVEN, Op, attach, command, pipe};
+use crate::ops;
 
 #[derive(Debug)]
 pub enum Event {
     Output(Vec<u8>),
-    /// A line the operation wrote to fd 3.
-    Line(String),
+    /// What the operation told on fd 3.
+    Told(ops::Event),
     /// The exit code. A signal counts as 128 plus its number.
     Exit(i32),
 }
@@ -85,7 +86,7 @@ impl Session {
         mut cmd: std::process::Command,
         (rows, cols): (u16, u16),
         sink: impl Fn(Event) + Send + Sync + 'static,
-        given: Vec<Given>,
+        given: Vec<Held>,
     ) -> Result<Session, String> {
         let (given, held): (Vec<_>, _) = given.into_iter().unzip();
         let master =
@@ -209,6 +210,11 @@ impl Session {
 /// read of the terminal the events written meanwhile go first, so an event reaches the runtime
 /// before any output written after it, as the hand-over before the AUR helper's first question.
 fn relay(terminal: BorrowedFd<'_>, events: OwnedFd, sink: &dyn Fn(Event)) {
+    let told = |line: &[u8]| {
+        ops::Event::read(line)
+            .into_iter()
+            .for_each(|e| sink(Event::Told(e)))
+    };
     let mut events = Some(events);
     let (mut open, mut pending, mut buf) = (true, Vec::new(), [0u8; 8192]);
     while open || events.is_some() {
@@ -240,16 +246,14 @@ fn relay(terminal: BorrowedFd<'_>, events: OwnedFd, sink: &dyn Fn(Event)) {
         }
         while let Some(at) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..=at).collect();
-            sink(Event::Line(
-                String::from_utf8_lossy(&line[..at]).into_owned(),
-            ));
+            told(&line[..at]);
         }
         if let Some(bytes) = output {
             sink(Event::Output(bytes));
         }
     }
     if !pending.is_empty() {
-        sink(Event::Line(String::from_utf8_lossy(&pending).into_owned()));
+        told(&pending);
     }
 }
 
@@ -277,25 +281,25 @@ fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
 }
 
 /// What a run reads from, and where that is written to.
-type Given = (OwnedFd, UnixStream);
+type Held = (OwnedFd, UnixStream);
 
 /// The command of a run, and what it is given at fd 4 and on. Only what elevates holds shutdown
 /// off: systemctl refuses a reboot while its caller's own lock blocks it. With the password held,
 /// sudo takes it from fd 4 and this program's renewal from fd 5, never from the terminal, where
 /// any program of the run could ask for it in sudo's words.
-fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Given>), String> {
-    let mut cmd = command(op, args)?;
-    let mut given = Vec::new();
+fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Held>), String> {
+    let mut given = GIVEN.lock().unwrap().clone();
+    given.shown = true;
+    let mut held = Vec::new();
     if op.operation.sudo {
-        cmd.env("SM_RUN", op.title());
+        given.holds = op.title().to_string();
         if let Some(password) = super::sudo::get() {
-            cmd.env("SM_PASSWORD", "on");
+            given.password = true;
             let holding = || super::sudo::holding(&password).map_err(|e| e.to_string());
-            given = vec![holding()?, holding()?];
+            held = vec![holding()?, holding()?];
         }
     }
-    cmd.env("SM_TERMINAL", if super::terminal() { "on" } else { "off" });
-    Ok((cmd, given))
+    Ok((command(op, args, &given)?, held))
 }
 
 fn err(e: rustix::io::Errno) -> String {

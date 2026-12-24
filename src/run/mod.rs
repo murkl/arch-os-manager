@@ -20,11 +20,11 @@ use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::i18n::t;
-use crate::ops::{self, Op};
+use crate::ops::{self, Failed, Given, Op};
 
 /// Whether the optional packages an operation needs are all there.
 pub fn available(op: Op, features: &crate::data::features::Features) -> bool {
@@ -43,49 +43,29 @@ pub fn configure(
     settings: &crate::settings::Settings,
     features: Option<&crate::data::features::Features>,
 ) {
-    set_terminal(settings.terminal());
+    let mut given = GIVEN.lock().unwrap();
+    given.verbose = settings.terminal();
     if let Some(features) = features {
-        set_aur(features.aur_helper(settings.aur_helper.as_deref()));
-        set_diff(features.diff_tool(settings.diff_tool.as_deref()));
-        set_flatpak(features.flatpak(settings.flatpak.unwrap_or(true)));
+        let helper = features.aur_helper(settings.aur_helper.as_deref());
+        given.aur = helper.unwrap_or_default().to_string();
+        let tool = features.diff_tool(settings.diff_tool.as_deref());
+        given.diff = tool.unwrap_or_default().to_string();
+        given.flatpak = features.flatpak(settings.flatpak.unwrap_or(true));
     }
 }
 
-static AUR: Mutex<String> = Mutex::new(String::new());
+/// What every operation is given.
+static GIVEN: LazyLock<Mutex<Given>> = LazyLock::new(Default::default);
 
-/// The AUR helper operations get as `$SM_AUR`, empty for none.
-pub fn set_aur(helper: Option<&str>) {
-    *AUR.lock().unwrap() = helper.unwrap_or_default().to_string();
-}
-
+/// The AUR helper operations get.
 pub fn aur() -> Option<String> {
-    let helper = AUR.lock().unwrap().clone();
+    let helper = GIVEN.lock().unwrap().aur.clone();
     (!helper.is_empty()).then_some(helper)
 }
 
-static DIFF: Mutex<&str> = Mutex::new("");
-
-/// The diff tool operations get as `$SM_DIFF`, empty for none.
-pub fn set_diff(tool: Option<&'static str>) {
-    *DIFF.lock().unwrap() = tool.unwrap_or_default();
-}
-
-static FLATPAK: Mutex<&str> = Mutex::new("off");
-
-/// Whether operations update Flatpak, as `$SM_FLATPAK`: on or off.
-pub fn set_flatpak(on: bool) {
-    *FLATPAK.lock().unwrap() = if on { "on" } else { "off" };
-}
-
-static TERMINAL: AtomicBool = AtomicBool::new(false);
-
-/// Verbose output: the runtime answers no prompt, and a run gets `SM_TERMINAL=on`.
-pub fn set_terminal(on: bool) {
-    TERMINAL.store(on, Ordering::Relaxed);
-}
-
+/// Verbose output: the runtime answers no prompt.
 pub fn terminal() -> bool {
-    TERMINAL.load(Ordering::Relaxed)
+    GIVEN.lock().unwrap().verbose
 }
 
 static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
@@ -136,7 +116,7 @@ pub fn cleanup() {
 }
 
 /// The operation as this program runs it, also after an update replaced its file.
-fn command(op: Op, args: &[String]) -> Result<Command, String> {
+fn command(op: Op, args: &[String], given: &Given) -> Result<Command, String> {
     // A unit test is no program that runs operations: those are tested in tests/ops.rs.
     if cfg!(test) {
         return Err(format!("{op} runs in the built program only"));
@@ -147,9 +127,7 @@ fn command(op: Op, args: &[String]) -> Result<Command, String> {
     // Every tool answers in the words the operations read. A shell script one starts, such as
     // makepkg, would read BASH_ENV and ENV.
     cmd.env("LC_ALL", "C.UTF-8")
-        .env("SM_AUR", AUR.lock().unwrap().as_str())
-        .env("SM_DIFF", *DIFF.lock().unwrap())
-        .env("SM_FLATPAK", *FLATPAK.lock().unwrap())
+        .env(Given::NAME, given.text())
         .env("SUDO_PROMPT", sudo::PROMPT)
         .env_remove("BASH_ENV")
         .env_remove("ENV");
@@ -219,8 +197,13 @@ impl Failure {
         }
     }
 
-    /// From an exit code, the first `fail` line the operation wrote, and the output.
-    pub fn classify(op: Op, code: Option<i32>, fail: Option<&str>, tail: Vec<String>) -> Failure {
+    /// From an exit code, where the operation says it failed first, and the output.
+    pub fn classify(
+        op: Op,
+        code: Option<i32>,
+        failed: Option<&Failed>,
+        tail: Vec<String>,
+    ) -> Failure {
         let own = op.area;
         // The last line that names a cause. The longest pattern it holds is the most specific.
         let hint = || {
@@ -241,10 +224,8 @@ impl Failure {
                 None => (None, None),
             },
         };
-        let detail = match (fail.map(|f| f.split('\t').collect::<Vec<_>>()), code) {
-            (Some(f), _) if f.len() >= 5 => {
-                format!("{}:{}: {} (exit {})", f[2], f[3], f[4], f[1])
-            }
+        let detail = match (failed, code) {
+            (Some(failed), _) => failed.to_string(),
             (_, Some(c)) => format!("{op}: exit {c}"),
             (_, None) => format!("{op}: stopped by a signal"),
         };
@@ -299,7 +280,12 @@ mod tests {
         let failed = Failure::classify(
             ops::packages::INSTALLED.op,
             Some(1),
-            Some("fail\t3\tpackages.rs\t15\tpacman -Q"),
+            Some(&Failed {
+                code: 3,
+                file: "packages.rs".into(),
+                line: 15,
+                command: "pacman -Q".into(),
+            }),
             vec![],
         );
         assert_eq!(failed.known, None);

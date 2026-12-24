@@ -417,7 +417,7 @@ impl Page for PasswordPage {
                 Some(Ok(())) => return self.authorized(ctx),
                 Some(Err(f)) => {
                     self.probe = None;
-                    if f.code == Some(10) {
+                    if f.code == Some(ops::system::PASSWORD) {
                         self.needed = true;
                     } else {
                         self.failed = Some(f);
@@ -435,7 +435,7 @@ impl Page for PasswordPage {
         match run.result() {
             Some(Ok(())) => self.authorized(ctx),
             // sudo refused it, which the operation tells as `refused`: the person types it anew.
-            Some(Err(f)) if f.code == Some(10) && refused => {
+            Some(Err(f)) if f.code == Some(ops::system::PASSWORD) && refused => {
                 run::sudo::forget();
                 self.auth = None;
                 // sudo also refuses a user it turns away, after taking the password: its words
@@ -454,7 +454,7 @@ impl Page for PasswordPage {
                 Flow::Stay
             }
             // sudo took it and asks the next command again, as where it keeps no time stamp.
-            Some(Err(f)) if f.code == Some(10) => self.authorized(ctx),
+            Some(Err(f)) if f.code == Some(ops::system::PASSWORD) => self.authorized(ctx),
             Some(Err(f)) => {
                 run::sudo::forget();
                 self.auth = None;

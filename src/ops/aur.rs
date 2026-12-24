@@ -170,16 +170,16 @@ const HELPERS: [(&str, &[&str], &str); 2] = [
 /// terminal.
 #[track_caller]
 pub fn sync<'a, S: AsRef<OsStr>>(cx: &'a Cx, args: impl IntoIterator<Item = S>) -> Result<Cmd<'a>> {
-    let known = HELPERS.iter().find(|(helper, ..)| *helper == cx.aur());
+    let known = HELPERS.iter().find(|(helper, ..)| *helper == cx.given.aur);
     let spared = known.map_or(&[][..], |(_, spared, _)| spared);
     let mut options: Vec<OsString> = spared.iter().map(OsString::from).collect();
     if let Some(work) = &cx.pinned {
         let unknown = "builds no review";
-        let (.., reload) = known.ok_or(unknown).or_fail(cx.aur())?;
+        let (.., reload) = known.ok_or(unknown).or_fail(&cx.given.aur)?;
         options.extend(["--makepkg".into(), work.file(MAKEPKG).into(), reload.into()]);
     }
     options.extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
-    let helper = cx.cmd(cx.aur(), options);
+    let helper = cx.cmd(&cx.given.aur, options);
     Ok(if cx.asks() {
         helper.on_terminal()
     } else {

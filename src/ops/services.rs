@@ -1,6 +1,6 @@
 //! The services of systemd, the system's and this user's.
 
-use super::exec::{OrFail, arg};
+use super::exec::{OrFail, arg, unknown};
 use super::{Area, Cx, Op, Operation, Query, Result};
 use crate::data::journal::{self, Entry};
 use crate::data::services::{self, Service};
@@ -23,12 +23,25 @@ pub const LOG: Query<Vec<Entry>> = AREA.query("log");
 pub const SYSTEM: Op = AREA.op("system");
 pub const USER: Op = AREA.op("user");
 
-/// system or user: the loaded units with their state, joined with the unit files and theirs.
+/// The services an operation is about: the system's or this user's.
+pub fn scope(user: bool) -> &'static str {
+    if user { "user" } else { "system" }
+}
+
+/// Whether the first argument names this user's.
+#[track_caller]
+fn of_user(args: &[String]) -> Result<bool> {
+    let named = arg(args, 0)?;
+    let known = [true, false].into_iter().find(|user| scope(*user) == named);
+    known.map_or_else(|| unknown(named), Ok)
+}
+
+/// After the scope: the loaded units with their state, joined with the unit files and theirs.
 /// The system's also names the units the graphical session cannot do without, the display
 /// manager and the bus, by what their alias stands for. GNOME's own user units refuse a manual
 /// stop.
 fn list(cx: &mut Cx, args: &[String]) -> Result {
-    let user = arg(args, 0)? == "user";
+    let user = of_user(args)?;
     let scope: &[&str] = if user { &["--user"] } else { &[] };
     let asked = |what: &[&'static str]| {
         let args = scope
@@ -40,7 +53,7 @@ fn list(cx: &mut Cx, args: &[String]) -> Result {
     let units = asked(&["list-units", "--type=service", "--all"])?;
     let files = asked(&["list-unit-files", "--type=service"])?;
     let mut session = String::new();
-    if args[0] == "system" {
+    if !user {
         let ids = [
             "show",
             "--property=Id",
@@ -54,10 +67,10 @@ fn list(cx: &mut Cx, args: &[String]) -> Result {
     LIST.tell(&services::parse(&units, &files, &session, user).or_fail("systemctl")?)
 }
 
-/// system or user, then the unit: its latest journal entries. Without --all a message over
+/// The scope, then the unit: its latest journal entries. Without --all a message over
 /// 4 KiB, such as a core dump's stack trace, comes as null.
 fn log(cx: &mut Cx, args: &[String]) -> Result {
-    let scope = if arg(args, 0)? == "user" {
+    let scope = if of_user(args)? {
         "--user-unit"
     } else {
         "--unit"
@@ -89,6 +102,8 @@ fn user(cx: &mut Cx, args: &[String]) -> Result {
 #[track_caller]
 fn verb(args: &[String]) -> Result<&str> {
     let verb = arg(args, 0)?;
-    let offered = ["start", "stop", "restart", "enable", "disable"].contains(&verb);
-    offered.then_some(verb).ok_or("not offered").or_fail(verb)
+    match verb {
+        "start" | "stop" | "restart" | "enable" | "disable" => Ok(verb),
+        _ => unknown(verb),
+    }
 }

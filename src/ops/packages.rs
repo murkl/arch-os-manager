@@ -4,16 +4,28 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::exec::{OrFail, Scratch, arg, pass, tell};
+use super::exec::{OrFail, Scratch, arg, pass, tell, unknown};
 use super::{Area, Cx, Hint, Op, Operation, Query, Result, aur, exit};
 use crate::data::aur::Package;
 use crate::data::packages::{Found, Installed, parse_info, parse_search};
 use crate::data::versions::{Version, Versions};
 
+/// Where `install` and `change` take a package from, and what else `change` does with one.
+pub const REPO: &str = "repo";
+pub const AUR: &str = "aur";
+pub const OUT: &str = "remove";
+
+/// What `info` reads: a package of a repository or the installed one.
+pub const SYNC: &str = "sync";
+pub const LOCAL: &str = "local";
+
+/// The code of a package that is not there.
+pub const NOT_FOUND: i32 = 11;
+
 pub static AREA: Area = Area {
     errors: &[
         (10, "AUR unreachable"),
-        (11, "Package not found\nRefresh the package list.\n"),
+        (NOT_FOUND, "Package not found\nRefresh the package list.\n"),
         (13, "System not up to date\nUpdate first.\n"),
         (
             14,
@@ -145,24 +157,24 @@ fn aur_info(cx: &mut Cx, args: &[String]) -> Result {
     AUR_INFO.tell(&packages(&answers)?)
 }
 
-/// sync <repo/name> reads a repository, local <name> the installed package. For a name pacman
+/// `SYNC` and repo/name, or `LOCAL` and the name of the installed package. For a name pacman
 /// -Q also answers with a package that provides it, which is another.
 fn info(cx: &mut Cx, args: &[String]) -> Result {
     let about = |asked: [&str; 3]| cx.cmd("pacman", asked).out().ok();
     let found = match arg(args, 0)? {
-        "sync" => about(["-Si", "--", arg(args, 1)?]),
-        "local" => {
+        SYNC => about(["-Si", "--", arg(args, 1)?]),
+        LOCAL => {
             let name = arg(args, 1)?;
             let (named, _) = cx.cmd("pacman", ["-Qq", "--", name]).quiet().said();
             (named == name)
                 .then(|| about(["-Qi", "--", name]))
                 .flatten()
         }
-        _ => Some(String::new()),
+        other => return unknown(other),
     };
     match found {
         Some(details) => INFO.tell(&parse_info(&details)),
-        None => exit(11),
+        None => exit(NOT_FOUND),
     }
 }
 
@@ -396,25 +408,27 @@ fn aur_install<'a>(cx: &Cx, packages: impl Iterator<Item = &'a str>) -> Result {
     built
 }
 
-/// repo or aur, then the packages.
+/// `REPO` or `AUR`, then the packages.
 fn install(cx: &mut Cx, args: &[String]) -> Result {
     let source = arg(args, 0)?;
     let packages = args[1..].iter().map(String::as_str);
+    if ![REPO, AUR].contains(&source) {
+        return unknown(source);
+    }
     if cx.behind() {
         return exit(13);
     }
     match source {
-        "repo" => {
+        REPO => {
             let needed = ["-S", "--needed", "--"].into_iter().chain(packages);
             cx.sudo("pacman", needed).run()
         }
-        "aur" => {
+        _ => {
             if cx.building()? {
                 return exit(14);
             }
             aur_install(cx, packages)
         }
-        _ => Ok(()),
     }
 }
 
@@ -425,14 +439,23 @@ fn remove(cx: &mut Cx, args: &[String]) -> Result {
         .run()
 }
 
-/// repo:<repo/name>, aur:<name> and remove:<name>. Installed first, so a package that replaces
+/// An argument of `change`: `REPO`, `AUR` or `OUT`, and the package.
+pub fn changed(kind: &str, package: &str) -> String {
+    format!("{kind}:{package}")
+}
+
+/// What `changed` names. Installed first, so a package that replaces
 /// another takes it out in its own transaction or provides what depends on it.
 fn change(cx: &mut Cx, args: &[String]) -> Result {
-    let of = |kind: &str| -> Vec<&str> {
-        let named = args.iter().filter_map(|arg| arg.strip_prefix(kind));
-        named.collect()
-    };
-    let (repo, from_aur, remove) = (of("repo:"), of("aur:"), of("remove:"));
+    let (mut repo, mut from_aur, mut remove) = (Vec::new(), Vec::new(), Vec::new());
+    for arg in args {
+        match arg.split_once(':') {
+            Some((REPO, package)) => repo.push(package),
+            Some((AUR, package)) => from_aur.push(package),
+            Some((OUT, package)) => remove.push(package),
+            _ => return unknown(arg),
+        }
+    }
     if !(repo.is_empty() && from_aur.is_empty()) && cx.behind() {
         return exit(13);
     }

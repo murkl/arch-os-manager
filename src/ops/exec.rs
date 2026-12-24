@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-use super::Op;
+use super::{Event, Failed, Given, Op};
 
 /// The programs of the operation that run now.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -99,6 +99,12 @@ impl<T, E: std::fmt::Display> OrFail<T> for std::result::Result<T, E> {
     }
 }
 
+/// Refuses a word no page passes.
+#[track_caller]
+pub fn unknown<T>(word: &str) -> Result<T> {
+    Err("not offered").or_fail(word)
+}
+
 /// The argument at `index`, which the page that starts the operation passes.
 #[track_caller]
 pub fn arg(args: &[String], index: usize) -> Result<&str> {
@@ -123,18 +129,11 @@ pub const PINS: &str = "pins";
 /// What an operation works with.
 pub struct Cx {
     op: Op,
+    pub given: Given,
     events: Option<File>,
     trace: Trace,
     /// sudo took the password, so makepkg asks it the same way.
     elevated: bool,
-    /// Whether tools prompt, as with verbose output.
-    asks: bool,
-    /// The diff tool chosen in the settings, empty for none.
-    diff: String,
-    /// The AUR helper chosen in the settings, empty for none.
-    aur: String,
-    /// Whether the settings have Flatpak updated and it is there.
-    flatpak: bool,
     /// Another run kept the lock this one asked for.
     taken: bool,
     /// The folder `aur::pin` lays out with what was reviewed, kept while the operation lives.
@@ -151,34 +150,30 @@ impl Cx {
         // Ignored, not handled, so every program of the run inherits it: sudo passes pacman no
         // hangup.
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
-        let env = |name| std::env::var(name).unwrap_or_default();
+        let given = Given::read().or_fail(Given::NAME)?;
         // First of all, before anything opened here could get one of these numbers and before a
         // program starts that would inherit the password.
         let events = owned(3).map(File::from);
-        let password = (env("SM_PASSWORD") == "on").then(|| (owned(4), owned(5)));
+        let password = given.password.then(|| (owned(4), owned(5)));
         take_signals();
         let mut cx = Cx {
             op,
+            given,
             events,
             trace: Trace::Off,
             elevated: false,
-            asks: env("SM_TERMINAL") == "on",
-            diff: env("SM_DIFF"),
-            aur: env("SM_AUR"),
-            flatpak: env("SM_FLATPAK") == "on",
             taken: false,
             pinned: None,
             _lock: None,
         };
-        let run = env("SM_RUN");
-        if !run.is_empty() {
+        if !cx.given.holds.is_empty() {
             if let Some(path) = lock_path(op.area.name) {
                 let file = File::options().append(true).create(true).open(path);
                 let file = file.or_fail("lock")?;
                 cx.taken = !take(&file, &op.area.lock).or_fail("lock")?;
                 cx._lock = Some(file);
             }
-            inhibit(&run);
+            inhibit(&cx.given.holds);
         }
         match password {
             Some((Some(password), Some(renewal))) => cx.elevate(password, renewal)?,
@@ -191,9 +186,9 @@ impl Cx {
     /// Names each program started from here on: with verbose output on the terminal, else on
     /// fd 3 where a run shows them.
     pub fn trace(&mut self) {
-        self.trace = match std::env::var("SM_TERMINAL").as_deref() {
-            Ok("on") => Trace::Terminal,
-            Ok("off") => Trace::Events,
+        self.trace = match (self.given.shown, self.asks()) {
+            (_, true) => Trace::Terminal,
+            (true, _) => Trace::Events,
             _ => Trace::Off,
         };
     }
@@ -203,32 +198,30 @@ impl Cx {
     /// from fd 4, and the program renews sudo's time stamp from fd 5 each minute while this
     /// process lives. After a wrong one the same sudo gets the next the person types, since a
     /// prompt left without one counts towards the lock of pam_faillock too. Its question ends
-    /// the line, so the program counts them against the passwords handed in. `last` on fd 3
-    /// says that no other password is needed, or none helps, `refused` that sudo took none.
+    /// the line, so the program counts them against the passwords handed in. Where sudo took none,
     /// sudo then asks on the terminal, but a locked account ends the run.
     fn elevate(&mut self, password: OwnedFd, renewal: OwnedFd) -> Result {
         if locked() {
-            self.event("last");
+            self.event(&Event::Settled);
         }
         let prompt = std::env::var("SUDO_PROMPT").unwrap_or_default();
         let taken = Command::new("sudo")
             .args(["--stdin", &format!("--prompt={prompt}\n"), "--validate"])
-            .env_remove("SM_PASSWORD")
+            .env_remove(Given::NAME)
             .stdin(password)
             .status()
             .is_ok_and(|status| status.success());
         if !taken {
-            self.event("refused");
+            self.event(&Event::Refused);
             if locked() {
-                say!("account locked by pam_faillock");
-                return exit(1);
+                return Err("account locked by pam_faillock").or_fail("sudo");
             }
         } else {
-            self.event("last");
+            self.event(&Event::Settled);
             let spawned = Command::new("/proc/self/exe")
                 .arg0("system-manager")
                 .args(["sudo-renew", &std::process::id().to_string(), "60"])
-                .env_remove("SM_PASSWORD")
+                .env_remove(Given::NAME)
                 .stdin(renewal)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -248,7 +241,7 @@ impl Cx {
         args: impl IntoIterator<Item = S>,
     ) -> Cmd<'_> {
         let mut inner = Command::new(program);
-        inner.args(args).env_remove("SM_PASSWORD");
+        inner.args(args).env_remove(Given::NAME);
         if self.elevated {
             // makepkg else runs pacman through `sudo -k`, which asks each time.
             inner.env("PACMAN_AUTH", "sudo");
@@ -302,27 +295,12 @@ impl Cx {
 
     /// Whether tools prompt, as with verbose output.
     pub fn asks(&self) -> bool {
-        self.asks
+        self.given.shown && self.given.verbose
     }
 
     /// The flags that spare a tool's prompts, unless it may ask.
     pub fn unasked(&self, flags: &'static [&'static str]) -> &'static [&'static str] {
-        if self.asks { &[] } else { flags }
-    }
-
-    /// The diff tool chosen in the settings, empty for none.
-    pub fn diff(&self) -> &str {
-        &self.diff
-    }
-
-    /// The AUR helper chosen in the settings, empty for none.
-    pub fn aur(&self) -> &str {
-        &self.aur
-    }
-
-    /// Whether the settings have Flatpak updated and it is there.
-    pub fn flatpak(&self) -> bool {
-        self.flatpak
+        if self.asks() { &[] } else { flags }
     }
 
     /// Whether another run kept the lock this one asked for.
@@ -338,12 +316,12 @@ impl Cx {
 
     /// The phase a run is in. The sentence for it is in the operation's steps.
     pub fn step(&self, key: &str) {
-        self.event(&format!("step\t{key}"));
+        self.event(&Event::Step(key.to_string()));
     }
 
     /// Names what a run found, for what may come after it.
     pub fn found(&self, name: &str) {
-        self.event(&format!("found\t{name}"));
+        self.event(&Event::Found(name.to_string()));
     }
 
     /// Whether the package lists are newer than the system, as after an update that broke off:
@@ -364,23 +342,28 @@ impl Cx {
         Ok(built.code()? == 0)
     }
 
-    fn event(&self, line: &str) {
+    fn event(&self, event: &Event) {
         if let Some(mut events) = self.events.as_ref() {
-            let _ = events.write_all(format!("{line}\n").as_bytes());
+            let _ = events.write_all(event.line().as_bytes());
         }
     }
 
     /// Where the operation failed: code, file, line, command, for the page to show.
     pub fn failed(&self, code: i32, at: &Location, command: &str) {
         let file = at.file().rsplit('/').next().unwrap_or_default();
-        self.event(&format!("fail\t{code}\t{file}\t{}\t{command}", at.line()));
+        self.event(&Event::Failed(Failed {
+            code,
+            file: file.to_string(),
+            line: at.line(),
+            command: command.to_string(),
+        }));
     }
 
     fn traced(&self, command: &str) {
         match self.trace {
             Trace::Off => {}
             Trace::Terminal => say!("\n\x1b[1;36m$\x1b[0m {command}"),
-            Trace::Events => self.event(&format!("cmd\t{command}")),
+            Trace::Events => self.event(&Event::Program(command.to_string())),
         }
     }
 }
@@ -565,7 +548,7 @@ impl Cmd<'_> {
         wait: impl FnOnce(&mut Command) -> std::io::Result<(ExitStatus, T)>,
     ) -> (i32, T) {
         if self.terminal {
-            self.cx.event("terminal\ton");
+            self.cx.event(&Event::Terminal(true));
         }
         self.cx.traced(&shown(&self.inner));
         // Held for good by an end that has begun, so nothing starts behind it.
@@ -600,7 +583,7 @@ impl Cmd<'_> {
             }
         };
         if self.terminal {
-            self.cx.event("terminal\toff");
+            self.cx.event(&Event::Terminal(false));
         }
         ended
     }

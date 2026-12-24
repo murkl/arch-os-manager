@@ -157,7 +157,7 @@ fn replace(cx: &Cx, target: &str, merged: &str) -> Result {
 
 /// The diff tool chosen in the settings. Vim takes the terminal of the run.
 fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
-    match cx.diff() {
+    match &*cx.given.diff {
         "meld" => cx.cmd("meld", [current, new]).localized().run(),
         "kdiff3" => {
             let saved = [current, new, "-o", current];
