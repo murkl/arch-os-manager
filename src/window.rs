@@ -1100,4 +1100,36 @@ mod tests {
         let cells = terminal.backend().buffer.content().iter();
         assert_eq!(cells.map(Cell::symbol).collect::<String>(), "ｶﾞ   ");
     }
+
+    #[test]
+    fn a_card_over_a_wide_symbol_shows_its_border() {
+        let ctx = crate::ui::Ctx::detached();
+        let area = Rect::new(0, 0, 72, 3);
+        let grid = Grid {
+            buffer: Buffer::empty(area),
+            cursor: None,
+            changed: false,
+        };
+        let mut terminal = Terminal::new(grid).unwrap();
+        let rows = |buffer: &Buffer| -> Vec<String> {
+            let row = |y| (0..3).map(|x| buffer[(x, y)].symbol()).collect();
+            (1..3).map(row).collect()
+        };
+        let mut drawn = Vec::new();
+        for asked in [false, true] {
+            let draw = |frame: &mut ratatui::Frame| {
+                let buf = frame.buffer_mut();
+                for (y, text) in ["aaaa", "a日aa", "ｶﾞaa"].into_iter().enumerate() {
+                    buf.set_string(0, y as u16, text, ratatui::style::Style::default());
+                }
+                if asked {
+                    crate::ui::card(area, buf, 3, &ctx);
+                }
+            };
+            drawn = rows(terminal.draw(draw).unwrap().buffer);
+        }
+        let [_, _, corner, _, _, side] = ctx.style.glyphs.border;
+        assert_eq!(drawn, [format!("a {side}"), format!("  {corner}")]);
+        assert_eq!(rows(&terminal.backend().buffer), drawn);
+    }
 }

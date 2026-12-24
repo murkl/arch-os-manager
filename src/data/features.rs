@@ -101,9 +101,10 @@ impl Features {
             .any(|(p, s)| p == package && *s == Status::Broken)
     }
 
-    /// The helper scripts get: the chosen one where installed, else the first that works, else
-    /// the first installed. One that no longer starts, as after a pacman update until it is
-    /// rebuilt, still counts, so the AUR fails with its error instead of being left out.
+    /// The helper scripts get: the chosen one, none where it is not installed. With none
+    /// chosen the first that works, else the first installed. One that no longer starts, as
+    /// after a pacman update until it is rebuilt, still counts, so the AUR fails with its error
+    /// instead of being left out.
     pub fn aur_helper(&self, chosen: Option<&str>) -> Option<&'static str> {
         let installed = |h: &&str| self.ok(h) || self.broken(h);
         match chosen {
@@ -118,10 +119,10 @@ impl Features {
 
     /// The diff tool scripts get: the chosen one where it works, else the first that works.
     pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&'static str> {
-        DIFF_TOOLS
-            .into_iter()
-            .filter(|t| self.ok(t))
-            .find(|t| chosen.is_none_or(|c| c == *t))
+        let works = || DIFF_TOOLS.into_iter().filter(|t| self.ok(t));
+        works()
+            .find(|t| chosen == Some(*t))
+            .or_else(|| works().next())
     }
 
     /// Whether scripts update Flatpak: as chosen where it is there.
@@ -133,6 +134,16 @@ impl Features {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_diff_tool_that_does_not_work_gives_way_to_the_first_that_does() {
+        let of = |out| Features::parse(out);
+        let all = of("meld\tbroken\nkdiff3\tok\nvim\tok");
+        assert_eq!(all.diff_tool(Some("vim")), Some("vim"));
+        assert_eq!(all.diff_tool(None), Some("kdiff3"));
+        assert_eq!(all.diff_tool(Some("meld")), Some("kdiff3"));
+        assert_eq!(of("meld\tbroken").diff_tool(Some("meld")), None);
+    }
 
     #[test]
     fn the_pkgbuild_offers_exactly_the_probed_packages() {

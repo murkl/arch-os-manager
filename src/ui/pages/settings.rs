@@ -59,8 +59,9 @@ impl SettingsPage {
                     Target::AurHelper => (script::aur(), &ctx.settings.aur_helper),
                     _ => (ctx.diff_tool().map(str::to_string), &ctx.settings.diff_tool),
                 };
+                let automatic = chosen.is_none() || (value.is_some() && value != *chosen);
                 let value = value.unwrap_or_else(|| t("none").into());
-                let text = if chosen.is_none() {
+                let text = if automatic {
                     tf("{name}, automatic", &[("name", &value)])
                 } else {
                     value
@@ -598,5 +599,23 @@ impl Page for AboutPage {
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         self.detail.key(key, ctx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::features::Features;
+
+    #[test]
+    fn a_diff_tool_other_than_the_chosen_shows_as_automatic() {
+        let mut ctx = Ctx::detached();
+        ctx.shared.features = Loaded::Ready(Features::parse("vim\tok"));
+        let mut shown = |chosen: &str| {
+            ctx.settings.diff_tool = Some(chosen.into());
+            SettingsPage::new(None).value(Target::DiffTool, &ctx).0
+        };
+        assert_eq!(shown("vim"), "vim");
+        assert_eq!(shown("meld"), "vim, automatic");
     }
 }

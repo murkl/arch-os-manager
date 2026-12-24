@@ -86,12 +86,21 @@ pub fn fit(pieces: &[String], sep: &str, max: usize, mark: &str) -> String {
     }
 }
 
-/// Writes up to `max` columns and returns where it ended.
+/// Writes up to `max` columns and returns where it ended. A wide symbol that reaches under the
+/// text goes, as ratatui shows no cell after one.
 pub fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, max: u16, style: Cell) -> u16 {
     if max == 0 || y >= buf.area.bottom() {
         return x;
     }
-    buf.set_stringn(x, y, s, max as usize, style).0
+    let end = buf.set_stringn(x, y, s, max as usize, style).0;
+    let reaching = (buf.area.x..x)
+        .rev()
+        .filter(|_| end > x)
+        .find(|&at| buf[(at, y)].symbol() != " ");
+    if let Some(at) = reaching.filter(|&at| buf[(at, y)].cell_width() > x - at) {
+        buf[(at, y)].set_symbol(" ");
+    }
+    end
 }
 
 /// Word wrap. A word wider than the line is broken after its last `/` that fits, else its last

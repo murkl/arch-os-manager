@@ -16,6 +16,8 @@ mod style;
 mod target;
 
 pub use app::App;
+#[cfg(test)]
+pub use draw::card;
 pub use fetch::settle;
 pub use style::Style;
 pub use target::Target;
