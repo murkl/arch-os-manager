@@ -613,6 +613,7 @@ mod tests {
     fn what_only_the_person_may_read_stays_out_of_the_log() {
         let log = std::env::temp_dir().join(format!("sm-secret-{}.log", std::process::id()));
         crate::log::init(&log).unwrap();
+        use std::sync::mpsc::RecvTimeoutError;
         let ran = |op, script: &str| {
             let mut cmd = std::process::Command::new("/usr/bin/bash");
             cmd.args(["-c", script]).env_clear();
@@ -621,12 +622,14 @@ mod tests {
             let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
             let mut run = Run::with(op, session, (24, 80));
             let started = Instant::now();
-            while run.exit.is_none() {
+            // Output may still come after the exit, so the end is that of the channel.
+            loop {
                 assert!(started.elapsed() < Duration::from_secs(10));
                 // Its ticks go on while the program is silent, as on the page.
                 match events.recv_timeout(Duration::from_millis(100)) {
                     Ok(event) => run.on_event(event),
-                    Err(_) => run.check_prompt(),
+                    Err(RecvTimeoutError::Timeout) => run.check_prompt(),
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
                 if run.prompt.is_some() || run.asked.take().is_some() {
                     assert_eq!(run.hides(), run.prompt.is_some());
