@@ -229,7 +229,7 @@ pub struct Features {
     pub list: Vec<(String, Status)>,
     /// The facts of the system that hold, such as a desktop.
     pub facts: BTreeSet<String>,
-    /// The program DIFFTOOL names, none where it is not there.
+    /// The program DIFFTOOL names, a path as an absolute one, none where it is not there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_tool: Option<String>,
 }
@@ -279,12 +279,13 @@ impl Features {
         }
     }
 
-    /// The diff tool operations get: the one DIFFTOOL names, the chosen one where it works, else
-    /// the first that works.
+    /// The diff tool operations get: the one DIFFTOOL names, else the chosen one, else the first.
+    /// A declared one only where it works.
     pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&str> {
         let works = || DIFF_TOOLS.into_iter().filter(|t| self.ok(t));
         self.named_tool
             .as_deref()
+            .filter(|t| !DIFF_TOOLS.contains(t) || self.ok(t))
             .or_else(|| works().find(|t| chosen == Some(*t)))
             .or_else(|| works().next())
     }
@@ -300,6 +301,16 @@ fn found(there: bool) -> Probed {
         Probed::Works
     } else {
         Probed::Missing
+    }
+}
+
+/// What DIFFTOOL names, where it is there. The merge may start in another folder.
+fn named_tool(tool: String) -> Option<String> {
+    let file = which(&tool)?;
+    if tool.contains('/') {
+        file.into_os_string().into_string().ok()
+    } else {
+        Some(tool)
     }
 }
 
@@ -381,9 +392,8 @@ fn probe(cx: &mut Cx, args: &[String]) -> Result {
         let found = asked.into_iter().map(|asked| asked.join());
         found.collect::<std::thread::Result<Vec<Status>>>()
     });
-    let named = std::env::var("DIFFTOOL").ok();
     let mut features = Features {
-        named_tool: named.filter(|tool| which(tool).is_some()),
+        named_tool: std::env::var("DIFFTOOL").ok().and_then(named_tool),
         ..Features::default()
     };
     for (asked, status) in asked
@@ -577,6 +587,11 @@ mod tests {
             ..all
         };
         assert_eq!(named.diff_tool(Some("vim")), Some("dplex"));
+        let broken = Features {
+            named_tool: Some("meld".into()),
+            ..named
+        };
+        assert_eq!(broken.diff_tool(Some("vim")), Some("vim"));
     }
 
     #[test]

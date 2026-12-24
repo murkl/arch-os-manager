@@ -473,6 +473,14 @@ fn vim_merges_on_the_terminal_of_the_run() {
     );
     assert_eq!(merged.code, Some(0));
     assert_eq!(merged.events, ["terminal\ton", "terminal\toff"]);
+    // Named by its path, it keeps its arguments.
+    pending();
+    let by_path = sandbox.op_of(&merge, &[], &[("diff", &sandbox.path("bin/vim"))]);
+    assert_eq!(
+        (by_path.code, &by_path.calls[4..]),
+        (Some(0), &merged.calls[4..])
+    );
+    assert_eq!(by_path.events, merged.events);
     assert_eq!(
         merged.calls[4..6],
         [

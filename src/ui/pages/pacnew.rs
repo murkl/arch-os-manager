@@ -217,7 +217,7 @@ impl Page for FilePage {
         let missing = features.lacking(|_| tool.is_some(), t("needs a diff tool"));
         let merge = match tool {
             Some(tool) => {
-                let name = tool.rsplit('/').next().unwrap_or(tool);
+                let name = ops::pacnew::tool_name(tool);
                 tf("Merge in {tool}", &[("tool", &name)])
             }
             None => t("Merge").into(),

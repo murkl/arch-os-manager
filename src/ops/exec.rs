@@ -637,12 +637,18 @@ fn quoted(word: &str) -> String {
     shown + "'"
 }
 
-/// Where a program lies on the PATH.
+/// Where a program lies, on the PATH unless named by a path, as in a shell.
 pub fn which(program: &str) -> Option<PathBuf> {
+    let runs = |file: &PathBuf| {
+        std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        return std::path::absolute(program).ok().filter(runs);
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|folder| folder.join(program))
-        .find(|file| std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))
+        .find(runs)
 }
 
 /// The text of a file, which the operation cannot go on without.
