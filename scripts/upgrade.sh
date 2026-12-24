@@ -113,6 +113,8 @@ op_run() {
     if [ "${1:-}" = --reviewed ]; then
         reviewed=1
         shift
+        # Named without a pin, a package is refused like any other that was not shown.
+        if [ $# -gt 0 ] && [ "${#sm_pins[@]}" -eq 0 ]; then pin; fi
     fi
     step repo
     sudo pacman -Syu

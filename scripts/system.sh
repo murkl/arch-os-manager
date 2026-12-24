@@ -34,7 +34,6 @@ op_state() {
 # of pam_faillock, as a prompt left unanswered does.
 op_validate() {
     if sudo --non-interactive --validate 2>/dev/null; then return 0; fi
-    if locked; then exit 11; fi
     exit 10
 }
 

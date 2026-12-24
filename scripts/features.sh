@@ -126,7 +126,7 @@ op_install() {
         if [ -z "${sm_pins[$package]:-}" ]; then scratch; fi
         clone "$package" "${sm_pins[$package]:-}" || exit 10
         if [ -n "${sm_pkgbuilds[$package]:-}" ]; then
-            printf '%s' "${sm_pkgbuilds[$package]}" >"${work}/${package}/PKGBUILD"
+            install -m 644 -T -- "${sm_pkgbuilds[$package]}" "${work}/${package}/PKGBUILD"
         fi
         if asks; then yes=(); else yes=(--noconfirm); fi
         (cd "${work}/${package}" && makepkg --force --syncdeps --install --rmdeps "${yes[@]}")

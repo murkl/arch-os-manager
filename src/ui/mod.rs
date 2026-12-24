@@ -419,6 +419,21 @@ pub enum Loaded<T> {
     Missing(String),
 }
 
+impl Loaded<Features> {
+    /// Why an action that needs something optional cannot run: `reason` where `there` does not
+    /// find it, which only the optional packages tell once they are read.
+    pub fn lacking(&self, there: impl FnOnce(&Features) -> bool, reason: &str) -> Option<String> {
+        use crate::i18n::t;
+        let why = match self {
+            Loaded::Ready(features) if there(features) => return None,
+            Loaded::Ready(_) => reason,
+            Loaded::Loading => t("checking"),
+            _ => t("unknown"),
+        };
+        Some(why.to_string())
+    }
+}
+
 impl<T> Loaded<T> {
     pub fn ready(&self) -> Option<&T> {
         match self {
@@ -489,7 +504,7 @@ fn chosen<'a>(themes: &'a [Theme], settings: &Settings) -> &'a Theme {
 
 pub struct Ctx {
     pub settings: Settings,
-    /// Why settings.yaml was not used. It is then never written.
+    /// Why settings.yaml was not used at the start.
     pub settings_error: Option<String>,
     /// Why the settings chosen last could not be written, until a write succeeds.
     pub settings_unsaved: Option<String>,
@@ -720,15 +735,11 @@ impl Ctx {
         fetch::serial(move || send(job()));
     }
 
-    /// Writes the settings as they are now, behind the interface. A failure shows in Settings.
-    /// A file not parsed stays as it is, with all it holds besides the error.
-    pub fn save_settings(&mut self) {
-        if let Some(e) = &self.settings_error {
-            self.settings_unsaved = Some(e.clone());
-            return;
-        }
-        let settings = self.settings.clone();
-        self.store(move || Fresh::Saved(settings.save().map_err(|e| e.to_string())));
+    /// Changes the settings here and, behind the interface, in their file, which another window
+    /// may have changed meanwhile. A failure shows in Settings.
+    pub fn set(&mut self, change: impl Fn(&mut Settings) + Send + 'static) {
+        change(&mut self.settings);
+        self.store(move || Fresh::Saved(Settings::update(change)));
     }
 
     pub fn theme(&self) -> &Theme {
@@ -748,5 +759,43 @@ impl Ctx {
     /// Whether a script can run here, unknown while the packages are still being checked.
     pub fn available(&self, op: script::Op) -> bool {
         self.features().is_some_and(|f| script::available(op, f))
+    }
+}
+
+#[cfg(test)]
+impl Ctx {
+    /// A context of the default settings, which tells nobody what was read.
+    pub fn detached() -> Ctx {
+        let (tx, _) = std::sync::mpsc::sync_channel(1);
+        let (settings, state) = Default::default();
+        let themes = crate::theme::all();
+        Ctx::new(tx, Arc::new(|| {}), settings, None, state, themes, false)
+    }
+
+    /// What a page shows, its rows one after the other.
+    pub fn shown(&mut self, page: &mut dyn Page) -> String {
+        let area = ratatui::layout::Rect::new(0, 0, 60, 20);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        page.draw(area, &mut buf, self);
+        buf.content().iter().map(|cell| cell.symbol()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_package_is_told_only_once_it_is_known() {
+        let failed = Loaded::Failed(Failure::new(script::op::FEATURES_PROBE, "offline"));
+        let ready = Loaded::Ready(Features::default());
+        let lacking = |features: &Loaded<Features>, there| {
+            let reason = features.lacking(|_| there, "needs reflector");
+            reason.unwrap_or_default()
+        };
+        assert_eq!(lacking(&Loaded::Loading, true), "checking");
+        assert_eq!(lacking(&failed, true), "unknown");
+        assert_eq!(lacking(&ready, false), "needs reflector");
+        assert_eq!(lacking(&ready, true), "");
     }
 }

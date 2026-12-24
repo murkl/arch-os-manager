@@ -19,12 +19,13 @@ op_diff() {
 }
 
 # The new version in place of the current one. An account database or sudoers
-# as packaged locks the people out who are in the own one, so it is merged only.
+# as packaged locks the people out who are in the own one, so data/pacnew-merge-only
+# names it and it is merged only.
 op_take() {
+    local merge_only
     update "$1"
-    case "${1%.pac*}" in
-    /etc/passwd | /etc/group | /etc/shadow | /etc/gshadow | /etc/sudoers) exit 14 ;;
-    esac
+    merge_only="$(<"${BASH_SOURCE[0]%/*}/data/pacnew-merge-only")"
+    if grep -qxF -- "${1%.pac*}" <<<"$merge_only"; then exit 14; fi
     if snapshots; then
         step snapshot
         sudo snapper -c root create --cleanup-algorithm number --description "system-manager: ${1%.pac*}"

@@ -400,6 +400,9 @@ msgstr "sudo-Passwort eingeben."
 msgid "Sends Ctrl+C."
 msgstr "Sendet Strg+C."
 
+msgid "Ends it immediately."
+msgstr "Beendet ihn sofort."
+
 msgid "Keep the current version"
 msgstr "Aktuelle Version behalten"
 
@@ -904,6 +907,19 @@ msgid ""
 msgstr ""
 "AUR-Paket nicht geprüft\n"
 "Erneut versuchen.\n"
+
+msgid ""
+"Script not readable\n"
+"Report it to the maintainer in the AUR.\n"
+msgstr ""
+"Skript nicht lesbar\n"
+"Dem Maintainer im AUR melden.\n"
+
+msgid "{name} left out: {why}."
+msgstr "{name} ausgelassen: {why}."
+
+msgid "{file} not readable"
+msgstr "{file} nicht lesbar"
 
 msgid ""
 "AUR updates left out\n"

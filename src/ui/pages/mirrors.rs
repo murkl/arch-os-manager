@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::run::{Job, start};
 use crate::data::{ago, date};
 use crate::i18n::t;
-use crate::script::{Failure, op, query};
+use crate::script::{self, Failure, op, query};
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
@@ -57,7 +57,8 @@ impl Page for MirrorsPage {
                 Vec::new(),
             ));
         }
-        let missing = (!ctx.available(op::MIRRORS_RANK)).then(|| t("needs reflector").to_string());
+        let ranks = |features: &_| script::available(op::MIRRORS_RANK, features);
+        let missing = ctx.shared.features.lacking(ranks, t("needs reflector"));
         let acts = vec![
             Act::new(t("Refresh now"), |ctx: &mut Ctx| {
                 Flow::Push(start(
@@ -164,10 +165,18 @@ impl Page for EditPage {
                 self.discard = Some(NoYes::default());
                 Flow::Stay
             }
-            Key::Ctrl('s') if editor.changed() => Flow::Push(start(
-                Job::new(op::MIRRORS_SAVE, vec![editor.text()]).named(t("Save")),
-                ctx,
-            )),
+            Key::Ctrl('s') if editor.changed() => {
+                match script::handed(op::MIRRORS_SAVE, &editor.text()) {
+                    Ok(file) => Flow::Push(start(
+                        Job::new(op::MIRRORS_SAVE, vec![file]).named(t("Save")),
+                        ctx,
+                    )),
+                    Err(f) => {
+                        self.editor = Loaded::Failed(f);
+                        Flow::Stay
+                    }
+                }
+            }
             _ if editor.key(key) => Flow::Stay,
             _ => Flow::Ignored,
         }
@@ -192,5 +201,28 @@ impl Page for EditPage {
 
     fn typing(&self) -> bool {
         matches!(self.editor, Loaded::Ready(_)) && self.discard.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::features::{Features, Status};
+
+    #[test]
+    fn a_missing_reflector_is_told_only_once_it_is_known() {
+        let (mut ctx, mut page) = (Ctx::detached(), MirrorsPage::new());
+        ctx.shared.mirrors = Loaded::Ready(Default::default());
+        assert!(ctx.shown(&mut page).contains("checking"));
+        let mut features = Features::default();
+        ctx.shared.features = Loaded::Ready(features.clone());
+        assert!(ctx.shown(&mut page).contains("needs reflector"));
+        features.list = vec![("reflector".into(), Status::Ok(String::new()))];
+        ctx.shared.features = Loaded::Ready(features);
+        let shown = ctx.shown(&mut page);
+        assert!(
+            !shown.contains("needs") && !shown.contains("checking"),
+            "{shown}"
+        );
     }
 }

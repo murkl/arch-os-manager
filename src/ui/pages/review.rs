@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use super::run::{Builds, Job, ask};
 use crate::data::{aur, updates};
 use crate::i18n::{t, tf};
-use crate::script::{Failure, op, query, query_bytes};
+use crate::script::{self, Failure, op, query, query_bytes};
 use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
@@ -14,12 +14,20 @@ use crate::ui::fetch::Task;
 use crate::ui::list::{List, NoYes, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight, icon};
 
-/// What a build takes: the packages asked for, every base it builds, and the dependencies
-/// neither a repository nor the AUR has.
+/// What a build takes: the packages asked for, every base it builds, the dependencies neither a
+/// repository nor the AUR has, and what an update leaves out, with the reason.
 pub struct Plan {
     names: Vec<String>,
     bases: Vec<Base>,
     unknown: Vec<String>,
+    left_out: Vec<(String, Why)>,
+}
+
+/// Why an update leaves a package out: a script of it cannot be shown, or it needs one left out.
+#[derive(Debug, PartialEq)]
+enum Why {
+    Unreadable(String),
+    Needs(String),
 }
 
 struct Base {
@@ -81,17 +89,102 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
         aur::parse(&query(op::PACKAGES_AUR_INFO, names)?)
             .map_err(|e| Failure::new(op::PACKAGES_AUR_INFO, e))
     };
-    let (found, unknown) = resolve(&names, info, |needs| query(op::PACKAGES_UNMET, needs))?;
+    let mut unmet = Vec::new();
+    let (found, unknown) = resolve(&names, info, |needs| {
+        let out = query(op::PACKAGES_UNMET, needs)?;
+        unmet.extend(out.lines().map(str::to_string));
+        Ok(out)
+    })?;
     let mut bases = Vec::new();
+    let mut unreadable = Vec::new();
     for (name, version) in bases_of(&found) {
         let out = query_bytes(op::PACKAGES_PKGBUILD, &[&name])?;
-        bases.push(base(name, version, &out)?);
+        match base(name.clone(), version, &out)? {
+            Ok(base) => bases.push(base),
+            Err(file) => unreadable.push((name, file)),
+        }
     }
-    Ok(Plan {
+    let all = Plan {
         names,
         bases,
         unknown,
-    })
+        left_out: Vec::new(),
+    };
+    reviewable(all, builds, &found, &unmet, &unreadable)
+}
+
+/// The plan without what cannot be shown. An update leaves out such a package and those that need
+/// it, anything else asked for by name is refused as a whole, as is a plan with nothing left.
+fn reviewable(
+    mut plan: Plan,
+    builds: &Builds,
+    found: &[aur::Package],
+    unmet: &[String],
+    unreadable: &[(String, String)],
+) -> Result<Plan, Failure> {
+    let refused = |(base, file): &(String, String)| {
+        let detail = format!("{base}: {file} is not a UTF-8 text file");
+        Failure::refused(op::PACKAGES_PKGBUILD, detail)
+    };
+    if let (Builds::Named(_), Some(first)) = (builds, unreadable.first()) {
+        return Err(refused(first));
+    }
+    if !plan.names.is_empty() && found.is_empty() {
+        let detail = format!("Not in the AUR: {}", plan.unknown.join(", "));
+        return Err(Failure::refused(op::PACKAGES_AUR_INFO, detail));
+    }
+    let needed = |p: &aur::Package| -> Vec<String> {
+        let needs = p.needs().filter(|need| unmet.contains(need));
+        needs.map(|need| aur::bare(need).to_string()).collect()
+    };
+    // Once around for each package at most, as every round leaves one out.
+    let mut out: Vec<(String, Why)> = Vec::new();
+    while let Some(next) = found.iter().find_map(|p| {
+        if out.iter().any(|(name, _)| *name == p.name) {
+            return None;
+        }
+        let file = unreadable.iter().find(|(base, _)| *base == p.package_base);
+        let why = match file {
+            Some((_, file)) => Why::Unreadable(file.clone()),
+            None => {
+                let needs = needed(p);
+                let (name, _) = out.iter().find(|(name, _)| needs.contains(name))?;
+                Why::Needs(name.clone())
+            }
+        };
+        Some((p.name.clone(), why))
+    }) {
+        out.push(next);
+    }
+    if out.is_empty() {
+        return Ok(plan);
+    }
+    plan.names
+        .retain(|n| !out.iter().any(|(name, _)| name == n));
+    // What only a package left out needs is not built either.
+    let mut kept = plan.names.clone();
+    let mut at = 0;
+    while let Some(name) = kept.get(at).cloned() {
+        at += 1;
+        for need in found.iter().filter(|p| p.name == name).flat_map(needed) {
+            if !kept.contains(&need) {
+                kept.push(need);
+            }
+        }
+    }
+    let built = |base: &str| {
+        let mut packages = found.iter().filter(|p| p.package_base == base);
+        packages.any(|p| kept.contains(&p.name))
+    };
+    plan.bases.retain(|base| built(&base.name));
+    if let (true, Some(first)) = (plan.bases.is_empty(), unreadable.first()) {
+        return Err(refused(first));
+    }
+    for (name, why) in &out {
+        crate::warn!("{name} left out: {why:?}");
+    }
+    plan.left_out = out;
+    Ok(plan)
 }
 
 /// The PKGBUILD `packages pkgbuild` prints first, and the files beside it.
@@ -104,25 +197,23 @@ pub fn files(out: &[u8]) -> Result<(aur::File, Vec<aur::File>), Failure> {
 }
 
 /// A base from what `packages pkgbuild` prints of it. Bash runs a script also where it is no text,
-/// so a base with one the page cannot show byte for byte is not built.
-fn base(name: String, version: String, out: &[u8]) -> Result<Base, Failure> {
+/// so a base with one the page cannot show byte for byte is not built, and the file is named.
+fn base(name: String, version: String, out: &[u8]) -> Result<Result<Base, String>, Failure> {
     let (pkgbuild, others) = files(out)?;
     let unseen = std::iter::once(&pkgbuild)
         .chain(others.iter().filter(|file| script(&file.name)))
         .find(|file| file.text.is_none() || !file.utf8)
         .map(|file| file.name.clone());
     let (Some(pkgbuild), None) = (pkgbuild.text, &unseen) else {
-        let file = unseen.unwrap_or_default();
-        let detail = format!("{name}: {file} is not a UTF-8 text file");
-        return Err(Failure::new(op::PACKAGES_PKGBUILD, detail));
+        return Ok(Err(unseen.unwrap_or_default()));
     };
-    Ok(Base {
+    Ok(Ok(Base {
         commit: aur::commit(out).to_string(),
         pkgbuild,
         name,
         version,
         others,
-    })
+    }))
 }
 
 /// The packages asked for, then what only the AUR has of their dependencies, until none is left,
@@ -219,26 +310,41 @@ impl ReviewPage {
 
     /// The job as reviewed: an update builds the AUR packages shown, not what came since, also
     /// where none was shown, and each at the commit shown, its PKGBUILD as the person left it.
-    fn reviewed(&self) -> Job {
+    fn reviewed(&self) -> Result<Job, Failure> {
         let mut job = self.job.clone();
         let Loaded::Ready(plan) = &self.plan else {
-            return job;
+            return Ok(job);
         };
         if matches!(self.builds, Builds::Pending) {
             job.args = [vec!["--reviewed".to_string()], plan.names.clone()].concat();
         }
         let mut args = Vec::new();
         for (at, base) in plan.bases.iter().enumerate() {
-            let text = self.edit(at).cloned().unwrap_or_default();
+            let file = match self.edit(at) {
+                Some(text) => script::handed(job.op, text)?,
+                None => String::new(),
+            };
             args.extend([
                 "--pin".to_string(),
                 base.name.clone(),
                 base.commit.clone(),
-                text,
+                file,
             ]);
         }
         job.args = [args, job.args].concat();
-        job
+        Ok(job)
+    }
+
+    /// On to the run, or the reason it cannot be handed what was reviewed.
+    fn go(&mut self, ctx: &mut Ctx) -> Flow {
+        match self.reviewed() {
+            Ok(job) => Flow::Replace(ask(job, ctx)),
+            Err(f) => {
+                self.fail(&f);
+                self.plan = Loaded::Failed(f);
+                Flow::Stay
+            }
+        }
     }
 
     /// The update of everything else, as where the AUR has nothing to build.
@@ -270,6 +376,14 @@ impl ReviewPage {
 
     fn body(&self, plan: &Plan, ctx: &Ctx) -> Vec<Block> {
         let mut body = Vec::new();
+        for (name, why) in &plan.left_out {
+            let why = match why {
+                Why::Unreadable(file) => tf("{file} not readable", &[("file", file)]),
+                Why::Needs(package) => tf("needs {package}", &[("package", package)]),
+            };
+            let text = tf("{name} left out: {why}.", &[("name", name), ("why", &why)]);
+            body.extend([Block::Text(text, Tone::Warn), Block::Blank]);
+        }
         if !plan.unknown.is_empty() {
             let names = plan.unknown.join(", ");
             body.push(Block::Text(
@@ -424,7 +538,7 @@ impl Page for ReviewPage {
                 }
                 // The arrows to the side choose the answer, up and down scroll.
                 _ => match self.answer.key(key) {
-                    Picked::Open(true) => return Flow::Replace(ask(self.reviewed(), ctx)),
+                    Picked::Open(true) => return self.go(ctx),
                     Picked::Open(false) => return Flow::Pop,
                     Picked::Used => (Mode::Reading, Flow::Stay),
                     Picked::Ignored => (Mode::Reading, self.detail.key(key, ctx)),
@@ -495,9 +609,7 @@ impl Page for ReviewPage {
             self.plan = Loaded::from(result);
         }
         match &self.plan {
-            Loaded::Ready(plan) if plan.bases.is_empty() => {
-                Flow::Replace(ask(self.reviewed(), ctx))
-            }
+            Loaded::Ready(plan) if plan.bases.is_empty() => self.go(ctx),
             _ => Flow::Stay,
         }
     }
@@ -569,6 +681,7 @@ mod tests {
                 others,
             }],
             unknown: Vec::new(),
+            left_out: Vec::new(),
         };
         let (tx, read) = sync_channel(9);
         page.read = Some(Task::start(&context(tx, 1), || Ok(plan)));
@@ -617,7 +730,8 @@ mod tests {
             base("foo".into(), "1-1".into(), &out)
         };
         for other in [&b"logo.png\nbinary\n"[..], b"fix.patch\n\t+M\xfcller\n"] {
-            let base = read(&[b"\tpkgver=1\nfile\t", other].concat()).unwrap();
+            let read = read(&[b"\tpkgver=1\nfile\t", other].concat()).unwrap();
+            let base = read.ok().unwrap();
             assert_eq!((&*base.pkgbuild, &*base.commit), ("pkgver=1\n", "6a21"));
         }
         let none = base("foo".into(), "1-1".into(), b"commit\t6a21\n");
@@ -632,10 +746,84 @@ mod tests {
                 "lib/build.sh",
             ),
         ] {
-            let failure = read(files).err().unwrap();
-            let detail = format!("foo: {name} is not a UTF-8 text file");
-            assert_eq!(failure.detail, detail);
+            assert_eq!(read(files).unwrap().err().unwrap(), name);
         }
+    }
+
+    /// Packages by name, base and what each needs, all of them missing.
+    fn packages(all: &[(&str, &str, &[&str])]) -> Vec<aur::Package> {
+        let package = |(name, base, needs): &(&str, &str, &[&str])| serde_json::json!({"Name": name, "PackageBase": base, "Version": "1-1", "Depends": needs});
+        let results: Vec<_> = all.iter().map(package).collect();
+        let answer = serde_json::json!({"type": "multiinfo", "results": results});
+        aur::parse(&answer.to_string()).unwrap()
+    }
+
+    /// What is left of a build of `names` where the script of `bad` is no text.
+    fn left(builds: &Builds, names: &[&str], bad: &str) -> Result<Plan, Failure> {
+        let found = packages(&[
+            ("bad", "bad-base", &[]),
+            ("user", "user", &["bad>=2", "helper"]),
+            ("above", "above", &["user"]),
+            ("helper", "helper", &[]),
+            ("good", "good", &["lib"]),
+            ("lib", "lib", &[]),
+            ("met", "met", &["bad"]),
+        ]);
+        let unmet = ["bad>=2", "helper", "user", "lib"].map(String::from);
+        let bases = bases_of(&found).into_iter().filter(|(name, _)| name != bad);
+        let bases = bases.map(|(name, version)| Base {
+            name,
+            version,
+            commit: "6a21".into(),
+            pkgbuild: String::new(),
+            others: Vec::new(),
+        });
+        let plan = Plan {
+            names: names.iter().map(|name| name.to_string()).collect(),
+            bases: bases.collect(),
+            unknown: Vec::new(),
+            left_out: Vec::new(),
+        };
+        let unreadable = [(bad.to_string(), "PKGBUILD".to_string())];
+        reviewable(plan, builds, &found, &unmet, &unreadable)
+    }
+
+    #[test]
+    fn an_update_leaves_out_only_what_cannot_be_shown_and_what_needs_it() {
+        let names = ["bad", "user", "above", "good", "met"];
+        let plan = left(&Builds::Pending, &names, "bad-base").unwrap();
+        assert_eq!(plan.names, ["good", "met"]);
+        let bases: Vec<&str> = plan.bases.iter().map(|base| &*base.name).collect();
+        assert_eq!(bases, ["good", "lib", "met"]);
+        let out: Vec<&str> = plan.left_out.iter().map(|(name, _)| &**name).collect();
+        assert_eq!(out, ["bad", "user", "above"]);
+        assert_eq!(plan.left_out[1].1, Why::Needs("bad".into()));
+    }
+
+    #[test]
+    fn a_build_with_nothing_left_to_show_is_refused_in_known_words() {
+        let detail = "bad-base: PKGBUILD is not a UTF-8 text file";
+        let named = Builds::Named(vec!["bad".into(), "good".into()]);
+        for (builds, names) in [(named, &["bad", "good"][..]), (Builds::Pending, &["bad"])] {
+            let failure = left(&builds, names, "bad-base").err().unwrap();
+            assert_eq!(failure.detail, detail);
+            assert_eq!(failure.headline(), "Script not readable");
+        }
+    }
+
+    /// Without a base there is nothing to pin, and the helper would build what nobody saw.
+    #[test]
+    fn a_package_the_aur_does_not_know_is_not_built_unseen() {
+        let plan = Plan {
+            names: vec!["gone".into()],
+            bases: Vec::new(),
+            unknown: vec!["gone".into()],
+            left_out: Vec::new(),
+        };
+        let failure = reviewable(plan, &Builds::Pending, &[], &[], &[])
+            .err()
+            .unwrap();
+        assert_eq!(failure.headline(), "Package not found");
     }
 
     /// Bash ends the command at each of these, as the `\` before them no longer ends the line.
@@ -763,7 +951,7 @@ mod tests {
         let mut page = page();
         assert!(shown(&mut page, 2).contains("pkgver=1"));
         let args = ["--pin", "foo", "6a21", "", "aur", "foo"];
-        assert_eq!(page.reviewed().args, args);
+        assert_eq!(page.reviewed().unwrap().args, args);
     }
 
     #[test]
@@ -773,7 +961,10 @@ mod tests {
         press(&mut page, Key::Char('#'));
         assert!(shown(&mut page, 2).contains("#pkgver=1"));
         press(&mut page, Key::Ctrl('s'));
-        let args = ["--pin", "foo", "6a21", "#pkgver=1\n", "aur", "foo"];
-        assert_eq!(page.reviewed().args, args);
+        let args = page.reviewed().unwrap().args;
+        assert_eq!(std::fs::read_to_string(&args[3]).unwrap(), "#pkgver=1\n");
+        assert_eq!(args[..3], ["--pin", "foo", "6a21"]);
+        assert_eq!(args[4..], ["aur", "foo"]);
+        script::cleanup();
     }
 }

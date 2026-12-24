@@ -25,13 +25,12 @@ op_read() {
     cat -- "$list"
 }
 
-# A list without a server would stop every update, so it is not written. The new
-# list lies beside the old one and takes its place in one rename.
+# Takes the file with the new list. One without a server would stop every update,
+# so it is not written. The new list lies beside the old one and takes its place
+# in one rename.
 op_save() {
-    scratch
-    printf '%s' "$1" >"${work}/list"
-    grep -Eq '^[[:space:]]*Server[[:space:]]*=' "${work}/list" || exit 12
-    sudo install -m 644 -T -- "${work}/list" "${list}.new"
+    grep -Eq '^[[:space:]]*Server[[:space:]]*=' -- "$1" || exit 12
+    sudo install -m 644 -T -- "$1" "${list}.new"
     sudo mv -f -- "${list}.new" "$list"
 }
 

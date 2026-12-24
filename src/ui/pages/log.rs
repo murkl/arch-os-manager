@@ -12,10 +12,11 @@ use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn hide(message: &str, ctx: &mut Ctx) {
     let pattern = crate::data::journal::pattern(message);
-    if !ctx.settings.hidden_log.contains(&pattern) {
-        ctx.settings.hidden_log.push(pattern);
-        ctx.save_settings();
-    }
+    ctx.set(move |s| {
+        if !s.hidden_log.contains(&pattern) {
+            s.hidden_log.push(pattern.clone());
+        }
+    });
 }
 
 /// A row of the log: an entry by its place in the journal, or the count of the hidden messages.
@@ -253,8 +254,7 @@ impl Page for HiddenPage {
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         match self.list.key(key) {
             Picked::Open(id) => {
-                ctx.settings.hidden_log.retain(|h| *h != id);
-                ctx.save_settings();
+                ctx.set(move |s| s.hidden_log.retain(|h| *h != id));
                 Flow::Stay
             }
             Picked::Used => Flow::Stay,

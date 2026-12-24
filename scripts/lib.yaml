@@ -37,6 +37,10 @@ hints:
     text: |
       User not in sudoers
       Add the user to wheel and allow wheel with visudo.
+  - match: [account locked by pam_faillock]
+    text: |
+      Account locked
+      Try again later.
   - match: [3 incorrect password attempts]
     text: Wrong password three times
   - match: ["error while loading shared libraries: libalpm"]

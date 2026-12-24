@@ -1,6 +1,6 @@
 //! The scripts in `scripts/`, the only code that touches the system. A script is `<name>.sh`, one
 //! `op_<name>` per operation, and `<name>.yaml` declaring them, `lib` holds what they share and
-//! `data/` the files a script puts in place.
+//! `data/` the files a script reads or puts in place.
 
 mod lines;
 mod progress;
@@ -22,7 +22,7 @@ use std::os::fd::{BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::i18n::t;
@@ -252,8 +252,22 @@ fn dir() -> Result<&'static Path, String> {
     .map_err(Clone::clone)
 }
 
+/// A text for a script, as the path of a file beside the scripts. As an argument it would stand
+/// in the log, and more than 128 KiB would start nothing.
+pub fn handed(op: Op, text: &str) -> Result<String, Failure> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let write = || {
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = dir()?.join(format!("text-{count}"));
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path.display().to_string())
+    };
+    write().map_err(|e: String| Failure::new(op, e))
+}
+
+/// Removes the scripts. Those written out right now are waited for, and none follow.
 pub fn cleanup() {
-    if let Some(Ok(dir)) = DIR.get() {
+    if let Ok(dir) = DIR.get_or_init(|| Err("ended".into())) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -334,6 +348,18 @@ impl Failure {
             page: None,
             detail: detail.into(),
             tail: Vec::new(),
+        }
+    }
+
+    /// What the interface itself refuses, in the words of the hint that knows `detail`.
+    pub fn refused(op: Op, detail: impl Into<String>) -> Failure {
+        let detail = detail.into();
+        crate::error!("{op}: {detail}");
+        let seen = Failure::classify(op, None, None, vec![detail.clone()]);
+        Failure {
+            detail,
+            tail: Vec::new(),
+            ..seen
         }
     }
 
@@ -647,25 +673,29 @@ mod tests {
     /// How an operation ends and what it prints, out of reach of the system: `stand_in` takes the
     /// place of programs.
     fn outcome(script: &str, args: &str, stand_in: &str, runtime: &Path) -> (Option<i32>, String) {
+        let args = format!("{args} 3>&2 4</dev/null 5</dev/null");
+        let out = stood_in(script, &args, stand_in, runtime).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// An operation out of reach of the system, `args` as the shell reads them.
+    pub(super) fn stood_in(script: &str, args: &str, stand_in: &str, runtime: &Path) -> Command {
         let stand_ins = r#"
             systemd-inhibit() { false; }
-            for tool in awk cat cmp find flock git grep install mkdir mktemp rm sort tail tr; do
+            for tool in awk cat cmp date find flock git grep install mkdir mktemp rm sort tail tr; do
                 eval "$tool() { /usr/bin/$tool \"\$@\"; }"
             done"#;
         let file = format!("{}/scripts/{script}.sh", env!("CARGO_MANIFEST_DIR"));
         let run = format!("{stand_ins}\n{stand_in}\nexport -f $(compgen -A function)");
         let mut cmd = Command::new("/usr/bin/bash");
         cmd.arg("-c")
-            .arg(format!(
-                r#"{run}; exec "$BASH" "$0" {args} 3>&2 4</dev/null 5</dev/null"#
-            ))
+            .arg(format!(r#"{run}; exec "$BASH" "$0" {args}"#))
             .arg(file)
             .env_clear()
             .env("PATH", "/nowhere")
             .env("XDG_RUNTIME_DIR", runtime)
             .envs([("SM_RUN", "Test"), ("SM_AUR", ""), ("SM_FLATPAK", "off")]);
-        let out = cmd.output().unwrap();
-        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+        cmd
     }
 
     #[test]
@@ -718,23 +748,73 @@ mod tests {
     }
 
     #[test]
+    fn an_update_builds_no_package_named_without_its_review() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = std::env::temp_dir().join(format!("sm-unseen-{}", std::process::id()));
+        let makepkg = runtime.join("bin/makepkg");
+        std::fs::create_dir_all(runtime.join("bin")).unwrap();
+        std::fs::write(&makepkg, "#!/usr/bin/bash\necho \"built ${PWD##*/}\"\n").unwrap();
+        std::fs::set_permissions(&makepkg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The helper builds each package in a folder of its name, with the makepkg it is given.
+        let stand_in = r#"export SM_AUR=paru PATH="$XDG_RUNTIME_DIR/bin" TMPDIR="$XDG_RUNTIME_DIR"
+            sudo() { echo "$*"; }
+            pgrep() { false; }
+            touch() { /usr/bin/touch "$@"; }
+            git() { :; }
+            paru() {
+                local makepkg=makepkg package
+                while [ $# -gt 0 ] && [ "$1" != -- ]; do
+                    if [ "$1" = --makepkg ]; then makepkg="$BASH $2"; fi
+                    shift
+                done
+                for package in "${@:2}"; do
+                    mkdir -p "$XDG_RUNTIME_DIR/${package#aur/}"
+                    (cd "$XDG_RUNTIME_DIR/${package#aur/}" && $makepkg) || return
+                done
+            }"#;
+        let update = |args: &str| outcome("upgrade", args, stand_in, &runtime);
+        let updates = [
+            update("run --reviewed foo"),
+            update("run --pin foo c0ffee '' --reviewed foo"),
+            update("run --pin foo c0ffee '' --reviewed foo bar"),
+        ];
+        let left = std::fs::read_dir(&runtime).unwrap().flatten();
+        let left: Vec<_> = left.map(|entry| entry.file_name()).collect();
+        std::fs::remove_dir_all(&runtime).unwrap();
+        assert!(
+            !left
+                .iter()
+                .any(|name| name.as_encoded_bytes().starts_with(b"tmp.")),
+            "{left:?}"
+        );
+        let ended = |code, built: &str| (Some(code), format!("pacman -Syu\n{built}"));
+        let built = "built foo\n";
+        assert_eq!(updates, [ended(16, ""), ended(0, built), ended(16, built)]);
+    }
+
+    #[test]
     fn a_locked_account_is_told_only_after_a_refused_password() {
         let check = |given: &str, attempts: &str| {
             let stand_in = format!(
                 "{given}
                 sudo() {{ false; }}
                 id() {{ echo user; }}
+                sed() {{ case \"$*\" in *unlock_time*) echo 600 ;; *) echo 2 ;; esac; }}
+                at() {{ echo \"$(date --date=\"$1 min\" '+%F %T') TTY /dev/pts/0 $2\"; }}
                 faillock() {{ echo When Type Source Valid; {attempts}; }}"
             );
             outcome("system", "validate", &stand_in, Path::new("/nowhere")).0
         };
         let password = "export SM_PASSWORD=on";
-        assert_eq!(check(password, "echo 17:08:34 V"), Some(11));
-        // Counted as one more attempt, with none that counts, and without pam_faillock.
-        assert_eq!(check(password, "echo $BASHPID V"), Some(10));
-        assert_eq!(check(password, "echo 17:08:34 I"), Some(10));
+        let two = "at -2 V; at -9 V";
+        assert_eq!(check(password, two), Some(1));
+        // One that no longer counts, fewer than lock it, a lock that ran out, and without
+        // pam_faillock.
+        assert_eq!(check(password, "at -2 V; at -9 I"), Some(10));
+        assert_eq!(check(password, "at -2 V"), Some(10));
+        assert_eq!(check(password, "at -11 V; at -20 V"), Some(10));
         assert_eq!(check(password, "false"), Some(10));
-        assert_eq!(check("", "echo 17:08:34 V"), Some(10));
+        assert_eq!(check("", two), Some(10));
     }
 
     /// A folder with the AUR package `foo`, whose commits `commands` make with `commit`, of every
@@ -838,6 +918,25 @@ mod tests {
     }
 
     #[test]
+    fn an_account_database_is_never_replaced() {
+        let take = |file: &str| {
+            let stand_in = format!(
+                "sudo() {{ echo \"$*\"; }}
+                pacdiff() {{ echo {file}.pacnew; }}"
+            );
+            let args = format!("take {file}.pacnew");
+            outcome("pacnew", &args, &stand_in, Path::new("/nowhere"))
+        };
+        let merged = include_str!("../../scripts/data/pacnew-merge-only");
+        assert!(merged.lines().any(|file| file == "/etc/sudoers"));
+        for file in merged.lines() {
+            assert_eq!(take(file), (Some(14), String::new()), "{file}");
+        }
+        let moved = "mv -f -- /etc/pacman.conf.pacnew /etc/pacman.conf\n";
+        assert_eq!(take("/etc/pacman.conf"), (Some(0), moved.to_string()));
+    }
+
+    #[test]
     fn a_helper_is_built_from_the_commit_shown() {
         let (dir, stand_in) = aur_package(
             "helper",
@@ -857,7 +956,10 @@ mod tests {
         let commit = commit_of(&dir, "HEAD~");
         let install = |args: &str| outcome("features", args, &stand_in, Path::new("/nowhere"));
         let pinned = install(&format!("install --pin paru {commit} '' paru"));
-        let edited = install(&format!("install --pin paru {commit} mine paru"));
+        let mine = dir.join("mine");
+        std::fs::write(&mine, "mine").unwrap();
+        let mine = mine.display();
+        let edited = install(&format!("install --pin paru {commit} {mine} paru"));
         let latest = install("install paru");
         std::fs::remove_dir_all(&dir).unwrap();
         let built = |text: &str| (Some(0), format!("pacman -S --needed base-devel\n{text}"));

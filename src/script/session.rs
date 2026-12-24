@@ -1,6 +1,7 @@
 //! A script on its own pseudo terminal, so pacman and its kin behave as at a console.
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex};
@@ -45,6 +46,8 @@ pub struct Session {
     /// What is typed, written by a thread of its own: a terminal that is full holds a write
     /// until the program reads, and the interface never waits for that.
     input: std::sync::mpsc::SyncSender<Vec<u8>>,
+    /// Where sudo and its renewal take the password from, until sudo took or refused it.
+    held: Vec<UnixStream>,
 }
 
 impl Session {
@@ -58,14 +61,33 @@ impl Session {
         Session::spawn_with(cmd, size, sink, given)
     }
 
-    /// Runs `cmd` on a new pseudo terminal, with fd 3 for lib.sh's events and what `given` holds
-    /// at fd 4 and on.
+    /// Whether sudo waits for another password here instead of on the terminal.
+    pub fn holds(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    pub fn hand(&mut self, password: &str) {
+        for held in &mut self.held {
+            if let Err(e) = super::sudo::hand(held, password) {
+                crate::warn!("password not handed on: {e}");
+            }
+        }
+    }
+
+    /// Nothing more comes, which the renewal waits for.
+    pub fn release(&mut self) {
+        self.held.clear();
+    }
+
+    /// Runs `cmd` on a new pseudo terminal, with fd 3 for lib.sh's events and what `given` reads
+    /// from at fd 4 and on.
     pub(super) fn spawn_with(
         mut cmd: std::process::Command,
         (rows, cols): (u16, u16),
         sink: impl Fn(Event) + Send + Sync + 'static,
-        given: Vec<OwnedFd>,
+        given: Vec<Given>,
     ) -> Result<Session, String> {
+        let (given, held): (Vec<_>, _) = given.into_iter().unzip();
         let master =
             rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
                 .map_err(err)?;
@@ -82,7 +104,11 @@ impl Session {
         let (input, typed) = std::sync::mpsc::sync_channel::<Vec<u8>>(INPUT);
         let terminal = master.clone();
         std::thread::spawn(move || typed.iter().for_each(|bytes| write_all(&terminal, &bytes)));
-        let session = Session { master, input };
+        let session = Session {
+            master,
+            input,
+            held,
+        };
         session.resize(rows, cols);
 
         let (events, events_w) = pipe().map_err(|e| e.to_string())?;
@@ -130,8 +156,8 @@ impl Session {
 
     /// Signals what runs in the foreground of the terminal, as the terminal itself would. A
     /// program that reads ^C as a key of its own still receives it this way. The interrupt
-    /// comes from the kernel, which sends no other signal but quit and stop: sudo is root's
-    /// and takes none of this user's.
+    /// comes from the kernel, which sends no other signal but quit and stop: a sudo that
+    /// runs its command is root's and takes none of this user's.
     pub fn signal(&self, signal: rustix::process::Signal) {
         // TIOCSIG of <asm-generic/ioctls.h>, which pty.c of the kernel serves on the master.
         const TIOCSIG: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<i32>(b'T', 0x36);
@@ -163,8 +189,19 @@ impl Session {
 
     /// Whether the terminal echoes. On Linux the master reports its slave's modes.
     pub fn echoes(&self) -> bool {
+        self.modes().contains(LocalModes::ECHO)
+    }
+
+    /// Whether a program reads a line it hides. The terminal is raw while sudo runs one on a
+    /// terminal of its own, whatever that one asks.
+    pub fn hides(&self) -> bool {
+        let modes = self.modes();
+        modes.contains(LocalModes::ICANON) && !modes.contains(LocalModes::ECHO)
+    }
+
+    fn modes(&self) -> LocalModes {
         rustix::termios::tcgetattr(&*self.master)
-            .is_ok_and(|t| t.local_modes.contains(LocalModes::ECHO))
+            .map_or(LocalModes::empty(), |terminal| terminal.local_modes)
     }
 }
 
@@ -241,11 +278,14 @@ fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
     }
 }
 
+/// What a run reads from, and where that is written to.
+type Given = (OwnedFd, UnixStream);
+
 /// The command of a run, and what it is given at fd 4 and on. Only what elevates holds shutdown
 /// off: systemctl refuses a reboot while its caller's own lock blocks it. With the password held,
 /// sudo takes it from fd 4 and this program's renewal from fd 5, never from the terminal, where
 /// any program of the run could ask for it in sudo's words.
-fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<OwnedFd>), String> {
+fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Given>), String> {
     let mut cmd = command(op, args)?;
     let mut given = Vec::new();
     if op.meta().sudo {
@@ -281,7 +321,8 @@ mod tests {
         let given = ["a b", "c"].map(|password| super::super::sudo::holding(password).unwrap());
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
+        let mut session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
+        session.release();
         let mut out = Vec::new();
         while let Ok(event) = events.recv_timeout(std::time::Duration::from_secs(10)) {
             if let Event::Output(bytes) = event {

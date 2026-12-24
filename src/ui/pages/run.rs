@@ -338,6 +338,13 @@ impl Page for PasswordPage {
         vec![("⏎", Does::Answer), ("esc", Does::Back)]
     }
 
+    /// Nobody is left to type the password sudo waits for.
+    fn unattended(&mut self) {
+        if let Some(run) = self.auth.as_ref().filter(|run| run.refused()) {
+            run.interrupt();
+        }
+    }
+
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         if self.failed.is_some() {
             return match key.nav(false) {
@@ -358,6 +365,11 @@ impl Page for PasswordPage {
                 let password = self.input.take();
                 self.checking = Some((Instant::now(), password.chars().count()));
                 self.rejected = false;
+                // The sudo that refused the one before takes the next.
+                if let Some(run) = &mut self.auth {
+                    run.answer(&password);
+                    return Flow::Stay;
+                }
                 // Held for the run, which hands it to sudo through a socket.
                 script::sudo::set(password);
                 match Run::start(op::SYSTEM_VALIDATE, &[], (24, 80), ctx.run_sink()) {
@@ -417,6 +429,7 @@ impl Page for PasswordPage {
             return Flow::Stay;
         };
         let refused = run.rejected;
+        self.rejected |= run.refused();
         match run.result() {
             Some(Ok(())) => self.authorized(ctx),
             // sudo refused it, which lib.sh tells as `refused`: the person types it anew.
@@ -557,6 +570,12 @@ impl RunPage {
         }
     }
 
+    /// Whether the terminal shows and takes the keys, but not a password for sudo, which waits for
+    /// it elsewhere.
+    fn terminal(&self) -> bool {
+        (self.details || script::terminal()) && !self.run.as_ref().is_some_and(Run::refused)
+    }
+
     /// The script gave the terminal to the person, who then gets every key, tab included.
     fn handed(&self) -> bool {
         self.outcome.is_none() && self.run.as_ref().is_some_and(|r| r.handed)
@@ -692,7 +711,8 @@ impl RunPage {
         let Some(prompt) = self.prompt().cloned() else {
             return;
         };
-        self.input.masked = prompt == Prompt::Password;
+        let hides = self.run.as_ref().is_some_and(Run::hides);
+        self.input.masked = prompt == Prompt::Password || hides;
         self.input.placeholder = prompt.placeholder().to_string();
         if prompt == Prompt::Password {
             let rejected = self.run.as_ref().is_some_and(|r| r.rejected);
@@ -1007,7 +1027,6 @@ impl Page for RunPage {
                 Err(f) => self.outcome = Some((Err(f), Instant::now())),
             }
         }
-        let terminal = ctx.settings.terminal();
         if self.outcome.is_some() {
             // Done stands once the system is read again, not while the spinner still turns.
             if self.output.get() {
@@ -1017,7 +1036,7 @@ impl Page for RunPage {
             } else {
                 self.draw_outcome(area, buf, ctx);
             }
-        } else if (self.details || terminal) && self.run.is_some() {
+        } else if self.terminal() && self.run.is_some() {
             self.draw_details(area, buf, ctx);
         } else if self.prompt().is_some() {
             self.draw_progress(area, buf, ctx);
@@ -1031,6 +1050,10 @@ impl Page for RunPage {
                     t("Leave anyway?"),
                     t("The operation ends in the background."),
                 ),
+                // At the question of sudo `Run::interrupt` sends no Ctrl+C.
+                None if self.run.as_ref().is_some_and(Run::refused) => {
+                    (t("Stop the operation?"), t("Ends it immediately."))
+                }
                 None => (t("Stop the operation?"), t("Sends Ctrl+C.")),
             };
             answer.ask(area, buf, question, follows, ctx);
@@ -1123,7 +1146,7 @@ impl Page for RunPage {
             self.details = !self.details;
             return Flow::Stay;
         }
-        let details = self.details || terminal;
+        let details = self.terminal() || self.handed();
         let typing = matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. }));
         let asks_to_stop = key == Key::Ctrl('c')
             || (!details && (key == Key::Esc || (key == Key::Char('q') && !typing)));
@@ -1191,11 +1214,11 @@ impl Page for RunPage {
 
     /// In the terminal pasted text goes to the program as a whole. Under the question to stop it
     /// goes nowhere, as it answers neither.
-    fn paste(&mut self, text: &str, ctx: &mut Ctx) -> bool {
+    fn paste(&mut self, text: &str, _: &mut Ctx) -> bool {
         if self.cancel.is_some() {
             return true;
         }
-        let terminal = self.details || ctx.settings.terminal();
+        let terminal = self.terminal();
         match self.run.as_mut() {
             Some(run) if terminal && self.outcome.is_none() => {
                 run.paste(text);
@@ -1266,8 +1289,7 @@ impl Page for RunPage {
     /// The terminal takes every key, the compact view only in the box of a question in words.
     fn typing(&self) -> bool {
         self.outcome.is_none()
-            && (self.details
-                || script::terminal()
+            && (self.terminal()
                 || matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. })))
     }
 
@@ -1423,4 +1445,25 @@ fn slot(color: vt100::Color, s: &crate::ui::Style) -> Option<Color> {
         150..330 => s.accent,
         _ => s.error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {
+        let mut ctx = Ctx::detached();
+        let (run, events) = Run::asked_again();
+        let mut page = RunPage::new(Job::new(op::SYSTEM_VALIDATE, Vec::new()));
+        page.run = Some(run);
+        assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Stay));
+        let shown = ctx.shown(&mut page);
+        if let Some(run) = &page.run {
+            run.interrupt();
+        }
+        events.iter().for_each(drop);
+        script::sudo::forget();
+        assert!(shown.contains("Ends it immediately."), "{shown}");
+    }
 }

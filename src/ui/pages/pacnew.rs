@@ -93,13 +93,7 @@ impl PacnewPage {
 }
 
 /// What pacnew.sh merges only and never replaces. The reason stands there.
-const MERGE_ONLY: [&str; 5] = [
-    "/etc/passwd",
-    "/etc/group",
-    "/etc/shadow",
-    "/etc/gshadow",
-    "/etc/sudoers",
-];
+const MERGE_ONLY: &str = include_str!("../../../scripts/data/pacnew-merge-only");
 
 struct FilePage {
     file: String,
@@ -208,7 +202,8 @@ impl Page for FilePage {
         let mut acts = vec![
             apply(op::PACNEW_TAKE, take, took, taken, self.file.clone()).unless(
                 MERGE_ONLY
-                    .contains(&target.as_str())
+                    .lines()
+                    .any(|file| file == target)
                     .then(|| t("merge required").to_string()),
             ),
             apply(
@@ -221,6 +216,8 @@ impl Page for FilePage {
         ];
         let file = self.file.clone();
         let tool = ctx.diff_tool();
+        let features = &ctx.shared.features;
+        let missing = features.lacking(|_| tool.is_some(), t("needs a diff tool"));
         let merge = match tool {
             Some(tool) => tf("Merge in {tool}", &[("tool", &tool)]),
             None => t("Merge").into(),
@@ -233,7 +230,7 @@ impl Page for FilePage {
                 ))
             })
             .icon(crate::ui::icon::PACNEW)
-            .unless(tool.is_none().then(|| t("needs a diff tool").to_string())),
+            .unless(missing),
         );
         self.detail.set(body, acts);
         self.detail.draw(area, buf, ctx);
@@ -250,5 +247,33 @@ impl Page for FilePage {
     fn done(&mut self, _: &mut Ctx) -> Flow {
         self.diff.receive();
         Flow::Stay
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::features::{Features, Status};
+    use crate::settings::DIFF_TOOLS;
+
+    #[test]
+    fn a_missing_diff_tool_is_told_only_once_it_is_known() {
+        let mut ctx = Ctx::detached();
+        let mut page = FilePage {
+            file: "/etc/foo.conf.pacnew".into(),
+            diff: Fetch::new(|| Ok(String::new())),
+            detail: Detail::default(),
+        };
+        assert!(ctx.shown(&mut page).contains("checking"));
+        let mut features = Features::default();
+        ctx.shared.features = Loaded::Ready(features.clone());
+        assert!(ctx.shown(&mut page).contains("needs a diff tool"));
+        features.list = vec![(DIFF_TOOLS[0].into(), Status::Ok(String::new()))];
+        ctx.shared.features = Loaded::Ready(features);
+        let shown = ctx.shown(&mut page);
+        assert!(
+            !shown.contains("needs") && !shown.contains("checking"),
+            "{shown}"
+        );
     }
 }

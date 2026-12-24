@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 use fontdue::{Font, FontSettings, Metrics};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType, WindowSize};
-use ratatui::buffer::{Buffer, Cell};
+use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color, Modifier};
-use unicode_width::UnicodeWidthStr;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
@@ -100,7 +99,7 @@ impl Backend for Grid {
             }
             // A wide character covers the cells after it, which ratatui leaves out, as a
             // terminal overwrites them by itself.
-            for covered in 1..cell.symbol().width() as u16 {
+            for covered in 1..cell.cell_width() {
                 if let Some(c) = self.buffer.cell_mut((x + covered, y)) {
                     *c = cell.clone();
                     c.set_symbol(" ");
@@ -1076,5 +1075,29 @@ impl Canvas<'_> {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_symbol_covers_the_cells_the_buffer_gives_it() {
+        let grid = Grid {
+            buffer: Buffer::empty(Rect::new(0, 0, 4, 1)),
+            cursor: None,
+            changed: false,
+        };
+        let mut terminal = Terminal::new(grid).unwrap();
+        for text in ["XXXX", "ｶﾞ"] {
+            let plain = ratatui::style::Style::default();
+            let draw = |frame: &mut ratatui::Frame| {
+                frame.buffer_mut().set_string(0, 0, text, plain);
+            };
+            terminal.draw(draw).unwrap();
+        }
+        let cells = terminal.backend().buffer.content().iter();
+        assert_eq!(cells.map(Cell::symbol).collect::<String>(), "ｶﾞ   ");
     }
 }

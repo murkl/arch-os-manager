@@ -52,6 +52,11 @@ pub struct Run {
     exit: Option<(i32, Instant)>,
     /// The unfinished line last answered, so it is answered once.
     answered: Option<String>,
+    /// The passwords sudo was handed through its socket.
+    given: usize,
+    /// How often sudo asked for one, each time on a line of its own. Once more than it was
+    /// handed, the person is asked.
+    asks: usize,
     /// When output came last.
     heard: Instant,
     /// The unfinished line that asks in words not known here, until a line ends.
@@ -117,6 +122,7 @@ impl Run {
         let session = Session::start(op, args, size, sink).map_err(|e| Failure::new(op, e))?;
         let mut run = Run::with(op, session, size);
         run.verbose = super::terminal();
+        run.given = usize::from(run.session.holds());
         Ok(run)
     }
 
@@ -146,6 +152,8 @@ impl Run {
             fail: None,
             exit: None,
             answered: None,
+            given: 0,
+            asks: 0,
             heard: Instant::now(),
             asked: None,
         }
@@ -174,6 +182,9 @@ impl Run {
                     if line.contains(sudo::REJECTED) {
                         sudo::forget();
                         self.rejected = true;
+                    }
+                    if self.session.holds() && line.trim_end() == sudo::PROMPT.trim_end() {
+                        self.asks += 1;
                     }
                     if prompt::declined(&line) {
                         self.declined = Some(self.program);
@@ -208,6 +219,9 @@ impl Run {
                 } else if line == "refused" {
                     sudo::forget();
                     self.rejected = true;
+                    self.session.release();
+                } else if line == "last" {
+                    self.session.release();
                 }
             }
             Event::Exit(code) => {
@@ -236,6 +250,16 @@ impl Run {
         if self.answered.as_deref().map(str::trim_end) == Some(asks) {
             return;
         }
+        // sudo asks before it reads what its socket holds. Asking once more than it was handed,
+        // it refused them all, whatever its words for that are.
+        if self.session.holds() {
+            if self.asks > self.given {
+                sudo::forget();
+                self.rejected = true;
+                self.prompt = Some(Prompt::Password);
+            }
+            return;
+        }
         // The last lines where they lie, not a copy at every chunk of output.
         let all = self.recent.make_contiguous();
         let recent = &all[all.len().saturating_sub(12)..];
@@ -253,9 +277,8 @@ impl Run {
         }
         match &self.prompt {
             // Asked again right after an answer, sudo refused it, also where its words for
-            // that are its own. The held password reaches sudo through a socket only, see
-            // session.rs, so the person answers the question. The next program asking, as
-            // with `timestamp_timeout=0`, refused nothing.
+            // that are its own. The next program asking, as with `timestamp_timeout=0`,
+            // refused nothing.
             Some(Prompt::Password)
                 if self.tried
                     && recent
@@ -290,11 +313,18 @@ impl Run {
         if self.prompt == Some(Prompt::Password) {
             // An empty one counts as a failed attempt towards the lock of pam_faillock. A
             // terminal that echoes would print it into the output and the log.
-            if text.is_empty() || self.session.echoes() {
+            let holds = self.session.holds();
+            if text.is_empty() || !holds && self.session.echoes() {
                 return;
             }
             sudo::set(text.to_string());
             self.rejected = false;
+            if holds {
+                self.session.hand(text);
+                self.given += 1;
+                self.prompt = None;
+                return;
+            }
             self.tried = true;
         } else {
             // Without the answer, as one the terminal hides is not for the log.
@@ -304,6 +334,16 @@ impl Run {
             }
         }
         self.send(text, line);
+    }
+
+    /// Whether sudo waits for a password typed here. On the terminal it would show.
+    pub fn refused(&self) -> bool {
+        self.session.holds() && self.prompt == Some(Prompt::Password)
+    }
+
+    /// Whether the answer is for no eye.
+    pub fn hides(&self) -> bool {
+        self.session.hides()
     }
 
     /// Whether the person said no to a question that defaults to yes.
@@ -352,6 +392,10 @@ impl Run {
 
     pub fn interrupt(&self) {
         crate::info!("{}: interrupted", self.op);
+        // Ended in any other way at its question, sudo counts one more failed attempt.
+        if self.refused() {
+            return self.session.signal(Signal::KILL);
+        }
         // The interrupt for what the script's ignored hang-up never reaches, as makepkg, the
         // hang-up for an editor that reads the interrupt as a key.
         if self.handed {
@@ -451,8 +495,116 @@ fn pasted(text: &str, bracketed: bool) -> String {
 }
 
 #[cfg(test)]
+impl Run {
+    /// A run sudo asks for another password, with what it tells from then on. The script counts
+    /// where a signal reaches it.
+    pub fn asked_again() -> (Run, std::sync::mpsc::Receiver<Event>) {
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        let script = r#"trap 'echo counted' INT TERM HUP EXIT
+            echo "$0"; read -r first <&4; echo Sorry, try again.
+            echo "$0"; read -r next <&4"#;
+        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
+        let given = vec![sudo::holding("wrong").unwrap()];
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
+        let mut run = Run::with(super::op::SYSTEM_VALIDATE, session, (24, 80));
+        run.given = 1;
+        while !run.refused() {
+            run.on_event(events.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        (run, events)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sudo_that_refused_a_password_takes_the_next() {
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        let script = r#"echo lecture; echo "$0"; sleep 0.3
+            read -r first <&4; echo Sorry, try again.
+            echo "$0"; read -r next <&4; echo last >&3
+            read -r -d '' all <&5; echo "$first $next, ${all//$'\n'/ }""#;
+        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
+        let given = [(); 2].map(|()| sudo::holding("wrong").unwrap());
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
+        let mut run = Run::with(super::super::op::SYSTEM_VALIDATE, session, (24, 80));
+        run.given = 1;
+        let mut asked = 0;
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
+            run.on_event(event);
+            if run.refused() {
+                asked += 1;
+                assert!(run.rejected && run.asks == 2, "{:?}", run.recent);
+                run.answer("right");
+            }
+        }
+        sudo::forget();
+        assert_eq!(asked, 1);
+        assert!(!run.session.holds());
+        let told = run.recent.iter().any(|l| l == "wrong right, wrong right");
+        assert!(told, "{:?}", run.recent);
+    }
+
+    /// `system validate` with a sudo that prints the question it is given as it stands, and
+    /// refuses in words of its own.
+    #[test]
+    fn the_person_is_asked_only_for_a_password_sudo_refused() {
+        let sudo = r#"export SM_PASSWORD=on
+            id() { echo user; }
+            faillock() { false; }
+            sudo() {
+                local prompt="$SUDO_PROMPT" word
+                for word; do
+                    if [[ $word == --non-interactive ]]; then return 0; fi
+                    if [[ $word == --prompt=* ]]; then prompt="${word#--prompt=}"; fi
+                done
+                while printf %s "$prompt" && read -r word; do
+                    if [ "$word" = right ]; then return 0; fi
+                    echo Wrong, again.
+                done
+                return 1
+            }"#;
+        let nowhere = std::path::Path::new("/nowhere");
+        let mut cmd = super::super::tests::stood_in("system", "validate", sudo, nowhere);
+        cmd.env("SUDO_PROMPT", sudo::PROMPT);
+        let given = vec![sudo::holding("wrong").unwrap()];
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
+        let mut run = Run::with(super::super::op::SYSTEM_VALIDATE, session, (24, 80));
+        run.given = 1;
+        let (mut asked, mut stray) = (0, false);
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(5)) {
+            run.on_event(event);
+            run.check_prompt();
+            stray |= run.prompt.is_some() && !run.session.holds();
+            if run.refused() {
+                asked += 1;
+                run.answer("right");
+            }
+        }
+        sudo::forget();
+        assert_eq!((asked, stray), (1, false), "{:?}", run.recent);
+        assert_eq!(run.exit.map(|(code, _)| code), Some(0));
+    }
+
+    #[test]
+    fn a_check_left_at_its_question_ends_at_once() {
+        let (mut run, events) = Run::asked_again();
+        run.interrupt();
+        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
+            run.on_event(event);
+        }
+        sudo::forget();
+        assert_eq!(run.exit.map(|(code, _)| code), Some(137));
+        assert!(!run.recent.iter().any(|l| l.contains("counted")));
+    }
 
     #[test]
     fn an_answer_the_terminal_hides_stays_out_of_the_log() {
@@ -468,6 +620,7 @@ mod tests {
         while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
             run.on_event(event);
             if run.prompt.is_some() {
+                assert!(run.hides());
                 run.answer("open sesame");
             }
         }
