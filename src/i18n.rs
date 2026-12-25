@@ -1,4 +1,4 @@
-//! English source strings, German from `src/assets/de.po`.
+//! English source strings, German from `src/po/de.po`.
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -53,7 +53,7 @@ static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 static DE: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
 
-pub const DE_PO: &str = include_str!("assets/de.po");
+pub const DE_PO: &str = include_str!("po/de.po");
 
 pub fn set(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
