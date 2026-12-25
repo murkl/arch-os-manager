@@ -26,12 +26,14 @@ fn configuration_updates_are_listed_and_compared() {
     assert_eq!(failed.calls, ["pacdiff --output"]);
     assert_eq!(failed.events, ["fail\t3"]);
 
+    let pending = ["a.conf.pacnew", "b.pacnew.pacsave"].map(|file| format!("{dir}/etc/{file}"));
+    sandbox.stand_in("pacdiff", &format!("printf '%s\\n' {}", pending.join(" ")));
     sandbox.stand_in("diff", r#"/usr/bin/diff "$@""#);
     let gone = sandbox.op(&format!("pacnew diff {dir}/etc/gone.pacnew"), &[]);
     assert_eq!(gone.out, "");
     assert_eq!(gone.events, NONE);
-    assert_eq!(gone.calls, NONE);
-    assert_eq!((gone.code, gone.calls.len()), (Some(10), 0));
+    assert_eq!(gone.calls, ["pacdiff --output"]);
+    assert_eq!(gone.code, Some(11));
     let unasked = sandbox.op("pacnew diff", &[]);
     assert_eq!((unasked.code, &*unasked.out), (Some(1), ""));
     assert_eq!(unasked.calls, NONE);
@@ -53,16 +55,17 @@ fn configuration_updates_are_listed_and_compared() {
         differs.out
     );
     let compared = format!("diff --unified --new-file -- {dir}/etc/a.conf {dir}/etc/a.conf.pacnew");
-    assert_eq!(differs.calls, [compared]);
+    assert_eq!(differs.calls, ["pacdiff --output", &*compared]);
 
     sandbox.file("etc/a.conf", "one\ntwo\n");
     let same = sandbox.op(&format!("pacnew diff {dir}/etc/a.conf.pacnew"), &[]);
     assert_eq!(same.events, NONE);
     assert_eq!(
         same.calls,
-        [&*format!(
-            "diff --unified --new-file -- {dir}/etc/a.conf {dir}/etc/a.conf.pacnew"
-        )]
+        [
+            "pacdiff --output",
+            &*format!("diff --unified --new-file -- {dir}/etc/a.conf {dir}/etc/a.conf.pacnew")
+        ]
     );
     assert_eq!((same.code, &*same.out), (Some(0), ""));
 
@@ -78,9 +81,10 @@ fn configuration_updates_are_listed_and_compared() {
     );
     assert_eq!(
         saved.calls,
-        [format!(
-            "diff --unified --new-file -- {dir}/etc/b.pacnew {dir}/etc/b.pacnew.pacsave"
-        )]
+        [
+            "pacdiff --output",
+            &*format!("diff --unified --new-file -- {dir}/etc/b.pacnew {dir}/etc/b.pacnew.pacsave")
+        ]
     );
 
     sandbox.stand_in("diff", "echo partly; exit 2");
@@ -88,14 +92,29 @@ fn configuration_updates_are_listed_and_compared() {
     assert_eq!(unread.events, NONE);
     assert_eq!(
         unread.calls,
-        [&*format!(
-            "diff --unified --new-file -- {dir}/etc/a.conf {dir}/etc/a.conf.pacnew"
-        )]
+        [
+            "pacdiff --output",
+            &*format!("diff --unified --new-file -- {dir}/etc/a.conf {dir}/etc/a.conf.pacnew")
+        ]
     );
     assert_eq!(
         (unread.code, &*unread.out, unread.events.len()),
         (Some(10), "partly\n", 0)
     );
+}
+
+/// A path may name any file behind a folder that looks like a configuration update.
+#[test]
+fn only_what_pacdiff_lists_is_compared() {
+    let sandbox = Sandbox::new("pacnew-unlisted");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.stand_in("pacdiff", "echo /etc/a.pacnew");
+    sandbox.stand_in("diff", r#"/usr/bin/diff "$@""#);
+    sandbox.file("secret", "secret\n");
+    sandbox.file("x.pac/file", "");
+    let unlisted = sandbox.op(&format!("pacnew diff {dir}/x.pac/../secret"), &[]);
+    assert_eq!((unlisted.code, &*unlisted.out), (Some(11), ""));
+    assert_eq!(unlisted.calls, ["pacdiff --output"]);
 }
 
 #[test]

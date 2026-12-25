@@ -74,9 +74,7 @@ fn list(cx: &mut Cx, _: &[String]) -> Result {
 /// configuration is gone compares to nothing.
 fn diff(cx: &mut Cx, args: &[String]) -> Result {
     let file = arg(args, 0)?;
-    if !Path::new(file).exists() {
-        return exit(10);
-    }
+    pending(cx, file)?;
     let compared = ["--unified", "--new-file", "--", configuration(file), file];
     match cx.cmd("diff", compared).status() {
         0 | 1 => Ok(()),
@@ -231,7 +229,7 @@ fn keeps_root(installed: bool, configs: &Path) -> bool {
     installed && configs.join("root").exists()
 }
 
-/// Nothing but what pacdiff lists right now is ever moved or removed.
+/// Nothing but what pacdiff lists right now is ever shown, moved or removed.
 fn pending(cx: &Cx, file: &str) -> Result {
     let listed = cx.cmd("pacdiff", ["--output"]).out()?;
     if listed.split('\n').any(|line| line == file) {

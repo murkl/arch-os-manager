@@ -315,7 +315,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `packages unmet` | dependencies | Those neither installed nor in a repository |
 | `packages pkgbuild` | package base | `commit`, and `files` as records of `name`, `text`, `utf8`. A binary file has no `text`. Mark invisible and look-alike characters before showing it |
 | `pacnew list` | | Paths of `.pacnew` and `.pacsave` files |
-| `pacnew diff` | path | Difference as text |
+| `pacnew diff` | path of `pacnew list` | Difference as text |
 | `services list` | `system` or `user` | Records of `unit`, `description`, `active`, `enabled`, `session`, `user`. The desktop session ends without a unit of `session` |
 | `services log` | `system` or `user`, unit | Last 30 records of `time` in microseconds, `ident`, `message` |
 | `system errors` | | As `services log`, the last 500 |
