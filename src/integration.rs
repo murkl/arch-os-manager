@@ -112,7 +112,7 @@ pub fn notify(settings: &Settings, pending: Pending, only_new: bool) -> Result<(
             t("System update"),
             &text,
             // The button opens the window.
-            if crate::window::can_open() {
+            if crate::ui::window::can_open() {
                 t("Update")
             } else {
                 ""

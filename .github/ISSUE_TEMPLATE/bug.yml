@@ -1,0 +1,18 @@
+name: Bug
+description: Something fails or behaves wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: bug
+    attributes:
+      label: What happens
+      description: What was done, what happened, what was expected.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: Run `system-manager report` right after the failure and drop `~/.arch-os/logs/report.txt` here. Issues are public, so read it first.
+    validations:
+      required: true

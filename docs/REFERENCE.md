@@ -12,6 +12,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
+| `system-manager report` | Writes a bug report from the end of the log |
 | `system-manager --help` | Lists the commands, also `-h` |
 | `system-manager --version` | Prints the version, also `-V` |
 
@@ -56,7 +57,7 @@ Below 75 % it shows as success, below 90 % as warning, else as error.
 
 A run shows its step and pacman's progress, `tab` the running command and its terminal.
 
-<p align="center"><img src="screenshots/run.png" width="100%" alt="An update under way: its step, the progress bar and the package being upgraded"><br><sub><b>Run</b> · step and progress</sub></p>
+<p align="center"><img src="assets/run.png" width="100%" alt="An update under way: its step, the progress bar and the package being upgraded"><br><sub><b>Run</b> · step and progress</sub></p>
 
 | Prompt | Answered as |
 |---|---|
@@ -71,7 +72,7 @@ Any other prompt opens the details. `output: verbose` shows runs in the terminal
 
 A run ends with its outcome and what may follow, each with its reason.
 
-<p align="center"><img src="screenshots/done.png" width="100%" alt="The end of an update: what may follow, each with its reason"><br><sub><b>Done</b> · outcome and next steps</sub></p>
+<p align="center"><img src="assets/done.png" width="100%" alt="The end of an update: what may follow, each with its reason"><br><sub><b>Done</b> · outcome and next steps</sub></p>
 
 | Offer | When |
 |---|---|
@@ -213,7 +214,7 @@ colors:
 | `accent` | Cursor, title, progress, pending updates |
 | `success`, `warning`, `error` | States |
 
-The built-in themes in [`themes/`](../themes) meet WCAG AA. Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
+The built-in themes in [`src/assets/themes/`](../src/assets/themes) meet WCAG AA. Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
 
 ## Files
 
@@ -224,7 +225,20 @@ The built-in themes in [`themes/`](../themes) meet WCAG AA. Icons need `ttf-nerd
 | `~/.arch-os/settings.yaml` | Settings |
 | `~/.arch-os/themes/<id>.yaml` | Own themes |
 | `~/.arch-os/state.yaml` | News read, updates announced |
-| `~/.arch-os/logs/system-manager.log` | Log, rotated at 2 MiB |
+| `~/.arch-os/logs/system-manager.log` | Log, rotated at 2 MiB to `system-manager.log.1` |
+| `~/.arch-os/logs/report.txt` | Last bug report |
 | `~/.arch-os/news.json` | News seen, for offline |
 | `~/.local/share/applications/system-manager.desktop` | Menu entry |
 | `~/.config/systemd/user/system-manager-notify.{service,timer}` | Update notification |
+
+## Report a Bug
+
+Write a report right after the failure:
+
+```sh
+system-manager report
+```
+
+Attach `~/.arch-os/logs/report.txt` to a **[new issue](https://github.com/murkl/arch-os-manager/issues/new/choose)**.
+
+**Note:** _The report holds the kernel, desktop, language, settings, package names and the output of the last runs. The home shows as `~`, passwords are excluded. Issues are public, so read it before attaching it._

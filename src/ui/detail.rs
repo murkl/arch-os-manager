@@ -495,7 +495,7 @@ fn hidden(c: char) -> bool {
         return c.is_control();
     }
     static FONT: LazyLock<Face> =
-        LazyLock::new(|| Face::parse(crate::window::REGULAR, 0).expect("embedded font"));
+        LazyLock::new(|| Face::parse(crate::ui::window::REGULAR, 0).expect("embedded font"));
     let private = matches!(c, '\u{e000}'..='\u{f8ff}');
     // To the eye a `;`, a backtick, a `/` three times, a `K`, a `-`, a `:` and a `\`.
     let twin = matches!(
@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn the_twins_are_those_of_the_font() {
-        let font = Face::parse(crate::window::REGULAR, 0).unwrap();
+        let font = Face::parse(crate::ui::window::REGULAR, 0).unwrap();
         let outline = |c: char| {
             let mut outline = Outline::default();
             font.outline_glyph(font.glyph_index(c)?, &mut outline)?;

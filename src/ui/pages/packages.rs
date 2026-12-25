@@ -1042,7 +1042,7 @@ mod tests {
         };
         let (tx, read) = sync_channel(9);
         let (settings, state, wake) = (Default::default(), Default::default(), || {});
-        let themes = crate::theme::all();
+        let themes = crate::ui::theme::all();
         let mut ctx = Ctx::new(
             tx,
             std::sync::Arc::new(wake),

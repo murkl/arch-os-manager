@@ -1,4 +1,4 @@
-//! English source strings, German from `locales/de.po`.
+//! English source strings, German from `src/po/de.po`.
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -53,7 +53,7 @@ static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 static DE: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
 
-pub const DE_PO: &str = include_str!("../locales/de.po");
+pub const DE_PO: &str = include_str!("po/de.po");
 
 pub fn set(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
@@ -226,6 +226,9 @@ pub fn used() -> std::collections::BTreeSet<String> {
     while let Some(path) = stack.pop() {
         if path.is_dir() {
             stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
         let src = std::fs::read_to_string(&path).unwrap();

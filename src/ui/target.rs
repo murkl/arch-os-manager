@@ -110,6 +110,10 @@ pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
                 "Notifies about pending updates. With --new, only about new ones.",
             )),
         ),
+        (
+            "system-manager report",
+            s(t("Writes a bug report from the log.")),
+        ),
     ];
     (t("Commands"), rows)
 }

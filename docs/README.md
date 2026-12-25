@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="banner.png" alt="System Manager">
+<img src="assets/banner.png" alt="System Manager">
 
 <p><b>Update</b>, <b>maintain</b> and <b>repair</b> Arch Linux from one place.</p>
 
@@ -55,6 +55,6 @@ system-manager
 
 The first start adds **System Manager** to the app menu. From there it opens in a window.
 
-<p align="center"><img src="screenshots/home.png" width="100%" alt="The main menu: CPU, RAM and disk in use, then every task with its state"><br><sub><b>Main menu</b> · system state and tasks</sub></p>
+<p align="center"><img src="assets/home.png" width="100%" alt="The main menu: CPU, RAM and disk in use, then every task with its state"><br><sub><b>Main menu</b> · system state and tasks</sub></p>
 
-<p align="center"><img src="screenshots/update.png" width="100%" alt="The update page: the news to read first, then what the update brings"><br><sub><b>Update</b> · news, then updates with versions</sub></p>
+<p align="center"><img src="assets/update.png" width="100%" alt="The update page: the news to read first, then what the update brings"><br><sub><b>Update</b> · news, then updates with versions</sub></p>

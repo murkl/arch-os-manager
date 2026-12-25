@@ -630,7 +630,15 @@ mod tests {
     fn context(tx: SyncSender<Msg>, reloads: u64) -> Ctx {
         let (settings, state) = (Settings::default(), State::default());
         let wake = std::sync::Arc::new(|| {});
-        let mut ctx = Ctx::new(tx, wake, settings, None, state, crate::theme::all(), false);
+        let mut ctx = Ctx::new(
+            tx,
+            wake,
+            settings,
+            None,
+            state,
+            crate::ui::theme::all(),
+            false,
+        );
         ctx.generation = reloads;
         ctx
     }
