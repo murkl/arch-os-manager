@@ -4,14 +4,14 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
-use super::draw::{cut, put, scrollbar, waiting, width, wrap};
-use super::icon;
 use super::list::{Lead, List, Picked, Row, draw_row};
-use super::signs::{Span, push, visible};
-use super::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 use crate::i18n::t;
 use crate::ops::Op;
 use crate::run::Failure;
+use crate::ui::draw::{cut, put, scrollbar, waiting, width, wrap};
+use crate::ui::icon;
+use crate::ui::signs::{Span, push, visible};
+use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {

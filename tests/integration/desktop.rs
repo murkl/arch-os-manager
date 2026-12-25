@@ -26,8 +26,8 @@ fn laid_out(program: &str, every: &str) -> Vec<(String, String)> {
          Exec=\"{program}\" --window\nTerminal=false\nCategories=System;\n\
          StartupWMClass=system-manager\n"
     );
-    let icon = include_str!("../../src/assets/icons/desktop-icon.svg");
-    let symbolic = include_str!("../../src/assets/icons/desktop-icon-symbolic.svg");
+    let icon = include_str!("../../src/assets/desktop-icon.svg");
+    let symbolic = include_str!("../../src/assets/desktop-icon-symbolic.svg");
     [
         (SERVICE, &*service),
         (TIMER, &*timer),

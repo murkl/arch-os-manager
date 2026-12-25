@@ -9,7 +9,7 @@ use crate::i18n::t;
 use crate::ops::{self, Op};
 
 use crate::ui::icon;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Page, Tone};
 
 /// A repair: its name, its icon, and when it helps and what it does.

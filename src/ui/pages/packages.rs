@@ -15,11 +15,11 @@ use crate::i18n::{t, tf};
 use crate::ops;
 use crate::ops::packages::{AUR, OUT, REPO, changed};
 use crate::run::{self, Failure, query, query_bytes};
-use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::{Fetch, Task};
 use crate::ui::icon;
-use crate::ui::input::Input;
-use crate::ui::list::{Lead, List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
+use crate::ui::widgets::input::Input;
+use crate::ui::widgets::list::{Lead, List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 /// Typing waits this long before it searches, so a word is searched once.
@@ -889,7 +889,7 @@ impl Page for VersionsPage {
             .and_then(|all| all.iter().find(|p| p.name == self.name))
             .map(|p| p.version.clone());
         if versions.is_empty() {
-            crate::ui::detail::show(
+            crate::ui::widgets::detail::show(
                 vec![Block::Text(
                     offline.unwrap_or(t("No other version available.")).into(),
                     Tone::Muted,

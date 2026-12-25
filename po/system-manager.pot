@@ -215,36 +215,7 @@ msgstr ""
 msgid "unknown"
 msgstr ""
 
-#, python-brace-format
-msgid "Log: {path}"
-msgstr ""
-
-msgid "Check again"
-msgstr ""
-
-msgid "Checking"
-msgstr ""
-
-msgid "Loading"
-msgstr ""
-
-#, python-brace-format
-msgid "Requires {package}."
-msgstr ""
-
 msgid "Copied"
-msgstr ""
-
-msgid "No"
-msgstr ""
-
-msgid "Yes"
-msgstr ""
-
-msgid "Filter"
-msgstr ""
-
-msgid "No matches"
 msgstr ""
 
 #, python-brace-format
@@ -573,6 +544,9 @@ msgstr ""
 msgid "Repositories"
 msgstr ""
 
+msgid "No matches"
+msgstr ""
+
 msgid "Description"
 msgstr ""
 
@@ -701,6 +675,9 @@ msgstr ""
 msgid "Done"
 msgstr ""
 
+msgid "Loading"
+msgstr ""
+
 msgid "Restore the saved version"
 msgstr ""
 
@@ -808,6 +785,9 @@ msgid "Wrong password."
 msgstr ""
 
 msgid "Enter the sudo password."
+msgstr ""
+
+msgid "Checking"
 msgstr ""
 
 msgid "Failed"
@@ -1037,6 +1017,10 @@ msgstr[0] ""
 msgstr[1] ""
 
 #, python-brace-format
+msgid "Requires {package}."
+msgstr ""
+
+#, python-brace-format
 msgid "{helper} not working. Rebuild it on the Optional packages page."
 msgstr ""
 
@@ -1058,7 +1042,23 @@ msgstr ""
 msgid "Looking for updates"
 msgstr ""
 
+msgid "Filter"
+msgstr ""
+
 msgid "Official packages"
+msgstr ""
+
+#, python-brace-format
+msgid "Log: {path}"
+msgstr ""
+
+msgid "Check again"
+msgstr ""
+
+msgid "No"
+msgstr ""
+
+msgid "Yes"
 msgstr ""
 
 msgid "Finding what to clean up"

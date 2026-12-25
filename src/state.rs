@@ -42,12 +42,12 @@ impl State {
     /// Under a lock beside the file, held by the window and the timer alike: one reads,
     /// changes and writes before the other reads, or the later write drops the earlier change.
     fn update_at(path: &Path, change: impl FnOnce(&mut State)) -> State {
-        let held = crate::paths::hold(path);
+        let held = crate::files::hold(path);
         let mut state = State::load_from(path);
         change(&mut state);
         let result = serde_saphyr::to_string(&state)
             .map_err(std::io::Error::other)
-            .and_then(|yaml| crate::paths::write_atomic(path, yaml.as_bytes()));
+            .and_then(|yaml| crate::files::write_atomic(path, yaml.as_bytes()));
         if let Err(e) = result {
             crate::warn!("state not saved: {e}");
         }

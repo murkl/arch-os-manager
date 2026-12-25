@@ -9,10 +9,10 @@ use crate::data::cleanup::{Engine, Part, Plan};
 use crate::data::format_size;
 use crate::i18n::{t, tf, tn};
 use crate::ops;
-use crate::ui::detail::loaded;
 use crate::ui::draw::{put, wrap};
 use crate::ui::icon;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::widgets::detail::loaded;
+use crate::ui::widgets::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

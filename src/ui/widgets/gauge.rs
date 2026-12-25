@@ -4,8 +4,8 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use super::draw::{bar, put, width};
-use super::{Ctx, Tone, icon};
+use crate::ui::draw::{bar, put, width};
+use crate::ui::{Ctx, Tone, icon};
 
 /// The bar to the rest of its block, icon to value: 8 to 13, the golden ratio in whole cells.
 const BAR: u16 = 8;

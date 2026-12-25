@@ -6,9 +6,9 @@ use ratatui::layout::Rect;
 use super::run::{Job, start};
 use crate::i18n::t;
 use crate::ops;
-use crate::ui::detail::{Act, Block, Detail, done, loaded, recheck};
 use crate::ui::icon;
-use crate::ui::list::{Lead, changes};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, loaded, recheck};
+use crate::ui::widgets::list::{Lead, changes};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct FirmwarePage {

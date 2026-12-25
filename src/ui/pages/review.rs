@@ -8,12 +8,12 @@ use crate::data::aur;
 use crate::i18n::{t, tf};
 use crate::ops::{self, upgrade::REVIEWED};
 use crate::run::{self, Failure, query, query_bytes};
-use crate::ui::detail::{Act, Block, Detail, failure, loaded};
 use crate::ui::draw::{cut, put};
-use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
-use crate::ui::list::{List, NoYes, Picked, Row};
 use crate::ui::signs::Span;
+use crate::ui::widgets::detail::{Act, Block, Detail, failure, loaded};
+use crate::ui::widgets::editor::Editor;
+use crate::ui::widgets::list::{List, NoYes, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight, icon};
 
 /// What a build takes: the packages asked for, every base it builds, the dependencies neither a

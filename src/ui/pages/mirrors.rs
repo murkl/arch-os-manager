@@ -8,11 +8,11 @@ use crate::data::{ago, date};
 use crate::i18n::t;
 use crate::ops;
 use crate::run::{self, Failure, query_bytes};
-use crate::ui::detail::{Act, Block, Detail, loaded};
-use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
 use crate::ui::icon;
-use crate::ui::list::{Lead, NoYes, Picked};
+use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
+use crate::ui::widgets::editor::Editor;
+use crate::ui::widgets::list::{Lead, NoYes, Picked};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
 
 pub struct MirrorsPage {

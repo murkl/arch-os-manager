@@ -264,7 +264,7 @@ const REPORT: usize = 2000;
 fn report() -> ExitCode {
     let path = crate::paths::report();
     let written = crate::log::recent(&crate::paths::log(), REPORT)
-        .and_then(|text| crate::paths::replace(&path, text.as_bytes()));
+        .and_then(|text| crate::files::replace(&path, text.as_bytes()));
     match written {
         Ok(()) => {
             let project = env!("CARGO_PKG_REPOSITORY");

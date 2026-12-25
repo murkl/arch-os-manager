@@ -4,9 +4,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
-use super::draw::{put, scrollbar, width};
-use super::signs::{Span, signs, visible};
-use super::{Ctx, Key, Tone};
+use crate::ui::draw::{put, scrollbar, width};
+use crate::ui::signs::{Span, signs, visible};
+use crate::ui::{Ctx, Key, Tone};
 
 /// The lines of a text in pieces of their own tone.
 type Colour = fn(&str) -> Vec<Vec<Span>>;

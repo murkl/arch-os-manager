@@ -8,11 +8,11 @@ use super::run::{Builds, Job, start};
 use crate::data::updates::{Source, Update};
 use crate::i18n::{t, tf, tn};
 use crate::ops;
-use crate::ui::detail::{Act, Block, Detail, done, recheck};
 use crate::ui::draw::waiting;
 use crate::ui::icon;
-use crate::ui::input::Input;
-use crate::ui::list::{Lead, changes};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, recheck};
+use crate::ui::widgets::input::Input;
+use crate::ui::widgets::list::{Lead, changes};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
 
 pub struct UpgradePage {

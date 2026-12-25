@@ -470,7 +470,7 @@ fn load_news() -> Result<(Vec<data::news::Item>, bool), Failure> {
 fn keep_news(archive: std::path::PathBuf, all: &[data::news::Item]) {
     match serde_json::to_vec(all) {
         Ok(json) => super::fetch::serial(move || {
-            if let Err(e) = crate::paths::write_atomic(&archive, &json) {
+            if let Err(e) = crate::files::write_atomic(&archive, &json) {
                 crate::warn!("news not kept: {e}");
             }
         }),
