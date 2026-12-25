@@ -14,13 +14,13 @@ use crate::i18n::{t, tf, tn};
 use crate::ops::{self, Op};
 use crate::run::sudo::{Proof, proof};
 use crate::run::{self, Failure, Phase, Prompt, Run};
+use crate::target::Target;
 use crate::ui::detail::{Act, Block, Detail, done, failure, show};
 use crate::ui::draw::{CARD, card, center, cut, cut_front, put, scrollbar, waiting, width, wrap};
 use crate::ui::icon;
 use crate::ui::input::Input;
 use crate::ui::list::Lead;
 use crate::ui::list::{List, NoYes, Picked, Row};
-use crate::ui::target::Target;
 use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 
 /// The pause before a result takes keys: what was typed while waiting must not dismiss it.

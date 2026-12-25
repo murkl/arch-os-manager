@@ -28,7 +28,7 @@ sudo pacman -S --needed git make
 
 | Path | Holds |
 |---|---|
-| `src/*.rs` | Command line, settings, state, log, translation, desktop entry and notification |
+| `src/*.rs` | Command line, what the program offers to open, settings, state, log, translation, desktop entry and notification |
 | `src/ops/<area>.rs` | Operations that read or change the system, and their declaration |
 | `src/ops/exec.rs` | Starts the programs of an operation |
 | `src/ops/link.rs` | What the interface and an operation tell each other |

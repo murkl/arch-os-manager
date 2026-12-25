@@ -17,7 +17,7 @@ use crate::ops::{self, Op};
 use crate::run::{self, Failure, query_bytes};
 use crate::settings::Settings;
 use crate::state::State;
-use crate::ui::{Target, Tone};
+use crate::target::Target;
 
 /// What only the program itself calls, or needs a terminal.
 pub const REFUSED: &[Op] = &[
@@ -241,7 +241,7 @@ pub fn settings() -> Settings {
     if let Some(e) = unusable {
         crate::warn!("settings.yaml not used: {e}");
     }
-    i18n::set(crate::cli::language(&settings));
+    i18n::set(settings.language());
     compact(settings)
 }
 
@@ -371,12 +371,7 @@ fn unread(news: &Value, read: Option<Vec<String>>) -> usize {
 }
 
 fn notice(target: Target, n: usize) -> Value {
-    let (text, tone) = target.attention(n);
-    let level = match tone {
-        Tone::Error => "error",
-        Tone::Warn => "warning",
-        _ => "info",
-    };
+    let (text, level) = target.notice(n);
     json!({"page": target.id(), "title": target.label(), "text": text, "level": level})
 }
 

@@ -5,7 +5,6 @@ use std::sync::mpsc::SyncSender;
 
 use ratatui::Frame;
 
-use super::target::Target;
 use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
 use crate::data;
 use crate::i18n;
@@ -14,6 +13,7 @@ use crate::ops::features::Features;
 use crate::run::{self, Failure, query};
 use crate::settings::Settings;
 use crate::state::State;
+use crate::target::Target;
 
 pub struct App {
     pages: Vec<(PageId, Box<dyn Page>)>,
@@ -45,7 +45,7 @@ impl App {
         run::configure(&settings, None);
         // Read before the interface draws a time.
         crate::data::zone();
-        i18n::set(crate::cli::language(&settings));
+        i18n::set(settings.language());
         let (themes, theme_errors) = crate::ui::theme::all();
         for e in &theme_errors {
             crate::warn!("theme skipped: {e}");

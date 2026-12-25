@@ -587,7 +587,7 @@ fn a_helper_that_does_not_come_is_not_built() {
     sandbox.stand_in("git", "echo 4b825dc");
     up_to_date(&sandbox, "exit 1");
     let unanswered = r#"/usr/bin/readlink /proc/self/fd/0 >>"${0%/bin/*}/calls"
-        /usr/bin/sleep 9 &
+        /usr/bin/sleep 30 &
         echo no answer; echo at all >&2; exit 124"#;
     sandbox.stand_in("timeout", unanswered);
     let started = std::time::Instant::now();
@@ -604,7 +604,7 @@ fn a_helper_that_does_not_come_is_not_built() {
             "/dev/null"
         ]
     );
-    assert!(started.elapsed().as_secs() < 5);
+    assert!(started.elapsed() < LONG);
     assert_eq!(
         (ended.code, &*ended.out, &*ended.err),
         (Some(10), "", "no answer\nat all\n")

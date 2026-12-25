@@ -6,12 +6,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::data::updates::{self, Pending, Source};
-use crate::i18n::{self, Lang};
+use crate::i18n;
 use crate::ops;
 use crate::ops::features::Features;
 use crate::run::{self, Failure, query, query_bytes_within};
 use crate::settings::Settings;
-use crate::ui::{PAGES, Target, commands};
+use crate::target::{PAGES, Target, commands};
 
 fn help() -> String {
     let (title, rows) = commands();
@@ -224,19 +224,10 @@ fn refuses_root(command: Option<&str>) -> bool {
     command != Some("check")
 }
 
-/// The language of the settings, else of the session.
-pub fn language(settings: &Settings) -> Lang {
-    settings
-        .language
-        .as_deref()
-        .and_then(Lang::from_code)
-        .unwrap_or_else(Lang::detect)
-}
-
 /// The settings in force and the optional packages there, as a start of the interface reads them.
 fn setup() -> Result<(Settings, Features), Failure> {
     let (settings, _) = Settings::load();
-    i18n::set(language(&settings));
+    i18n::set(settings.language());
     let features = run::features()?;
     run::configure(&settings, Some(&features));
     Ok((settings, features))

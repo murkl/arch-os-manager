@@ -16,9 +16,11 @@ mod services;
 mod system;
 mod upgrade;
 
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -138,9 +140,18 @@ impl Sandbox {
         let calls = self.path("calls");
         let script =
             format!("#!/usr/bin/bash\nprintf '%s\\n' \"{program} $*\" >>'{calls}'\n{body}\n");
-        let _ = std::fs::remove_file(&file);
-        std::fs::write(&file, script).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another program: what this process has open for writing is inherited by what
+        // another test starts at that moment, and does not run until that closes it.
+        let mut install = Command::new("/usr/bin/install")
+            .args(["-m", "755", "/dev/stdin"])
+            .arg(&file)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = install.stdin.take().unwrap();
+        stdin.write_all(script.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(install.wait().unwrap().success());
         self
     }
 
@@ -278,6 +289,18 @@ impl Sandbox {
         esac"#;
         let dir = self.dir.display().to_string();
         self.stand_in("pacman-conf", &folders.replace("DIR", &dir))
+    }
+}
+
+/// How long anything may take on a machine under load.
+const LONG: Duration = Duration::from_secs(20);
+
+/// Waits until `done`, looked at in short steps.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let since = Instant::now();
+    while !done() {
+        assert!(since.elapsed() < LONG, "never came: {what}");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

@@ -101,11 +101,122 @@ msgstr ""
 msgid "Which package should provide {what}?"
 msgstr ""
 
-#, python-brace-format
-msgid "Log: {path}"
+msgid "Lists pending updates. Exits with 2 if there are none."
 msgstr ""
 
+msgid "Notifies about pending updates. With --new, only about new ones."
+msgstr ""
+
+msgid "Writes a bug report from the log."
+msgstr ""
+
+msgid "Commands"
+msgstr ""
+
+msgid "Restart"
+msgstr ""
+
+msgid "News"
+msgstr ""
+
+msgid "Packages"
+msgstr ""
+
+msgid "Services"
+msgstr ""
+
+msgid "System log"
+msgstr ""
+
+msgid "Clean up"
+msgstr ""
+
+msgid "Config updates"
+msgstr ""
+
+msgid "Mirrors"
+msgstr ""
+
+msgid "Firmware"
+msgstr ""
+
+msgid "Repair"
+msgstr ""
+
+msgid "Settings"
+msgstr ""
+
+msgid "Language"
+msgstr ""
+
+msgid "Theme"
+msgstr ""
+
+msgid "System usage"
+msgstr ""
+
+msgid "Main menu status"
+msgstr ""
+
+msgid "AUR helper"
+msgstr ""
+
+msgid "AUR review"
+msgstr ""
+
+msgid "Diff tool"
+msgstr ""
+
+msgid "Output"
+msgstr ""
+
+msgid "Flatpak updates"
+msgstr ""
+
+msgid "Update notification"
+msgstr ""
+
+msgid "App menu entry"
+msgstr ""
+
+msgid "Connector"
+msgstr ""
+
+msgid "Optional packages"
+msgstr ""
+
+msgid "About"
+msgstr ""
+
+msgid "required"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} unread"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} failed"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} open"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} update"
+msgid_plural "{n} updates"
+msgstr[0] ""
+msgstr[1] ""
+
 msgid "checking"
+msgstr ""
+
+msgid "unknown"
+msgstr ""
+
+#, python-brace-format
+msgid "Log: {path}"
 msgstr ""
 
 msgid "Check again"
@@ -218,9 +329,6 @@ msgstr ""
 msgid "quit"
 msgstr ""
 
-msgid "unknown"
-msgstr ""
-
 msgid "Unneeded packages"
 msgstr ""
 
@@ -291,9 +399,6 @@ msgstr ""
 msgid "{engine} not responding."
 msgstr ""
 
-msgid "Clean up"
-msgstr ""
-
 msgid "Remove now"
 msgstr ""
 
@@ -319,12 +424,6 @@ msgid "Desktop"
 msgstr ""
 
 msgid "Diff tools"
-msgstr ""
-
-msgid "Packages"
-msgstr ""
-
-msgid "Optional packages"
 msgstr ""
 
 msgid "State"
@@ -358,9 +457,6 @@ msgstr ""
 msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
 msgstr ""
 
-msgid "Firmware"
-msgstr ""
-
 msgid "The firmware is up to date."
 msgstr ""
 
@@ -385,9 +481,6 @@ msgid "{n} error"
 msgid_plural "{n} errors"
 msgstr[0] ""
 msgstr[1] ""
-
-msgid "System log"
-msgstr ""
 
 msgid "No errors since boot."
 msgstr ""
@@ -415,9 +508,6 @@ msgid "Hidden messages"
 msgstr ""
 
 msgid "Nothing hidden."
-msgstr ""
-
-msgid "Mirrors"
 msgstr ""
 
 msgid "Ranked"
@@ -451,9 +541,6 @@ msgid "Discard changes?"
 msgstr ""
 
 msgid "Save"
-msgstr ""
-
-msgid "News"
 msgstr ""
 
 msgid "Offline. Showing the cache."
@@ -608,9 +695,6 @@ msgstr ""
 msgid "Install {name} {version}?"
 msgstr ""
 
-msgid "Config updates"
-msgstr ""
-
 msgid "Every configuration is up to date."
 msgstr ""
 
@@ -688,9 +772,6 @@ msgstr ""
 msgid "Finds packages with missing or altered files."
 msgstr ""
 
-msgid "Repair"
-msgstr ""
-
 msgid "Not a text file."
 msgstr ""
 
@@ -749,9 +830,6 @@ msgstr[0] ""
 msgstr[1] ""
 
 msgid "Try again"
-msgstr ""
-
-msgid "Output"
 msgstr ""
 
 msgid "Back"
@@ -823,9 +901,6 @@ msgstr ""
 msgid "stopped"
 msgstr ""
 
-msgid "Services"
-msgstr ""
-
 msgid "User"
 msgstr ""
 
@@ -851,9 +926,6 @@ msgid "Log"
 msgstr ""
 
 msgid "No log entries."
-msgstr ""
-
-msgid "Restart"
 msgstr ""
 
 msgid "Stop"
@@ -905,9 +977,6 @@ msgstr ""
 msgid "progress, prompts as dialogs"
 msgstr ""
 
-msgid "Settings"
-msgstr ""
-
 msgid "Appearance"
 msgstr ""
 
@@ -933,9 +1002,6 @@ msgid "None"
 msgstr ""
 
 msgid "no AUR"
-msgstr ""
-
-msgid "About"
 msgstr ""
 
 msgid "Kernel"
@@ -994,72 +1060,6 @@ msgstr ""
 
 msgid "Official packages"
 msgstr ""
-
-msgid "Lists pending updates. Exits with 2 if there are none."
-msgstr ""
-
-msgid "Notifies about pending updates. With --new, only about new ones."
-msgstr ""
-
-msgid "Writes a bug report from the log."
-msgstr ""
-
-msgid "Commands"
-msgstr ""
-
-msgid "Language"
-msgstr ""
-
-msgid "Theme"
-msgstr ""
-
-msgid "System usage"
-msgstr ""
-
-msgid "Main menu status"
-msgstr ""
-
-msgid "AUR helper"
-msgstr ""
-
-msgid "AUR review"
-msgstr ""
-
-msgid "Diff tool"
-msgstr ""
-
-msgid "Flatpak updates"
-msgstr ""
-
-msgid "Update notification"
-msgstr ""
-
-msgid "App menu entry"
-msgstr ""
-
-msgid "Connector"
-msgstr ""
-
-msgid "required"
-msgstr ""
-
-#, python-brace-format
-msgid "{n} unread"
-msgstr ""
-
-#, python-brace-format
-msgid "{n} failed"
-msgstr ""
-
-#, python-brace-format
-msgid "{n} open"
-msgstr ""
-
-#, python-brace-format
-msgid "{n} update"
-msgid_plural "{n} updates"
-msgstr[0] ""
-msgstr[1] ""
 
 msgid "Finding what to clean up"
 msgstr ""

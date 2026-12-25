@@ -66,16 +66,18 @@ mod tests {
     fn two_updates_at_once_keep_each_others_change() {
         let dir = std::env::temp_dir().join(format!("sm-state-lock-{}", std::process::id()));
         let path = dir.join("state.yaml");
+        let (holds, held) = std::sync::mpsc::channel();
         let slow = std::thread::spawn({
             let path = path.clone();
             move || {
                 State::update_at(&path, |s| {
+                    holds.send(()).unwrap();
                     std::thread::sleep(std::time::Duration::from_millis(300));
                     s.notified = vec!["linux 7.2".into()];
                 })
             }
         });
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        held.recv().unwrap();
         let quick = State::update_at(&path, |s| s.news_read = Some(vec!["a".into()]));
         slow.join().unwrap();
         assert_eq!(
