@@ -18,6 +18,8 @@ sudo pacman -S --needed git make
 | `make pot` | Collects the texts for the translators in `src/po/system-manager.pot` |
 | `make test` | Checks the operations against stand-ins, the translations against the texts |
 | `make build` | Builds the release binary |
+| `make package VERSION=<tag>` | Builds the AUR package of the pushed tag that is checked out, in `dist/aur` |
+| `make publish` | Pushes that package to the AUR, run by the release |
 | `make clean` | Removes every build output |
 
 **Note:** _Pull requests run `make lint` and `make test`. Run an update in a virtual machine before a merge._

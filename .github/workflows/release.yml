@@ -38,16 +38,16 @@ jobs:
 
       - run: make test
 
-      - run: aur/release.sh build "$VERSION" package
+      - run: make package VERSION="$VERSION"
 
       - run: |
           gh release view "$VERSION" >/dev/null 2>&1 ||
             gh release create "$VERSION" --verify-tag --latest --title "$VERSION" --generate-notes
-          gh release upload "$VERSION" "package/system-manager-${VERSION}-x86_64" --clobber
+          gh release upload "$VERSION" "dist/system-manager-${VERSION}-x86_64" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
 
-      - run: aur/release.sh push package
+      - run: make publish
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}

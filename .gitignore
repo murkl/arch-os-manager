@@ -1,2 +1,3 @@
 # Build output, see /Makefile.
+/dist/
 /target/
