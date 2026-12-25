@@ -1,133 +1,175 @@
-//! English source strings, German from `src/po/de.po`.
+//! English source strings, their translations from `src/po/`.
 
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::mem::take;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lang {
-    En,
-    De,
+/// What a language brings: a line in `LANGUAGES` and its file in `src/po/`.
+struct Language {
+    code: &'static str,
+    /// Its own name, so it can be found without reading the current one.
+    name: &'static str,
+    po: &'static str,
+    /// The form a number takes, as `Plural-Forms` in the file counts them.
+    plural: fn(usize) -> usize,
+    catalog: OnceLock<Catalog>,
 }
 
-impl Lang {
-    pub const ALL: [Lang; 2] = [Lang::En, Lang::De];
+/// The first is the one in the code, which has no file.
+static LANGUAGES: [Language; 2] = [
+    language("en", "English", "", |n| usize::from(n != 1)),
+    language("de", "Deutsch", include_str!("po/de.po"), |n| {
+        usize::from(n != 1)
+    }),
+];
 
-    pub fn code(self) -> &'static str {
-        match self {
-            Lang::En => "en",
-            Lang::De => "de",
-        }
+const fn language(
+    code: &'static str,
+    name: &'static str,
+    po: &'static str,
+    plural: fn(usize) -> usize,
+) -> Language {
+    Language {
+        code,
+        name,
+        po,
+        plural,
+        catalog: OnceLock::new(),
+    }
+}
+
+/// A language by its place in `LANGUAGES`, English by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lang(usize);
+
+impl Lang {
+    pub fn all() -> impl Iterator<Item = Lang> {
+        (0..LANGUAGES.len()).map(Lang)
     }
 
-    /// The language's own name, so it can be found without reading the current one.
+    pub fn code(self) -> &'static str {
+        LANGUAGES[self.0].code
+    }
+
     pub fn name(self) -> &'static str {
-        match self {
-            Lang::En => "English",
-            Lang::De => "Deutsch",
-        }
+        LANGUAGES[self.0].name
     }
 
     pub fn from_code(code: &str) -> Option<Lang> {
-        Lang::ALL.into_iter().find(|l| l.code() == code)
+        Lang::all().find(|l| l.code() == code)
     }
 
     /// The language of messages as the environment sets it, the way gettext reads it.
     pub fn detect() -> Lang {
-        let value = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
             .filter_map(|k| std::env::var(k).ok())
             .find(|v| !v.is_empty())
-            .unwrap_or_default();
-        if value.starts_with("de") {
-            Lang::De
-        } else {
-            Lang::En
-        }
+            .and_then(|locale| Lang::from_locale(&locale))
+            .unwrap_or_default()
+    }
+
+    /// `de` of `de_AT.UTF-8@euro`.
+    fn from_locale(locale: &str) -> Option<Lang> {
+        locale
+            .split(['_', '.', '@'])
+            .next()
+            .and_then(Lang::from_code)
+    }
+
+    fn text(self, msgid: &str) -> &str {
+        let first = self.forms(msgid).and_then(<[String]>::first);
+        first.map_or(msgid, String::as_str)
+    }
+
+    /// The form `n` takes, in English where the text has no translation.
+    fn counted<'a>(self, one: &'a str, many: &'a str, n: usize) -> &'a str {
+        let form = (LANGUAGES[self.0].plural)(n);
+        let text = self.forms(one).and_then(|forms| forms.get(form));
+        text.map_or(if n == 1 { one } else { many }, String::as_str)
+    }
+
+    /// The translation of a text, a form per number.
+    fn forms(self, msgid: &str) -> Option<&'static [String]> {
+        let language = &LANGUAGES[self.0];
+        let catalog = language.catalog.get_or_init(|| parse_po(language.po));
+        catalog.get(msgid).map(Vec::as_slice)
     }
 }
 
 /// The language in force, for every thread of the program.
-static CURRENT: AtomicU8 = AtomicU8::new(0);
-
-static DE: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
-
-pub const DE_PO: &str = include_str!("po/de.po");
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set(lang: Lang) {
-    CURRENT.store(lang as u8, Ordering::Relaxed);
+    CURRENT.store(lang.0, Ordering::Relaxed);
 }
 
 pub fn current() -> Lang {
-    if CURRENT.load(Ordering::Relaxed) == Lang::De as u8 {
-        Lang::De
-    } else {
-        Lang::En
-    }
+    Lang(CURRENT.load(Ordering::Relaxed))
 }
 
 pub fn t(msgid: &str) -> &str {
-    if current() == Lang::En {
-        return msgid;
-    }
-    let catalog = DE.get_or_init(|| {
-        parse_po(DE_PO)
-            .into_iter()
-            .map(|(k, v)| (k, &*Box::leak(v.into_boxed_str())))
-            .collect()
-    });
-    catalog.get(msgid).copied().unwrap_or(msgid)
+    current().text(msgid)
 }
 
 /// Translates, then fills `{name}` placeholders.
 pub fn tf(msgid: &str, args: &[(&str, &dyn Display)]) -> String {
-    let mut out = t(msgid).to_string();
+    fill(t(msgid), args)
+}
+
+/// The form `n` takes in the language, then the placeholders.
+pub fn tn(one: &str, many: &str, n: usize, args: &[(&str, &dyn Display)]) -> String {
+    let text = current().counted(one, many, n);
+    fill(&fill(text, &[("n", &n)]), args)
+}
+
+fn fill(text: &str, args: &[(&str, &dyn Display)]) -> String {
+    let mut out = text.to_string();
     for (name, value) in args {
         out = out.replace(&format!("{{{name}}}"), &value.to_string());
     }
     out
 }
 
-/// The singular or the plural by `n`, as English and German count, then the placeholders.
-pub fn tn(one: &str, many: &str, n: usize, args: &[(&str, &dyn Display)]) -> String {
-    let mut all: Vec<(&str, &dyn Display)> = vec![("n", &n)];
-    all.extend_from_slice(args);
-    tf(if n == 1 { one } else { many }, &all)
-}
+/// msgid → msgstr, a form per number.
+type Catalog = HashMap<String, Vec<String>>;
 
-/// msgid → msgstr, without the header and without untranslated entries.
-pub fn parse_po(src: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let (mut id, mut text) = (String::new(), String::new());
-    let mut target: Option<bool> = None; // Some(false) msgid, Some(true) msgstr
-    let mut flush = |id: &mut String, text: &mut String| {
-        if !id.is_empty() && !text.is_empty() {
-            map.insert(std::mem::take(id), std::mem::take(text));
-        }
-        id.clear();
-        text.clear();
-    };
-    for line in src.lines().map(str::trim) {
-        if let Some(rest) = line.strip_prefix("msgid ") {
-            flush(&mut id, &mut text);
-            id = unquote(rest);
-            target = Some(false);
-        } else if let Some(rest) = line.strip_prefix("msgstr ") {
-            text = unquote(rest);
-            target = Some(true);
-        } else if line.starts_with('"') {
-            match target {
-                Some(false) => id += &unquote(line),
-                Some(true) => text += &unquote(line),
-                None => {}
+/// The entries of a file without its header, and without what is untranslated or marked as
+/// fuzzy, which nobody has confirmed.
+fn parse_po(src: &str) -> Catalog {
+    let mut catalog = Catalog::new();
+    let (mut ids, mut forms) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut fuzzy = false;
+    for line in src.lines().map(str::trim).chain([""]) {
+        let begins = line.starts_with('#') || line.starts_with("msgid ");
+        if line.is_empty() || begins && !forms.is_empty() {
+            let (ids, forms) = (take(&mut ids), take(&mut forms));
+            let whole = !forms.is_empty() && forms.iter().all(|form| !form.is_empty());
+            if let Some(id) = ids.into_iter().next().filter(|id| !id.is_empty())
+                && whole
+                && !fuzzy
+            {
+                catalog.insert(id, forms);
             }
-        } else if line.is_empty() || line.starts_with('#') {
-            target = None;
+            fuzzy = false;
+        }
+        if let Some(flags) = line.strip_prefix("#,") {
+            fuzzy |= flags.split(',').any(|flag| flag.trim() == "fuzzy");
+        } else if line.starts_with('"') {
+            if let Some(text) = forms.last_mut().or(ids.last_mut()) {
+                *text += &unquote(line);
+            }
+        } else if let Some((keyword, text)) = line.split_once(' ') {
+            match keyword {
+                "msgid" | "msgid_plural" => ids.push(unquote(text)),
+                _ if keyword.starts_with("msgstr") => forms.push(unquote(text)),
+                _ => {}
+            }
         }
     }
-    flush(&mut id, &mut text);
-    map
+    catalog
 }
 
 fn unquote(s: &str) -> String {
@@ -155,15 +197,24 @@ fn unquote(s: &str) -> String {
 mod tests {
     use super::*;
 
+    fn catalog(po: &str) -> Vec<(String, Vec<String>)> {
+        let mut entries: Vec<_> = parse_po(po).into_iter().collect();
+        entries.sort();
+        entries
+    }
+
+    fn entry(id: &str, forms: &[&str]) -> (String, Vec<String>) {
+        (id.into(), forms.iter().map(|s| s.to_string()).collect())
+    }
+
     #[test]
-    fn parses_multiline_entries_and_escapes() {
+    fn parses_multiline_entries_escapes_and_plurals() {
         let po = r#"
 msgid ""
 msgstr "Content-Type: text/plain; charset=UTF-8\n"
 
 msgid "One"
 msgstr "Eins"
-
 msgid ""
 "Two "
 "lines\n"
@@ -171,39 +222,101 @@ msgstr ""
 "Zwei "
 "\"Zeilen\"\n"
 
+#, python-brace-format
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} Datei"
+msgstr[1] ""
+"{n} "
+"Dateien"
+
 msgid "Say \"hi\""
 msgstr "Sag \"hallo\""
+"#;
+        assert_eq!(
+            catalog(po),
+            [
+                entry("One", &["Eins"]),
+                entry("Say \"hi\"", &["Sag \"hallo\""]),
+                entry("Two lines\n", &["Zwei \"Zeilen\"\n"]),
+                entry("{n} file", &["{n} Datei", "{n} Dateien"]),
+            ]
+        );
+    }
 
+    #[test]
+    fn what_nobody_translated_or_confirmed_stays_english() {
+        let po = r#"
 msgid "Open"
 msgstr ""
+
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} Datei"
+msgstr[1] ""
+
+#, python-brace-format, fuzzy
+#| msgid "Close {name}"
+msgid "Close {name}?"
+msgstr "{name} schließen"
+
+# Checked by a person.
+msgid "Close"
+msgstr "Schließen"
+
+#, fuzzy
+#~ msgid "Gone"
+#~ msgstr "Weg"
+
+msgid "Last"
+msgstr "Letzte"
 "#;
-        let map = parse_po(po);
-        assert_eq!(map.get("One").map(String::as_str), Some("Eins"));
         assert_eq!(
-            map.get("Two lines\n").map(String::as_str),
-            Some("Zwei \"Zeilen\"\n")
+            catalog(po),
+            [entry("Close", &["Schließen"]), entry("Last", &["Letzte"])]
         );
+    }
+
+    #[test]
+    fn a_number_takes_its_form_in_each_language() {
+        let german = Lang::from_code("de").unwrap();
+        for (lang, n, expected) in [
+            (Lang::default(), 0, "{n} files"),
+            (Lang::default(), 1, "{n} file"),
+            (german, 0, "{n} files"),
+            (german, 1, "{n} file"),
+        ] {
+            assert_eq!(lang.counted("{n} file", "{n} files", n), expected);
+        }
+        let update = |n| german.counted("{n} update", "{n} updates", n);
         assert_eq!(
-            map.get("Say \"hi\"").map(String::as_str),
-            Some("Sag \"hallo\""),
-            "a quote at the end is text"
+            [0, 1, 2].map(update),
+            ["{n} Updates", "{n} Update", "{n} Updates"]
         );
-        assert!(
-            !map.contains_key("Open"),
-            "untranslated entries fall back to English"
-        );
-        assert!(!map.contains_key(""), "the header is no entry");
+    }
+
+    #[test]
+    fn a_locale_names_its_language() {
+        let code = |locale| Lang::from_locale(locale).map(Lang::code);
+        for locale in ["de", "de_AT", "de_DE.UTF-8", "de_DE@euro", "de.UTF-8"] {
+            assert_eq!(code(locale), Some("de"), "{locale}");
+        }
+        for locale in ["C", "C.UTF-8", "POSIX", "den_CA", ""] {
+            assert_eq!(code(locale), None, "{locale}");
+        }
     }
 }
 
-/// A string literal's text, from just after its opening quote, and what follows it.
+/// The text of the string literal `src` begins with, possibly on the next line where rustfmt put
+/// it, and what follows it.
 #[cfg(test)]
-fn literal_at(src: &str) -> (String, &str) {
+fn literal(src: &str) -> Option<(String, &str)> {
+    let src = src.trim_start().strip_prefix('"')?;
     let mut text = String::new();
     let mut chars = src.char_indices();
     while let Some((i, c)) = chars.next() {
         match c {
-            '"' => return (text, &src[i + 1..]),
+            '"' => return Some((text, &src[i + 1..])),
             '\\' => match chars.next() {
                 Some((_, 'n')) => text.push('\n'),
                 Some((_, other)) => text.push(other),
@@ -212,56 +325,62 @@ fn literal_at(src: &str) -> (String, &str) {
             _ => text.push(c),
         }
     }
-    (text, "")
+    None
 }
 
-/// Every msgid the program uses: the literals given to t and tf, and the texts the areas declare.
+/// Every text the program shows, with its plural where a number decides: the literals given to t,
+/// tf and tn in the order of the code, then the texts the areas declare.
 #[cfg(test)]
-pub fn used() -> std::collections::BTreeSet<String> {
-    let mut ids = std::collections::BTreeSet::new();
-    let mut stack = vec![std::path::PathBuf::from(concat!(
+fn used() -> Vec<(String, Option<String>)> {
+    let mut texts: Vec<(String, Option<String>)> = Vec::new();
+    let mut add = |id: String, plural: Option<String>| match texts.iter_mut().find(|t| t.0 == id) {
+        // One entry serves both calls, as gettext tells texts apart by the singular alone.
+        Some(known) => {
+            let same = known.1.is_none() || plural.is_none() || known.1 == plural;
+            assert!(same, "two plurals of {id:?}");
+            known.1 = known.1.take().or(plural);
+        }
+        None => texts.push((id, plural)),
+    };
+    let mut files = Vec::new();
+    let mut folders = vec![std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/src"
     ))];
-    while let Some(path) = stack.pop() {
-        if path.is_dir() {
-            stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
-            continue;
-        }
-        if path.extension().is_none_or(|extension| extension != "rs") {
-            continue;
-        }
-        let src = std::fs::read_to_string(&path).unwrap();
-        // Spelled apart, so this line is not found as a call itself.
-        for call in [concat!("t", "("), concat!("tf", "("), concat!("tn", "(")] {
-            for (i, _) in src.match_indices(call) {
-                // Only calls, not words ending in t such as `print(`.
-                let before = src[..i].chars().last().unwrap_or(' ');
-                if before.is_alphanumeric() || before == '_' {
-                    continue;
-                }
-                // A literal, possibly on the next line where rustfmt put it.
-                // tn takes two: the singular, then the plural.
-                let mut rest = &src[i + call.len()..];
-                for _ in 0..if call.starts_with("tn") { 2 } else { 1 } {
-                    let Some(literal) = rest
-                        .trim_start()
-                        .trim_start_matches(',')
-                        .trim_start()
-                        .strip_prefix('"')
-                    else {
-                        break;
-                    };
-                    let (text, after) = literal_at(literal);
-                    ids.insert(text);
-                    rest = after;
-                }
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
             }
         }
     }
-    let mut add = |s: &str| {
-        ids.insert(s.to_string());
-    };
+    files.sort();
+    for path in files {
+        let src = std::fs::read_to_string(&path).unwrap();
+        for (i, _) in src.match_indices("t") {
+            // Only calls, not words ending in t such as `print(`.
+            let before = src[..i].chars().last().unwrap_or(' ');
+            if before.is_alphanumeric() || before == '_' {
+                continue;
+            }
+            let called = |name: &&str| {
+                let rest = src[i..].strip_prefix(*name);
+                rest.is_some_and(|rest| rest.starts_with('('))
+            };
+            let Some(name) = ["t", "tf", "tn"].into_iter().find(called) else {
+                continue;
+            };
+            let Some((id, rest)) = literal(&src[i + name.len() + 1..]) else {
+                continue;
+            };
+            let plural = rest.strip_prefix(',').filter(|_| name == "tn");
+            add(id, plural.and_then(literal).map(|(plural, _)| plural));
+        }
+    }
+    let mut add = |s: &str| add(s.to_string(), None);
     for area in crate::ops::AREAS {
         for o in area.ops {
             add(o.title);
@@ -283,45 +402,112 @@ pub fn used() -> std::collections::BTreeSet<String> {
     crate::ops::features::FACTS
         .iter()
         .for_each(|fact| add(fact.why));
-    ids
+    texts
 }
 
 #[cfg(test)]
 mod catalog {
     use super::*;
 
-    fn placeholders(s: &str) -> Vec<String> {
-        let mut v: Vec<String> = s
+    const TEMPLATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/po/system-manager.pot");
+
+    /// A string the way gettext writes it, a line of its own for each line of the text.
+    fn quoted(text: &str) -> String {
+        let lines: Vec<String> = text
+            .split_inclusive('\n')
+            .map(|line| line.replace('\\', "\\\\").replace('"', "\\\""))
+            .map(|line| format!("\"{}\"\n", line.replace('\n', "\\n")))
+            .collect();
+        match &lines[..] {
+            [line] => line.clone(),
+            _ => format!("\"\"\n{}", lines.concat()),
+        }
+    }
+
+    fn template() -> String {
+        let mut pot = String::from(
+            r#"# Texts of the System Manager, written by `make pot`.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: system-manager\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+"#,
+        );
+        for (id, plural) in used() {
+            pot += "\n";
+            // Weblate and msgfmt compare the placeholders of what carries it.
+            if !placeholders(plural.as_ref().unwrap_or(&id)).is_empty() {
+                pot += "#, python-brace-format\n";
+            }
+            pot += &format!("msgid {}", quoted(&id));
+            pot += &match plural {
+                Some(plural) => format!(
+                    "msgid_plural {}msgstr[0] \"\"\nmsgstr[1] \"\"\n",
+                    quoted(&plural)
+                ),
+                None => "msgstr \"\"\n".into(),
+            };
+        }
+        pot
+    }
+
+    fn placeholders(s: &str) -> Vec<&str> {
+        let mut v: Vec<&str> = s
             .split('{')
             .skip(1)
-            .filter_map(|p| p.split_once('}').map(|(n, _)| n.to_string()))
+            .filter_map(|p| p.split_once('}').map(|(name, _)| name))
             .collect();
         v.sort();
         v
     }
 
     #[test]
-    fn german_covers_every_text_exactly_and_keeps_its_placeholders() {
-        let de = parse_po(DE_PO);
-        let used = used();
-        let missing: Vec<&String> = used.iter().filter(|id| !de.contains_key(*id)).collect();
+    fn the_template_holds_every_text() {
+        let template = template();
+        if std::env::var_os("UPDATE_POT").is_some() {
+            std::fs::write(TEMPLATE, &template).unwrap();
+        }
+        let file = std::fs::read_to_string(TEMPLATE).unwrap_or_default();
         assert!(
-            missing.is_empty(),
-            "not in de.po:\n{}",
-            missing
-                .iter()
-                .map(|m| format!("{m:?}"))
-                .collect::<Vec<_>>()
-                .join("\n")
+            file == template,
+            "system-manager.pot is not of this code, `make pot` writes it"
         );
-        let unused: Vec<&String> = de.keys().filter(|id| !used.contains(*id)).collect();
-        assert!(unused.is_empty(), "in de.po but used nowhere: {unused:?}");
-        for (id, text) in &de {
-            assert_eq!(
-                placeholders(id),
-                placeholders(text),
-                "placeholders differ: {id:?}"
+    }
+
+    #[test]
+    fn a_translation_keeps_the_placeholders_and_has_every_form() {
+        let used: HashMap<String, Option<String>> = used().into_iter().collect();
+        // The first is the code itself.
+        for language in &LANGUAGES[1..] {
+            let code = language.code;
+            let forms = (0..1000).map(language.plural).max().unwrap() + 1;
+            assert!(
+                language.po.contains(&format!("nplurals={forms};")),
+                "{code}.po counts other forms"
             );
+            for (id, texts) in parse_po(language.po) {
+                // Gone from the code, until Weblate takes it out.
+                let Some(plural) = used.get(&id) else {
+                    continue;
+                };
+                let expected = if plural.is_some() { forms } else { 1 };
+                assert_eq!(texts.len(), expected, "forms in {code}.po: {id:?}");
+                let source = placeholders(plural.as_ref().unwrap_or(&id));
+                for text in &texts {
+                    let mut found = placeholders(text);
+                    // A form for a single number may spell it out.
+                    if plural.is_some() && !found.contains(&"n") {
+                        found.push("n");
+                        found.sort();
+                    }
+                    assert_eq!(found, source, "placeholders in {code}.po: {id:?}");
+                }
+            }
         }
     }
 }

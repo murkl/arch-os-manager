@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::data::cleanup::Part;
+use crate::i18n::Lang;
 use crate::ops::aur::helper_names;
 use crate::ops::desktop::{INTERVALS, Interval};
 use crate::ops::pacnew::diff_tool_names;
@@ -143,7 +144,7 @@ impl Settings {
             let ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
             return Err(format!("cleanup: {part} is not one of {}", ids.join(", ")));
         }
-        let languages = crate::i18n::Lang::ALL.map(crate::i18n::Lang::code);
+        let languages: Vec<&str> = Lang::all().map(Lang::code).collect();
         let helpers = [&helper_names()[..], &["none"]].concat();
         for (key, value, allowed) in [
             ("language", &s.language, &languages[..]),
