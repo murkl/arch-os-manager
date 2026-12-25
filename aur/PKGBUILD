@@ -25,6 +25,8 @@ optdepends=(
     'kdiff3: merges configuration updates side by side'
     'vim: merges configuration updates in the terminal'
 )
+# Cargo leaves out what a debug package would hold, and aur/release.sh takes one package.
+options=('!debug')
 provides=('system-manager')
 conflicts=('system-manager')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")

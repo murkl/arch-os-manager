@@ -5,7 +5,7 @@ SHELL       := bash
 # without a tag in reach the program names none.
 export SM_VERSION ?= $(shell git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | awk -F. '{ print $$1 "." $$2 "." $$3 + 1 "-dev" }')
 
-.PHONY: all deps build run pot test lint clean
+.PHONY: all deps build run pot test lint package publish clean
 
 all: build
 
@@ -42,5 +42,14 @@ lint:
 	cargo clippy --all-targets --locked -- -D warnings
 	shellcheck -S style aur/release.sh
 
+# The AUR package of the pushed tag VERSION in dist/aur, and its program for the release page.
+package:
+	aur/release.sh package "$(VERSION)"
+	cp dist/aur/root/usr/bin/system-manager "dist/system-manager-$(VERSION)-x86_64"
+
+publish:
+	aur/release.sh publish
+
 clean:
 	cargo clean
+	rm -rf dist
