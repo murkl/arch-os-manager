@@ -341,8 +341,7 @@ pub struct ChoicePage {
 pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
     let (rows, current): (Vec<Row<String>>, String) = match target {
         Target::Language => (
-            Lang::ALL
-                .iter()
+            Lang::all()
                 .map(|l| Row::new(l.code().to_string(), l.name()))
                 .collect(),
             i18n::current().code().into(),
@@ -458,7 +457,7 @@ impl ChoicePage {
         let value = (id != default).then(|| id.to_string());
         ctx.set(move |s| *key(s) = value.clone());
         match self.target {
-            Target::Language => i18n::set(Lang::from_code(id).unwrap_or(Lang::En)),
+            Target::Language => i18n::set(Lang::from_code(id).unwrap_or_default()),
             // The timer follows at the reading, which puts it in place after the packages.
             Target::Notifications | Target::AurHelper => ctx.reload(),
             _ => {}

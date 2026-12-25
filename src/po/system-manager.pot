@@ -1,0 +1,1526 @@
+# Texts of the System Manager, written by `make pot`.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: system-manager\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+msgid ""
+"Another operation running\n"
+"Wait until it finishes."
+msgstr ""
+
+msgid ""
+"Connector disabled\n"
+"Enable it in the settings."
+msgstr ""
+
+#, python-brace-format
+msgid "No answer within {n} minutes"
+msgstr ""
+
+msgid "today"
+msgstr ""
+
+msgid "yesterday"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} days ago"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} update available."
+msgid_plural "{n} updates available."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "System update"
+msgstr ""
+
+msgid "Update"
+msgstr ""
+
+msgid "Stopped"
+msgstr ""
+
+msgid "Canceled"
+msgstr ""
+
+#, python-brace-format
+msgid "{title} failed"
+msgstr ""
+
+msgid "Syncing the package databases"
+msgstr ""
+
+msgid "Downloading"
+msgstr ""
+
+msgid "Checking the packages"
+msgstr ""
+
+msgid "Installing"
+msgstr ""
+
+msgid "Removing"
+msgstr ""
+
+msgid "Finishing"
+msgstr ""
+
+msgid "Building"
+msgstr ""
+
+msgid "Authentication required"
+msgstr ""
+
+msgid "Password"
+msgstr ""
+
+msgid "Empty for default"
+msgstr ""
+
+#, python-brace-format
+msgid "Replace {old} with {new}?"
+msgstr ""
+
+#, python-brace-format
+msgid "{a} and {b} conflict. Remove {remove}?"
+msgstr ""
+
+#, python-brace-format
+msgid "Import the PGP key {key} of {owner}?"
+msgstr ""
+
+#, python-brace-format
+msgid "Which package should provide {what}?"
+msgstr ""
+
+#, python-brace-format
+msgid "Log: {path}"
+msgstr ""
+
+msgid "checking"
+msgstr ""
+
+msgid "Check again"
+msgstr ""
+
+msgid "Checking"
+msgstr ""
+
+msgid "Loading"
+msgstr ""
+
+#, python-brace-format
+msgid "Requires {package}."
+msgstr ""
+
+msgid "Copied"
+msgstr ""
+
+msgid "No"
+msgstr ""
+
+msgid "Yes"
+msgstr ""
+
+msgid "Filter"
+msgstr ""
+
+msgid "No matches"
+msgstr ""
+
+#, python-brace-format
+msgid "open {n}"
+msgstr ""
+
+msgid "choose"
+msgstr ""
+
+msgid "scroll"
+msgstr ""
+
+msgid "open"
+msgstr ""
+
+msgid "run"
+msgstr ""
+
+msgid "answer"
+msgstr ""
+
+msgid "edit"
+msgstr ""
+
+msgid "use"
+msgstr ""
+
+msgid "hide"
+msgstr ""
+
+msgid "show"
+msgstr ""
+
+msgid "mark"
+msgstr ""
+
+msgid "read"
+msgstr ""
+
+msgid "unread"
+msgstr ""
+
+msgid "details"
+msgstr ""
+
+msgid "compact"
+msgstr ""
+
+msgid "search"
+msgstr ""
+
+msgid "filter"
+msgstr ""
+
+msgid "close search"
+msgstr ""
+
+msgid "close filter"
+msgstr ""
+
+msgid "close"
+msgstr ""
+
+msgid "clear search"
+msgstr ""
+
+msgid "reload"
+msgstr ""
+
+msgid "save"
+msgstr ""
+
+msgid "back"
+msgstr ""
+
+msgid "main menu"
+msgstr ""
+
+msgid "stop"
+msgstr ""
+
+msgid "quit"
+msgstr ""
+
+msgid "unknown"
+msgstr ""
+
+msgid "Unneeded packages"
+msgstr ""
+
+msgid "Package cache"
+msgstr ""
+
+msgid "Old AUR builds"
+msgstr ""
+
+msgid "Flatpak runtimes"
+msgstr ""
+
+msgid "Docker images"
+msgstr ""
+
+msgid "Podman images"
+msgstr ""
+
+msgid "Nothing to clean up."
+msgstr ""
+
+msgid "Removes the marked items permanently."
+msgstr ""
+
+msgid "All packages are still needed."
+msgstr ""
+
+#, python-brace-format
+msgid "{n} unneeded package: {names}."
+msgid_plural "{n} unneeded packages: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-brace-format
+msgid "{n} file, keeps 3 versions per package."
+msgid_plural "{n} files, keeps 3 versions per package."
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-brace-format
+msgid "Build folder of {n} uninstalled package."
+msgid_plural "Build folders of {n} uninstalled packages."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Runtimes no app uses. Size unknown."
+msgstr ""
+
+msgid "All images are in use."
+msgstr ""
+
+#, python-brace-format
+msgid "{n} unused image: {names}."
+msgid_plural "{n} unused images: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Includes the build cache."
+msgstr ""
+
+msgid "Docker not running."
+msgstr ""
+
+msgid "Size unknown without the docker group."
+msgstr ""
+
+#, python-brace-format
+msgid "{engine} not responding."
+msgstr ""
+
+msgid "Clean up"
+msgstr ""
+
+msgid "Remove now"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Clean up now?\n"
+"Permanently removes: {parts}."
+msgstr ""
+
+msgid "Remove"
+msgstr ""
+
+msgid "installed"
+msgstr ""
+
+msgid "not installed"
+msgstr ""
+
+msgid "not working"
+msgstr ""
+
+msgid "Desktop"
+msgstr ""
+
+msgid "Diff tools"
+msgstr ""
+
+msgid "Packages"
+msgstr ""
+
+msgid "Optional packages"
+msgstr ""
+
+msgid "State"
+msgstr ""
+
+#, python-brace-format
+msgid "Unavailable: {why}."
+msgstr ""
+
+msgid "Install"
+msgstr ""
+
+msgid "Rebuild"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Remove {name}?\n"
+"Resets its settings."
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Remove {name}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+
+msgid "Built with makepkg. Installs git and base-devel."
+msgstr ""
+
+msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
+msgstr ""
+
+msgid "Firmware"
+msgstr ""
+
+msgid "The firmware is up to date."
+msgstr ""
+
+msgid "Some updates are applied on the next reboot."
+msgstr ""
+
+msgid "Update now"
+msgstr ""
+
+#, python-brace-format
+msgid "needs {package}"
+msgstr ""
+
+msgid "up to date"
+msgstr ""
+
+msgid "offline"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} error"
+msgid_plural "{n} errors"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "System log"
+msgstr ""
+
+msgid "No errors since boot."
+msgstr ""
+
+msgid "No other errors since boot."
+msgstr ""
+
+#, python-brace-format
+msgid "{n} hidden"
+msgstr ""
+
+msgid "Time"
+msgstr ""
+
+msgid "From"
+msgstr ""
+
+msgid "Hide messages like this"
+msgstr ""
+
+msgid "Entry"
+msgstr ""
+
+msgid "Hidden messages"
+msgstr ""
+
+msgid "Nothing hidden."
+msgstr ""
+
+msgid "Mirrors"
+msgstr ""
+
+msgid "Ranked"
+msgstr ""
+
+msgid "weekly"
+msgstr ""
+
+msgid "manual only"
+msgstr ""
+
+msgid "Ranking"
+msgstr ""
+
+msgid "needs reflector"
+msgstr ""
+
+msgid "Refresh now"
+msgstr ""
+
+msgid "Refresh"
+msgstr ""
+
+msgid "Edit list"
+msgstr ""
+
+msgid "The changes are lost."
+msgstr ""
+
+msgid "Discard changes?"
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "News"
+msgstr ""
+
+msgid "Offline. Showing the cache."
+msgstr ""
+
+msgid "Mark as unread"
+msgstr ""
+
+msgid "Mark as read"
+msgstr ""
+
+msgid "Article"
+msgstr ""
+
+msgid "Search packages"
+msgstr ""
+
+msgid "no source"
+msgstr ""
+
+msgid "Installed by choice"
+msgstr ""
+
+msgid "Installed"
+msgstr ""
+
+msgid "Searching"
+msgstr ""
+
+msgid "Repositories"
+msgstr ""
+
+msgid "Description"
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Version"
+msgstr ""
+
+msgid "License"
+msgstr ""
+
+msgid "Size"
+msgstr ""
+
+msgid "Website"
+msgstr ""
+
+msgid "Dependencies"
+msgstr ""
+
+msgid "Maintainer"
+msgstr ""
+
+msgid "none, orphaned"
+msgstr ""
+
+msgid "Votes"
+msgstr ""
+
+msgid "Changed"
+msgstr ""
+
+msgid "Out of date since"
+msgstr ""
+
+msgid "Built"
+msgstr ""
+
+msgid "Since"
+msgstr ""
+
+msgid "by choice"
+msgstr ""
+
+msgid "as a dependency"
+msgstr ""
+
+msgid "Reason"
+msgstr ""
+
+msgid "Needed by"
+msgstr ""
+
+msgid "no"
+msgstr ""
+
+msgid "Install an older version"
+msgstr ""
+
+msgid "needs paru or yay"
+msgstr ""
+
+msgid "Install from the AUR"
+msgstr ""
+
+msgid "Show the PKGBUILD"
+msgstr ""
+
+#, python-brace-format
+msgid "Install {n} and remove {m}"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Install {install} and remove {remove}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+
+msgid "Change"
+msgstr ""
+
+#, python-brace-format
+msgid "Install {n} from the repositories"
+msgstr ""
+
+#, python-brace-format
+msgid "Install {n} from the AUR"
+msgstr ""
+
+#, python-brace-format
+msgid "Remove {n}"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Remove {names}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+
+msgid "Marked"
+msgstr ""
+
+msgid "Older versions"
+msgstr ""
+
+msgid "Arch Linux Archive unreachable"
+msgstr ""
+
+msgid "No other version available."
+msgstr ""
+
+msgid "in the cache"
+msgstr ""
+
+msgid "in the archive"
+msgstr ""
+
+#, python-brace-format
+msgid "Install {name} {version}?"
+msgstr ""
+
+msgid "Config updates"
+msgstr ""
+
+msgid "Every configuration is up to date."
+msgstr ""
+
+msgid "Done"
+msgstr ""
+
+msgid "Restore the saved version"
+msgstr ""
+
+msgid "Restore"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Restore the saved version?\n"
+"Replaces {target}."
+msgstr ""
+
+msgid ""
+"Keep the current version?\n"
+"Deletes the saved version."
+msgstr ""
+
+msgid "Use the new version"
+msgstr ""
+
+msgid "Use"
+msgstr ""
+
+#, python-brace-format
+msgid ""
+"Use the new version?\n"
+"Replaces {target}."
+msgstr ""
+
+msgid ""
+"Keep the current version?\n"
+"Deletes the new version."
+msgstr ""
+
+msgid "merge required"
+msgstr ""
+
+msgid "Keep the current version"
+msgstr ""
+
+msgid "Keep"
+msgstr ""
+
+msgid "needs a diff tool"
+msgstr ""
+
+#, python-brace-format
+msgid "Merge in {tool}"
+msgstr ""
+
+msgid "Merge"
+msgstr ""
+
+msgid "Package management"
+msgstr ""
+
+msgid "Removes a stale lock, updates the keyring and the system."
+msgstr ""
+
+msgid "Keyring"
+msgstr ""
+
+msgid "Rebuilds the keyring from the keyring packages."
+msgstr ""
+
+msgid "Package files"
+msgstr ""
+
+msgid "Finds packages with missing or altered files."
+msgstr ""
+
+msgid "Repair"
+msgstr ""
+
+msgid "Not a text file."
+msgstr ""
+
+msgid "Update without the AUR"
+msgstr ""
+
+#, python-brace-format
+msgid "{file} not readable"
+msgstr ""
+
+#, python-brace-format
+msgid "{name} left out: {why}."
+msgstr ""
+
+#, python-brace-format
+msgid "Not in the AUR: {names}."
+msgstr ""
+
+msgid "edited"
+msgstr ""
+
+#, python-brace-format
+msgid "Update {names}?"
+msgstr ""
+
+#, python-brace-format
+msgid "Install {names}?"
+msgstr ""
+
+msgid "Password required."
+msgstr ""
+
+msgid "Wrong password."
+msgstr ""
+
+msgid "Enter the sudo password."
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Stopping"
+msgstr ""
+
+#, python-brace-format
+msgid "{done} of {total} done"
+msgstr ""
+
+msgid "Restarting"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} package with altered files: {names}."
+msgid_plural "{n} packages with altered files: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Try again"
+msgstr ""
+
+msgid "Output"
+msgstr ""
+
+msgid "Back"
+msgstr ""
+
+msgid "Reading the system"
+msgstr ""
+
+msgid "Leave anyway?"
+msgstr ""
+
+msgid "The operation ends in the background."
+msgstr ""
+
+msgid "Stop the operation?"
+msgstr ""
+
+msgid "Ends it immediately."
+msgstr ""
+
+msgid "Sends Ctrl+C."
+msgstr ""
+
+#, python-brace-format
+msgid "Reinstall {n} package?"
+msgid_plural "Reinstall {n} packages?"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Changes to their files are lost."
+msgstr ""
+
+msgid "Reinstall"
+msgstr ""
+
+msgid "new kernel"
+msgstr ""
+
+#, python-brace-format
+msgid "Restart {unit}?"
+msgstr ""
+
+msgid "Ends the session. Unsaved work is lost."
+msgstr ""
+
+#, python-brace-format
+msgid "Stop {unit}?"
+msgstr ""
+
+#, python-brace-format
+msgid "Disable {unit}?"
+msgstr ""
+
+msgid "The next boot has no graphical session."
+msgstr ""
+
+msgid "failed"
+msgstr ""
+
+msgid "running"
+msgstr ""
+
+msgid "starting"
+msgstr ""
+
+msgid "not loaded"
+msgstr ""
+
+msgid "stopped"
+msgstr ""
+
+msgid "Services"
+msgstr ""
+
+msgid "User"
+msgstr ""
+
+msgid "System"
+msgstr ""
+
+msgid "enabled"
+msgstr ""
+
+msgid "starts when asked"
+msgstr ""
+
+msgid "started by others"
+msgstr ""
+
+msgid "masked"
+msgstr ""
+
+msgid "Autostart"
+msgstr ""
+
+msgid "Log"
+msgstr ""
+
+msgid "No log entries."
+msgstr ""
+
+msgid "Restart"
+msgstr ""
+
+msgid "Stop"
+msgstr ""
+
+msgid "Start"
+msgstr ""
+
+msgid "Disable"
+msgstr ""
+
+msgid "Enable"
+msgstr ""
+
+msgid "none"
+msgstr ""
+
+#, python-brace-format
+msgid "{name}, automatic"
+msgstr ""
+
+msgid "on"
+msgstr ""
+
+msgid "off"
+msgstr ""
+
+msgid "Important"
+msgstr ""
+
+msgid "updates, warnings and errors"
+msgstr ""
+
+msgid "Off"
+msgstr ""
+
+msgid "All"
+msgstr ""
+
+msgid "Verbose"
+msgstr ""
+
+msgid "terminal, every command and prompt"
+msgstr ""
+
+msgid "Compact"
+msgstr ""
+
+msgid "progress, prompts as dialogs"
+msgstr ""
+
+msgid "Settings"
+msgstr ""
+
+msgid "Appearance"
+msgstr ""
+
+#, python-brace-format
+msgid "settings.yaml not saved: {error}"
+msgstr ""
+
+msgid ""
+"Enable the connector?\n"
+"Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+msgstr ""
+
+msgid "first installed"
+msgstr ""
+
+msgid "paru, else yay"
+msgstr ""
+
+msgid "Automatic"
+msgstr ""
+
+msgid "None"
+msgstr ""
+
+msgid "no AUR"
+msgstr ""
+
+msgid "About"
+msgstr ""
+
+msgid "Kernel"
+msgstr ""
+
+msgid "Booted"
+msgstr ""
+
+msgid "Files"
+msgstr ""
+
+#, python-brace-format
+msgid "settings.yaml ignored: {error}"
+msgstr ""
+
+#, python-brace-format
+msgid "Theme skipped: {error}"
+msgstr ""
+
+msgid "Press any key"
+msgstr ""
+
+#, python-brace-format
+msgid "1 unread news item"
+msgid_plural "{n} unread news"
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-brace-format
+msgid "{n} package without source: {names}."
+msgid_plural "{n} packages without source: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+#, python-brace-format
+msgid "{helper} not working. Rebuild it on the Optional packages page."
+msgstr ""
+
+msgid "AUR unreachable."
+msgstr ""
+
+msgid "Flatpak remotes unreachable."
+msgstr ""
+
+msgid "The system is up to date."
+msgstr ""
+
+msgid "Read the news"
+msgstr ""
+
+msgid "Install now"
+msgstr ""
+
+msgid "Looking for updates"
+msgstr ""
+
+msgid "Official packages"
+msgstr ""
+
+msgid "Lists pending updates. Exits with 2 if there are none."
+msgstr ""
+
+msgid "Notifies about pending updates. With --new, only about new ones."
+msgstr ""
+
+msgid "Writes a bug report from the log."
+msgstr ""
+
+msgid "Commands"
+msgstr ""
+
+msgid "Language"
+msgstr ""
+
+msgid "Theme"
+msgstr ""
+
+msgid "System usage"
+msgstr ""
+
+msgid "Main menu status"
+msgstr ""
+
+msgid "AUR helper"
+msgstr ""
+
+msgid "AUR review"
+msgstr ""
+
+msgid "Diff tool"
+msgstr ""
+
+msgid "Flatpak updates"
+msgstr ""
+
+msgid "Update notification"
+msgstr ""
+
+msgid "App menu entry"
+msgstr ""
+
+msgid "Connector"
+msgstr ""
+
+msgid "required"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} unread"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} failed"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} open"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} update"
+msgid_plural "{n} updates"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Finding what to clean up"
+msgstr ""
+
+msgid "Cleaning up"
+msgstr ""
+
+msgid ""
+"Clean up now?\n"
+"Permanently removes the chosen parts.\n"
+msgstr ""
+
+msgid "Removing unneeded packages"
+msgstr ""
+
+msgid "Trimming the package cache"
+msgstr ""
+
+msgid "Removing old AUR builds"
+msgstr ""
+
+msgid "Removing unused Flatpak runtimes"
+msgstr ""
+
+msgid "Removing unused Docker images and the build cache"
+msgstr ""
+
+msgid "Removing unused Podman images"
+msgstr ""
+
+msgid ""
+"Another package build running\n"
+"Wait until it finishes.\n"
+msgstr ""
+
+msgid "Updating the menu entry and the notification"
+msgstr ""
+
+msgid "Showing a notification"
+msgstr ""
+
+msgid "Closing the notification"
+msgstr ""
+
+msgid "Opening the manager"
+msgstr ""
+
+msgid "Installing the GNOME extension"
+msgstr ""
+
+msgid "Removing the GNOME extension"
+msgstr ""
+
+msgid ""
+"Remove the extension?\n"
+"Resets its settings.\n"
+msgstr ""
+
+msgid ""
+"Program path unusable in a menu entry\n"
+"Move the program to a path without \" \\ ` $ %.\n"
+msgstr ""
+
+msgid "Extension not installed"
+msgstr ""
+
+msgid ""
+"Extension installed by a package\n"
+"Remove it on the Packages page.\n"
+msgstr ""
+
+msgid "Update indicator not set up"
+msgstr ""
+
+msgid "Checking the optional packages"
+msgstr ""
+
+msgid ""
+"Remove the packages?\n"
+"Removes with pacman -Rns.\n"
+msgstr ""
+
+msgid "AUR unreachable"
+msgstr ""
+
+msgid ""
+"System not up to date\n"
+"Update first.\n"
+msgstr ""
+
+msgid ""
+"AUR package not reviewed\n"
+"Try again.\n"
+msgstr ""
+
+msgid "Checking the firmware"
+msgstr ""
+
+msgid "Updating the firmware"
+msgstr ""
+
+msgid ""
+"Update the firmware?\n"
+"Keep the device connected until done.\n"
+msgstr ""
+
+msgid "Loading the firmware metadata"
+msgstr ""
+
+msgid "Installing the firmware"
+msgstr ""
+
+msgid "Firmware metadata not loaded"
+msgstr ""
+
+msgid "Reading the mirror list"
+msgstr ""
+
+msgid "Ranking the mirrors"
+msgstr ""
+
+msgid "Saving the mirror list"
+msgstr ""
+
+msgid ""
+"Mirrors not ranked\n"
+"No internet connection.\n"
+msgstr ""
+
+msgid ""
+"reflector failed\n"
+"journalctl -u reflector\n"
+msgstr ""
+
+msgid ""
+"Mirror list without a server\n"
+"The list stays as it was.\n"
+msgstr ""
+
+msgid ""
+"Mirror list with other settings\n"
+"Only Server and CacheServer are allowed.\n"
+msgstr ""
+
+msgid "Listing the installed packages"
+msgstr ""
+
+msgid "Searching the repositories"
+msgstr ""
+
+msgid "Asking the AUR"
+msgstr ""
+
+msgid "Reading the package details"
+msgstr ""
+
+msgid "Listing the package versions"
+msgstr ""
+
+msgid "Resolving the dependencies"
+msgstr ""
+
+msgid "Loading the PKGBUILD"
+msgstr ""
+
+msgid "Installing and removing"
+msgstr ""
+
+msgid ""
+"Install and remove the packages?\n"
+"Removes with pacman -Rns.\n"
+msgstr ""
+
+msgid "Installing the older version"
+msgstr ""
+
+msgid ""
+"Package not found\n"
+"Refresh the package list.\n"
+msgstr ""
+
+msgid "Finding configuration updates"
+msgstr ""
+
+msgid "Comparing the configuration"
+msgstr ""
+
+msgid "Applying the configuration update"
+msgstr ""
+
+msgid ""
+"Use the new or saved version?\n"
+"Replaces the current version.\n"
+msgstr ""
+
+msgid "Taking a snapshot"
+msgstr ""
+
+msgid ""
+"Keep the current version?\n"
+"Deletes the new or saved version.\n"
+msgstr ""
+
+msgid "Merging the configuration"
+msgstr ""
+
+msgid "Files not comparable"
+msgstr ""
+
+msgid "Configuration update not found"
+msgstr ""
+
+msgid ""
+"Nothing merged\n"
+"The new version stays pending.\n"
+msgstr ""
+
+msgid ""
+"Merged configuration invalid\n"
+"visudo check failed. Nothing changed.\n"
+msgstr ""
+
+msgid "Merge required"
+msgstr ""
+
+msgid "Diff tool not installed"
+msgstr ""
+
+msgid "Repairing the package management"
+msgstr ""
+
+msgid "Removing the stale lock"
+msgstr ""
+
+msgid "Updating the keyring"
+msgstr ""
+
+msgid "Updating the system"
+msgstr ""
+
+msgid "Recreating the keyring"
+msgstr ""
+
+msgid ""
+"Recreate the keyring?\n"
+"Keys imported by hand are lost.\n"
+msgstr ""
+
+msgid "Checking the files of every package"
+msgstr ""
+
+msgid "Checking the files"
+msgstr ""
+
+msgid "Reinstalling the altered packages"
+msgstr ""
+
+msgid ""
+"Reinstall the packages?\n"
+"Changes to their files are lost.\n"
+msgstr ""
+
+msgid ""
+"Package manager running\n"
+"Wait until it finishes.\n"
+msgstr ""
+
+msgid ""
+"Unexpected keyring location\n"
+"GPGDir in pacman.conf does not end in gnupg.\n"
+msgstr ""
+
+msgid "Files not checked"
+msgstr ""
+
+msgid "Listing the services"
+msgstr ""
+
+msgid "Reading the service log"
+msgstr ""
+
+msgid "Changing the service"
+msgstr ""
+
+msgid "Reading the system state"
+msgstr ""
+
+msgid "Checking sudo"
+msgstr ""
+
+msgid ""
+"Restart now?\n"
+"Unsaved work is lost.\n"
+msgstr ""
+
+msgid "Reading the system log"
+msgstr ""
+
+msgid "sudo password required"
+msgstr ""
+
+msgid "Checking for updates"
+msgstr ""
+
+msgid "Loading the Arch Linux news"
+msgstr ""
+
+msgid "Waiting for the running update"
+msgstr ""
+
+msgid "AUR packages"
+msgstr ""
+
+msgid "Flatpak apps"
+msgstr ""
+
+msgid ""
+"Update check failed\n"
+"Mirrors unreachable.\n"
+msgstr ""
+
+msgid ""
+"AUR update failed\n"
+"Everything else is up to date.\n"
+msgstr ""
+
+msgid ""
+"Update check timed out\n"
+"An update is still running.\n"
+msgstr ""
+
+msgid ""
+"AUR unreachable\n"
+"Everything else is up to date.\n"
+msgstr ""
+
+msgid ""
+"News not loaded\n"
+"Showing the cache.\n"
+msgstr ""
+
+msgid ""
+"Another package build running\n"
+"Everything else is up to date.\n"
+msgstr ""
+
+msgid ""
+"Another update running\n"
+"Wait until it finishes.\n"
+msgstr ""
+
+msgid ""
+"AUR updates left out\n"
+"Everything else is up to date.\n"
+msgstr ""
+
+msgid ""
+"AUR update canceled\n"
+"Everything else is up to date.\n"
+msgstr ""
+
+msgid "Package no longer on the server"
+msgstr ""
+
+msgid ""
+"Script not readable\n"
+"Report it to the maintainer in the AUR.\n"
+msgstr ""
+
+msgid "Package database locked"
+msgstr ""
+
+msgid ""
+"Signature not verified\n"
+"Renew the keyring with Repair.\n"
+msgstr ""
+
+msgid ""
+"File conflict\n"
+"Remove or move the file.\n"
+msgstr ""
+
+msgid ""
+"Download failed\n"
+"Check the connection or rank the mirrors.\n"
+msgstr ""
+
+msgid "Disk full"
+msgstr ""
+
+msgid "Dependency would break"
+msgstr ""
+
+msgid "Package database not verified"
+msgstr ""
+
+msgid "Missing dependency"
+msgstr ""
+
+msgid "No internet connection"
+msgstr ""
+
+msgid ""
+"User not in sudoers\n"
+"Add the user to wheel and allow wheel with visudo.\n"
+msgstr ""
+
+msgid ""
+"Account locked\n"
+"Try again later.\n"
+msgstr ""
+
+msgid "Wrong password three times"
+msgstr ""
+
+msgid ""
+"AUR helper built for an older pacman\n"
+"Rebuild it.\n"
+msgstr ""
+
+msgid "Shows pending updates in the top bar."
+msgstr ""
+
+msgid "Shows desktop notifications about new updates."
+msgstr ""
+
+msgid "Merges configuration updates side by side."
+msgstr ""
+
+msgid "Merges configuration updates in the terminal."
+msgstr ""
+
+msgid "Updates and cleans up Flatpak apps."
+msgstr ""
+
+msgid "Updates the firmware of the device."
+msgstr ""
+
+msgid "Builds and updates packages from the AUR."
+msgstr ""
+
+msgid "Ranks the mirrors by speed."
+msgstr ""
+
+msgid "Runs weekly. Country from the time zone."
+msgstr ""
+
+msgid "every hour"
+msgstr ""
+
+msgid "every day"
+msgstr ""
+
+msgid "every week"
+msgstr ""
+
+msgid "needs a desktop"
+msgstr ""
+
+msgid "needs GNOME"
+msgstr ""
+
+msgid "needs a Wayland session"
+msgstr ""

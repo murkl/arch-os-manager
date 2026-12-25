@@ -15,7 +15,8 @@ sudo pacman -S --needed git make
 | `make deps` | Installs the packages of the targets below |
 | `make run` | Starts the interface against a throwaway `target/home` |
 | `make lint` | Checks formatting, clippy and shellcheck |
-| `make test` | Checks the operations against stand-ins, the texts against the translation |
+| `make pot` | Collects the texts for the translators in `src/po/system-manager.pot` |
+| `make test` | Checks the operations against stand-ins, the translations against the texts |
 | `make build` | Builds the release binary |
 | `make clean` | Removes every build output |
 
@@ -37,7 +38,7 @@ sudo pacman -S --needed git make
 | `tests/cli.rs` | Command line against a throwaway home |
 | `tests/ops/` | Operations against stand-ins for what they start, a file per area, the connector on a bus of its own |
 | `src/assets/` | Fonts, icons, themes and the service file of the connector |
-| `src/po/` | Translations, English is in the code |
+| `src/po/` | Texts for the translators and the translations, English is in the code |
 | `aur/PKGBUILD` | AUR package |
 
 An operation reads single lines itself. What parses more goes beside its type in `src/data/`, tested against real output.
@@ -46,13 +47,19 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 1. A function in `src/ops/<area>.rs` and its `Operation` in `AREA`, at least name and title. A new area is a module with an `AREA`, listed in `AREAS` of `src/ops/mod.rs`
 2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
-3. Its texts in `src/po/de.po`
+3. Its texts: run `make pot`, then translate them in `src/po/de.po`
 4. Its test in `tests/ops/<area>.rs`
 5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, and its row in the **[➜ Reference](REFERENCE.md#connector)**
 
-`make test` fails until every text is translated. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
+`make test` fails until `make pot` has collected every text. A text without a translation shows in English. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 
 **Note:** _The fields of `Operation` and `Area` in `src/ops/mod.rs` name what else it declares. Optional packages are `OPTIONAL` in `src/ops/features.rs`._
+
+### A New Language
+
+1. Its translation of `src/po/system-manager.pot` as `src/po/<code>.po`
+2. Its line in `LANGUAGES` of `src/i18n.rs`, with the form a number takes as in `Plural-Forms` of the file
+3. Its code under `language` in the **[➜ Reference](REFERENCE.md#settings)**
 
 ## Workflow
 

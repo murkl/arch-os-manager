@@ -5,7 +5,7 @@ SHELL       := bash
 # without a tag in reach the program names none.
 export SM_VERSION ?= $(shell git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | awk -F. '{ print $$1 "." $$2 "." $$3 + 1 "-dev" }')
 
-.PHONY: all deps build run test lint clean
+.PHONY: all deps build run pot test lint clean
 
 all: build
 
@@ -27,8 +27,12 @@ run:
 	fi; \
 	cargo run -- $(ARGS)
 
-# Every operation against stand-ins for what it runs, every text against its
-# translation, and what a mistake in would cost a system.
+# Every text of the program for the translators, after a change to one.
+pot:
+	UPDATE_POT=1 cargo test --locked the_template_holds_every_text
+
+# Every operation against stand-ins for what it runs, every translation against its
+# text, and what a mistake in would cost a system.
 test:
 	cargo test --locked
 
