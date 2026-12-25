@@ -254,7 +254,6 @@ impl Page for FilePage {
 mod tests {
     use super::*;
     use crate::ops::features::{Features, Status};
-    use crate::settings::DIFF_TOOLS;
 
     #[test]
     fn a_missing_diff_tool_is_told_only_once_it_is_known() {
@@ -268,7 +267,10 @@ mod tests {
         let mut features = Features::default();
         ctx.shared.features = Loaded::Ready(features.clone());
         assert!(ctx.shown(&mut page).contains("needs a diff tool"));
-        features.list = vec![(DIFF_TOOLS[0].into(), Status::Ok(String::new()))];
+        features.list = vec![(
+            ops::pacnew::DIFF_TOOLS[0].name.into(),
+            Status::Ok(String::new()),
+        )];
         ctx.shared.features = Loaded::Ready(features);
         let shown = ctx.shown(&mut page);
         assert!(

@@ -485,22 +485,12 @@ mod tests {
     }
 
     #[test]
-    fn needs_name_only_optional_packages_and_hints_only_pages() {
+    fn needs_name_only_optional_packages() {
         for op in all() {
             for package in op.operation.needs {
                 assert!(
                     crate::ops::features::package(package).is_some(),
                     "{op} needs {package}, which features does not declare"
-                );
-            }
-        }
-        let own = AREAS.iter().flat_map(|area| area.hints);
-        for hint in own.chain(HINTS) {
-            if let Some(page) = hint.page {
-                assert!(
-                    crate::ui::Target::from_id(page).is_some(),
-                    "hint {:?} names {page}, no page",
-                    hint.patterns
                 );
             }
         }

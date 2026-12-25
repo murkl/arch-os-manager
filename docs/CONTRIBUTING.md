@@ -25,16 +25,21 @@ sudo pacman -S --needed git make
 
 | Path | Holds |
 |---|---|
+| `src/*.rs` | Command line, settings, state, log, translation, desktop entry and notification |
 | `src/ops/<area>.rs` | Operations that read or change the system, and their declaration |
 | `src/ops/exec.rs` | Starts the programs of an operation |
 | `src/ops/link.rs` | What the interface and an operation tell each other |
+| `src/ops/aur.rs`, `src/ops/sudo.rs` | AUR builds and the password, shared by the areas |
 | `src/run/` | Runs an operation as a query or on a terminal |
-| `src/data/` | Types of the answers, parsers of program output |
+| `src/data/` | Types of the answers, parsers of longer program output |
 | `src/ui/` | Interface |
+| `tests/cli.rs` | Command line against a throwaway home |
 | `tests/ops/` | Operations against stand-ins for what they start, a file per area |
 | `src/assets/` | Fonts, icons and themes |
 | `src/po/` | Translations, English is in the code |
 | `aur/PKGBUILD` | AUR package |
+
+An operation reads single lines itself. What parses more goes beside its type in `src/data/`, tested against real output.
 
 ### A New Operation
 

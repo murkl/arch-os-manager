@@ -4,7 +4,7 @@
 //! together as it runs is not followed.
 
 use super::Tone;
-use super::detail::Span;
+use super::signs::{Span, push};
 use crate::data::aur::lines;
 
 /// Commands that reach the network, elevate, run code or delete.
@@ -71,17 +71,6 @@ pub fn changed(old: &str, new: &str) -> Vec<(Span, Vec<Span>)> {
         }
     }
     out
-}
-
-/// Adds a piece, to the last one where both look the same.
-pub(super) fn push(out: &mut Vec<Span>, text: &str, tone: Tone, bold: bool) {
-    if text.is_empty() {
-        return;
-    }
-    match out.last_mut() {
-        Some(last) if last.1 == tone && last.2 == bold => last.0.push_str(text),
-        _ => out.push((text.to_string(), tone, bold)),
-    }
 }
 
 /// Bash's blanks. Any other whitespace is part of a word.

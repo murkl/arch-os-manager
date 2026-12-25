@@ -398,3 +398,19 @@ fn prune_podman(cx: &Cx) -> Result {
     cx.cmd("podman", ["image", "prune", "--all"].iter().chain(yes))
         .run()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::cleanup::Part;
+
+    #[test]
+    fn every_part_is_a_step_of_the_run_and_every_step_a_part() {
+        let steps = RUN.operation.steps;
+        let mut steps: Vec<&str> = steps.iter().map(|(key, _)| *key).collect();
+        steps.sort();
+        let mut ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
+        ids.sort();
+        assert_eq!(steps, ids);
+    }
+}

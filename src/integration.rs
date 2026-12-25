@@ -11,7 +11,6 @@ use crate::ops::features::Features;
 use crate::run::{self, Failure, query_bytes};
 use crate::settings::Settings;
 use crate::state::State;
-use crate::ui::Target;
 
 /// Writes or removes the entry, its icon and the timer, for this program where it lies now.
 /// The update indicator, where it is installed, checks and updates through this program.
@@ -76,8 +75,13 @@ fn fresh(now: &[String], state: &State) -> bool {
     now.iter().any(|u| !state.notified.contains(u)) || state.notification.is_some()
 }
 
-/// Announces the updates pending, with a button that opens the page.
-pub fn notify(settings: &Settings, pending: Pending, only_new: bool) -> Result<(), Failure> {
+/// Announces the updates pending, with a button that opens `page`, none where no window can open.
+pub fn notify(
+    settings: &Settings,
+    pending: Pending,
+    only_new: bool,
+    page: Option<&str>,
+) -> Result<(), Failure> {
     let (list, complete) = (pending.updates, pending.failed.is_empty());
     let now: Vec<String> = list
         .iter()
@@ -111,12 +115,7 @@ pub fn notify(settings: &Settings, pending: Pending, only_new: bool) -> Result<(
         &[
             t("System update"),
             &text,
-            // The button opens the window.
-            if crate::ui::window::can_open() {
-                t("Update")
-            } else {
-                ""
-            },
+            page.map_or("", |_| t("Update")),
             &every.as_secs().to_string(),
             state.notification.as_deref().unwrap_or_default(),
         ],
@@ -134,10 +133,12 @@ pub fn notify(settings: &Settings, pending: Pending, only_new: bool) -> Result<(
     if let Ok(answer) = &answer {
         State::update(|s| answer.settle(s, now));
     }
-    if answer?.open {
+    if answer?.open
+        && let Some(page) = page
+    {
         let exe = crate::paths::program().unwrap_or_default();
         let exe = exe.display().to_string();
-        if let Err(f) = query_bytes(ops::desktop::OPEN, &[&exe, Target::Upgrade.id()]) {
+        if let Err(f) = query_bytes(ops::desktop::OPEN, &[&exe, page]) {
             crate::warn!("notify: {}", f.detail);
         }
     }
@@ -167,7 +168,7 @@ fn plan(settings: &Settings, features: &Features) -> Applied {
     Applied {
         entry: settings.app_menu.unwrap_or(true) && features.lacks("wayland").is_none(),
         timer: match desktop && run::available(ops::desktop::NOTIFY.op, features) {
-            true => settings.notify(),
+            true => settings.interval().name,
             false => "off",
         },
         indicator: features.ok("gnome-arch-update"),

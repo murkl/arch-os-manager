@@ -7,7 +7,6 @@ use super::run::{Builds, Job, start};
 use crate::i18n::{t, tf};
 use crate::ops;
 use crate::ops::features::{self, Status};
-use crate::settings::AUR_HELPERS;
 use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::icon;
 use crate::ui::list::{List, Picked, Row};
@@ -155,7 +154,7 @@ impl Page for FeaturePage {
         ];
         let package = self.package.clone();
         let install_args = args.clone();
-        let helper = AUR_HELPERS.contains(&self.package.as_str());
+        let helper = ops::aur::helper_names().contains(&self.package.as_str());
         // A helper is built from its PKGBUILD in the AUR.
         let install_job = move || {
             let job = Job::new(install, install_args.clone());

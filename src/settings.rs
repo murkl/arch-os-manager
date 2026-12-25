@@ -6,20 +6,9 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::data::cleanup::Part;
-use crate::ops::{aur, pacnew};
-
-/// The names of a table, as a constant.
-macro_rules! names {
-    ($table:expr) => {{
-        let mut names = [""; $table.len()];
-        let mut at = 0;
-        while at < names.len() {
-            names[at] = $table[at].name;
-            at += 1;
-        }
-        names
-    }};
-}
+use crate::ops::aur::helper_names;
+use crate::ops::desktop::{INTERVALS, Interval};
+use crate::ops::pacnew::diff_tool_names;
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -43,7 +32,7 @@ pub struct Settings {
     /// The PKGBUILDs shown before an AUR build, on unless switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aur_review: Option<bool>,
-    /// What merges a configuration update, one of `DIFF_TOOLS`, the first installed unless
+    /// What merges a configuration update, one of `pacnew::DIFF_TOOLS`, the first installed unless
     /// chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_tool: Option<String>,
@@ -53,7 +42,7 @@ pub struct Settings {
     /// The entry in the app menu, which opens the window, on unless switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_menu: Option<bool>,
-    /// How often new updates are announced, one of `NOTIFY`, hourly unless chosen.
+    /// How often new updates are announced, one of `INTERVALS`, hourly unless chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<String>,
     /// Flatpak's updates, on unless switched off.
@@ -71,11 +60,6 @@ pub struct Settings {
     pub hidden_log: Vec<String>,
 }
 
-/// The first that works is the default, of the helpers and of the diff tools.
-pub const AUR_HELPERS: [&str; aur::HELPERS.len()] = names!(aur::HELPERS);
-pub const DIFF_TOOLS: [&str; pacnew::DIFF_TOOLS.len()] = names!(pacnew::DIFF_TOOLS);
-/// How often updates are announced, `off` for never. The first is the default.
-pub const NOTIFY: [&str; 4] = ["hourly", "daily", "weekly", "off"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the
 /// default.
 pub const OUTPUT: [&str; 2] = ["compact", "verbose"];
@@ -157,12 +141,16 @@ impl Settings {
             return Err(format!("cleanup: {part} is not one of {}", ids.join(", ")));
         }
         let languages = crate::i18n::Lang::ALL.map(crate::i18n::Lang::code);
-        let helpers = [&AUR_HELPERS[..], &["none"]].concat();
+        let helpers = [&helper_names()[..], &["none"]].concat();
         for (key, value, allowed) in [
             ("language", &s.language, &languages[..]),
             ("aur-helper", &s.aur_helper, &helpers[..]),
-            ("diff-tool", &s.diff_tool, &DIFF_TOOLS[..]),
-            ("notify", &s.notify, &NOTIFY[..]),
+            ("diff-tool", &s.diff_tool, &diff_tool_names()[..]),
+            (
+                "notify",
+                &s.notify,
+                &INTERVALS.map(|interval| interval.name)[..],
+            ),
             ("output", &s.output, &OUTPUT[..]),
             ("status", &s.status, &STATUS[..]),
         ] {
@@ -179,16 +167,13 @@ impl Settings {
     /// The time between two announcements, which the timer keeps and a notification waits for an
     /// answer: as `notify` says, an hour where the timer is off.
     pub fn every(&self) -> std::time::Duration {
-        let hours = match self.notify() {
-            "daily" => 24,
-            "weekly" => 7 * 24,
-            _ => 1,
-        };
-        std::time::Duration::from_secs(hours * 3600)
+        std::time::Duration::from_secs(self.interval().hours * 3600)
     }
 
-    pub fn notify(&self) -> &'static str {
-        one_of(&NOTIFY, &self.notify)
+    /// How often updates are announced.
+    pub fn interval(&self) -> &'static Interval {
+        let chosen = |interval: &&Interval| Some(interval.name) == self.notify.as_deref();
+        INTERVALS.iter().find(chosen).unwrap_or(&INTERVALS[0])
     }
 
     /// How a run shows, as one of `OUTPUT`.
@@ -324,10 +309,10 @@ mod tests {
         assert!(Settings::parse("cleanup: {trash: true}").is_err());
         assert!(Settings::parse("cleanup: {docker: maybe}").is_err());
         assert_eq!(
-            Settings::parse("notify: weekly").unwrap().notify(),
+            Settings::parse("notify: weekly").unwrap().interval().name,
             "weekly"
         );
-        assert_eq!(Settings::default().notify(), "hourly");
+        assert_eq!(Settings::default().interval().name, "hourly");
         assert!(Settings::parse("output: verbose").unwrap().terminal());
         assert!(!Settings::default().terminal());
     }
