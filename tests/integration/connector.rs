@@ -15,7 +15,7 @@ use super::*;
 
 const NAME: &str = "io.github.murkl.SystemManager1";
 const PATH: &str = "/io/github/murkl/SystemManager1";
-const SERVICE: &str = include_str!("../../src/assets/io.github.murkl.SystemManager1.service");
+const SERVICE: &str = include_str!("../../assets/io.github.murkl.SystemManager1.service");
 
 /// sudo that goes once the password was `right`, asks three times and hands what it runs to
 /// `runs`, a program of the sandbox.
@@ -318,7 +318,7 @@ fn the_service_file_starts_the_connector() {
     let source = include_str!("../../src/connector/mod.rs");
     assert!(source.contains(&format!("const NAME: &str = \"{NAME}\";")));
     let package = include_str!("../../aur/PKGBUILD");
-    assert!(package.contains(&format!("src/assets/{NAME}.service")));
+    assert!(package.contains(&format!(" assets/{NAME}.service")));
 }
 
 #[test]

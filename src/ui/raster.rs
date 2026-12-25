@@ -11,10 +11,10 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
 use winit::dpi::PhysicalSize;
 
-pub const REGULAR: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Regular.ttf");
-const BOLD: &[u8] = include_bytes!("../assets/fonts/FiraCode-6.2-Bold.ttf");
+pub const REGULAR: &[u8] = include_bytes!("../../assets/fonts/FiraCode-6.2-Regular.ttf");
+const BOLD: &[u8] = include_bytes!("../../assets/fonts/FiraCode-6.2-Bold.ttf");
 /// The icons src/ui/icon.rs names, cut from the Nerd Fonts symbols: each one cell wide.
-const SYMBOLS: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-3.5.1-Icons.ttf");
+const SYMBOLS: &[u8] = include_bytes!("../../assets/fonts/SymbolsNerdFontMono-3.5.1-Icons.ttf");
 /// Logical pixels: the font size and the margin around the cells.
 const FONT: f32 = 15.0;
 pub const MARGIN: f64 = 24.0;

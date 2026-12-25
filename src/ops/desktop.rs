@@ -111,8 +111,8 @@ pub const INTERVALS: [Interval; 4] = [
     },
 ];
 
-const ICON: &[u8] = include_bytes!("../assets/desktop-icon.svg");
-const SYMBOLIC: &[u8] = include_bytes!("../assets/desktop-icon-symbolic.svg");
+const ICON: &[u8] = include_bytes!("../../assets/desktop-icon.svg");
+const SYMBOLIC: &[u8] = include_bytes!("../../assets/desktop-icon-symbolic.svg");
 /// Notifications show the Arch Linux mark of the package filesystem, the menu entry its own
 /// icon.
 const LOGO: &str = "/usr/share/pixmaps/archlinux-logo.svg";

@@ -40,7 +40,7 @@ sudo pacman -S --needed git make
 | `tests/integration/cli.rs` | Command line against a throwaway home |
 | `tests/integration/connector.rs` | Connector on a bus of its own |
 | `tests/integration/<area>.rs` | Operations against stand-ins for what they start |
-| `src/assets/` | Fonts, icons, themes and the service file of the connector |
+| `assets/` | Fonts, icons, themes and the service file of the connector |
 | `po/` | Texts for the translators and the translations, English is in the code |
 | `aur/PKGBUILD` | AUR package |
 
