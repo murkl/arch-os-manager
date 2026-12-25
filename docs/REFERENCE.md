@@ -183,6 +183,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `app-menu` | `true`, `false` | `true` |
 | `notify` | `hourly`, `daily`, `weekly`, `off` | `hourly` |
 | `flatpak` | `true`, `false` | `true` |
+| `connector` | `true`, `false` | `false` |
 | `cleanup` | a part with `true` or `false` | `orphans`, `cache`, `aur`, `flatpak` |
 | `hidden-log` | hidden system log messages | none |
 
@@ -218,7 +219,7 @@ The built-in themes in [`themes/`](../themes) meet WCAG AA. Icons need `ttf-nerd
 
 ## Connector
 
-Any program of the session reads and runs what the interface does through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
+Off by default, switched on under **Settings › Connector**. Any program of the session then reads and runs what the interface does through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
 
 | Part | Value |
 |---|---|
@@ -352,6 +353,7 @@ While `review` is `true`, a run builds an AUR package only as it was shown, an A
 | Error | When |
 |---|---|
 | `io.github.murkl.SystemManager1.Error.Failed` | Reading failed: headline, then the explanation on the next line |
+| `io.github.murkl.SystemManager1.Error.Disabled` | The connector is off. A run that goes on is still answered |
 | `io.github.murkl.SystemManager1.Error.Busy` | A run is going on |
 | `io.github.murkl.SystemManager1.Error.Stale` | The run or the question is over |
 | `org.freedesktop.DBus.Error.InvalidArgs` | No such operation or answer, or arguments the operation does not take |
@@ -422,7 +424,7 @@ loop.run();
 ```
 
 > [!CAUTION]
-> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. A question names what the password is for.
+> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. A question names what the password is for. The setting is no protection against a program that changes `settings.yaml`.
 
 ## Files
 

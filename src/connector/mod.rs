@@ -82,6 +82,11 @@ fn busy() -> MethodErr {
     error(format!("{NAME}.Error.Busy"), text)
 }
 
+fn disabled() -> MethodErr {
+    let text = crate::i18n::t("Connector disabled\nEnable it in the settings.");
+    error(format!("{NAME}.Error.Disabled"), text)
+}
+
 /// The run or the question is over.
 fn stale(what: impl std::fmt::Display) -> MethodErr {
     error(format!("{NAME}.Error.Stale"), what)
@@ -122,7 +127,8 @@ fn describe(b: &mut IfaceBuilder<Engine>) -> Told {
         .property("Run")
         .get(|_, engine| Ok(record(engine.view())))
         .changed_msg_fn();
-    b.method("Operations", (), ("operations",), |_, _, ()| {
+    b.method("Operations", (), ("operations",), |_, engine, ()| {
+        engine.serves()?;
         Ok((read::operations()
             .into_iter()
             .map(record)
@@ -207,7 +213,7 @@ fn serve() -> Result<(), dbus::Error> {
     let (tx, rx) = sync_channel(QUEUE);
     let start =
         Box::new(|op, args: &[String], sink| Run::start(op, &given(op, args)?, (24, 80), sink));
-    let (cr, told) = interface(Engine::new(tx, leaving.clone(), start));
+    let (cr, told) = interface(Engine::new(tx, leaving.clone(), start, enabled));
     let bus = Connection::new_session()?;
     if !own(&bus)? {
         return Err(dbus::Error::new_failed("The connector runs already."));
@@ -247,6 +253,11 @@ fn given(op: Op, args: &[String]) -> Result<Vec<String>, Failure> {
         [text] if op == ops::mirrors::SAVE => Ok(vec![crate::run::handed(op, text)?]),
         _ => Ok(args.to_vec()),
     }
+}
+
+/// Off where the settings cannot be read, too.
+fn enabled() -> bool {
+    read::settings().connector == Some(true)
 }
 
 /// Asks for the name, never from another connector, and says whether it is ours.
@@ -436,7 +447,8 @@ mod tests {
     fn served() -> (Crossroads, Receiver<Msg>) {
         let (tx, rx) = sync_channel(QUEUE);
         let launch = Box::new(|op, _: &[String], _| Err(Failure::new(op, "a\0b")));
-        (interface(Engine::new(tx, Arc::default(), launch)).0, rx)
+        let engine = Engine::new(tx, Arc::default(), launch, || true);
+        (interface(engine).0, rx)
     }
 
     fn asked(interface: &str, method: &str) -> Message {

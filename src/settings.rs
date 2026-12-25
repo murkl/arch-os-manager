@@ -63,6 +63,9 @@ pub struct Settings {
         deserialize_with = "flatpak"
     )]
     pub flatpak: Option<bool>,
+    /// The connector for other programs, off unless switched on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector: Option<bool>,
     /// The parts of the clean-up taken otherwise than `Part::default` says, by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cleanup: BTreeMap<String, bool>,
@@ -277,6 +280,7 @@ mod tests {
             app_menu: Some(false),
             notify: Some("daily".into()),
             flatpak: Some(false),
+            connector: Some(true),
             cleanup: BTreeMap::from([("docker".into(), true), ("flatpak".into(), false)]),
             hidden_log: vec!["ACPI Error: with space".into()],
         };

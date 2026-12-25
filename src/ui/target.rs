@@ -31,6 +31,7 @@ pub enum Target {
     Flatpak,
     Notifications,
     Desktop,
+    Connector,
     Features,
     About,
 }
@@ -65,6 +66,7 @@ pub const SETTINGS: &[&[Target]] = &[
         Target::Flatpak,
         Target::Notifications,
         Target::Desktop,
+        Target::Connector,
         Target::Features,
     ],
     &[Target::About],
@@ -141,6 +143,7 @@ impl Target {
             Target::Flatpak => "flatpak",
             Target::Notifications => "notifications",
             Target::Desktop => "desktop",
+            Target::Connector => "connector",
             Target::Features => "features",
             Target::About => "about",
         }
@@ -175,6 +178,7 @@ impl Target {
             Target::Flatpak => t("Flatpak updates"),
             Target::Notifications => t("Update notification"),
             Target::Desktop => t("App menu entry"),
+            Target::Connector => t("Connector"),
             Target::Features => t("Optional packages"),
             Target::About => t("About"),
         }
@@ -217,6 +221,7 @@ impl Target {
             Target::Flatpak => icon::APP,
             Target::Notifications => icon::NOTIFICATION,
             Target::Desktop => icon::APP_MENU,
+            Target::Connector => icon::CONNECTOR,
             Target::Features => icon::OPTIONAL,
             Target::About => icon::ABOUT,
         }

@@ -12,7 +12,7 @@ use dbus_crossroads::{Context, MethodErr};
 use serde_json::{Value, json};
 
 use super::read::{elsewhere, pins, runnable, setup};
-use super::{busy, error, exceeded, failed, invalid, stale};
+use super::{busy, disabled, error, exceeded, failed, invalid, stale};
 use crate::i18n::tf;
 use crate::ops::{self, Op};
 use crate::run::sudo::{self, Proof};
@@ -106,10 +106,17 @@ pub struct Engine {
     refusing: bool,
     tx: SyncSender<Msg>,
     launch: Launch,
+    /// Whether the settings have the connector on, read anew for every call.
+    enabled: fn() -> bool,
 }
 
 impl Engine {
-    pub fn new(tx: SyncSender<Msg>, leaving: Arc<AtomicBool>, launch: Launch) -> Engine {
+    pub fn new(
+        tx: SyncSender<Msg>,
+        leaving: Arc<AtomicBool>,
+        launch: Launch,
+        enabled: fn() -> bool,
+    ) -> Engine {
         Engine {
             job: None,
             question: None,
@@ -122,6 +129,15 @@ impl Engine {
             refusing: false,
             tx,
             launch,
+            enabled,
+        }
+    }
+
+    /// Whether a client may read or start anything. A run that goes on is still answered.
+    pub fn serves(&self) -> Result<(), MethodErr> {
+        match (self.enabled)() {
+            true => Ok(()),
+            false => Err(disabled()),
         }
     }
 
@@ -198,6 +214,10 @@ impl Engine {
         mut ctx: Context,
         read: impl FnOnce() -> Result<T, MethodErr> + Send + 'static,
     ) -> Option<Context> {
+        if let Err(e) = self.serves() {
+            ctx.reply::<()>(Err(e));
+            return Some(ctx);
+        }
         if self.readings >= READINGS {
             let why = format!("{READINGS} readings are under way");
             ctx.reply::<()>(Err(exceeded(why)));
@@ -256,7 +276,8 @@ impl Engine {
     }
 
     pub fn start(&mut self, mut ctx: Context, name: &str, args: Vec<String>) -> Option<Context> {
-        let op = match self.admits().and_then(|()| runnable(name, &args)) {
+        let admitted = self.serves().and_then(|()| self.admits());
+        let op = match admitted.and_then(|()| runnable(name, &args)) {
             Ok(op) => op,
             Err(e) => {
                 ctx.reply::<()>(Err(e));
@@ -748,7 +769,7 @@ mod tests {
             Ok(Run::standing_in(op, script, sink))
         });
         Bench {
-            engine: Engine::new(tx, Arc::default(), launch),
+            engine: Engine::new(tx, Arc::default(), launch, || true),
             rx,
             _alone: alone,
         }

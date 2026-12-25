@@ -1572,3 +1572,20 @@ msgstr "Fortschritt, Rückfragen als Dialog"
 
 msgid "terminal, every command and prompt"
 msgstr "Terminal, alle Befehle und Rückfragen"
+
+msgid "Connector"
+msgstr "Konnektor"
+
+msgid ""
+"Enable the connector?\n"
+"Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+msgstr ""
+"Konnektor aktivieren?\n"
+"Jedes Programm der Sitzung kann dann das System auslesen und Vorgänge starten. Root-Rechte erfordern weiterhin das Passwort.\n"
+
+msgid ""
+"Connector disabled\n"
+"Enable it in the settings."
+msgstr ""
+"Konnektor deaktiviert\n"
+"In den Einstellungen aktivieren."

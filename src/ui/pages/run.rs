@@ -100,7 +100,13 @@ pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
         .clone()
         .or_else(|| job.op.operation.confirm.map(|c| t(c).to_string()));
     match text {
-        Some(text) => Box::new(ConfirmPage::new(job, text)),
+        Some(text) => {
+            let yes = {
+                let job = job.clone();
+                move |ctx: &mut Ctx| Flow::Replace(authorize(job.clone(), ctx))
+            };
+            Box::new(ConfirmPage::new(job.title(), &text, Tone::Normal, yes))
+        }
         None => authorize(job, ctx),
     }
 }
@@ -113,36 +119,45 @@ fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
     }
 }
 
-/// Yes or no before something that cannot be undone. The cursor starts on no.
+/// Yes or no before something that cannot be undone or that opens the system to others. The
+/// cursor starts on no.
 pub struct ConfirmPage {
-    job: Job,
+    title: String,
     detail: Detail,
     answer: NoYes,
+    yes: Box<dyn Fn(&mut Ctx) -> Flow>,
 }
 
 impl ConfirmPage {
-    fn new(job: Job, text: String) -> ConfirmPage {
+    /// The question is the first line of `text`, what follows from a yes the rest, in `tone`.
+    pub fn new(
+        title: String,
+        text: &str,
+        tone: Tone,
+        yes: impl Fn(&mut Ctx) -> Flow + 'static,
+    ) -> ConfirmPage {
         let mut lines = text.lines();
         let question = lines.next().unwrap_or_default().to_string();
         let mut detail = Detail::default();
         detail.set(
             vec![
                 Block::Heading(question),
-                Block::Text(lines.collect::<Vec<_>>().join(" "), Tone::Normal),
+                Block::Text(lines.collect::<Vec<_>>().join(" "), tone),
             ],
             Vec::new(),
         );
         ConfirmPage {
-            job,
+            title,
             detail,
             answer: NoYes::default(),
+            yes: Box::new(yes),
         }
     }
 }
 
 impl Page for ConfirmPage {
     fn title(&self) -> String {
-        self.job.title()
+        self.title.clone()
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
@@ -166,7 +181,7 @@ impl Page for ConfirmPage {
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         match self.answer.key(key) {
-            Picked::Open(true) => Flow::Replace(authorize(self.job.clone(), ctx)),
+            Picked::Open(true) => (self.yes)(ctx),
             Picked::Open(false) => Flow::Pop,
             Picked::Used => Flow::Stay,
             Picked::Ignored => Flow::Ignored,

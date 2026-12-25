@@ -68,6 +68,7 @@ impl Bus {
             r#"if [ "$*" = "-Q pacman" ]; then echo "pacman 7"; fi"#,
         );
         sandbox.stand_in("id", "echo someone");
+        sandbox.file("home/.arch-os/settings.yaml", "connector: true");
         sandbox.stand_in("faillock", "exit 1");
         let program = SERVICE.replace("/usr/bin/system-manager", PROGRAM);
         assert_ne!(program, SERVICE);
@@ -387,6 +388,37 @@ fn an_update_runs_from_the_password_to_its_end() {
         assert!(!log.contains(secret), "{log}");
         assert!(!seen.contains(secret));
     }
+}
+
+#[test]
+fn a_connector_switched_off_only_sees_its_run_to_the_end() {
+    let bus = Bus::new("off", "await go");
+    let settings = |text: &str| bus.sandbox.file("home/.arch-os/settings.yaml", text);
+    let client = bus.client();
+    let refuses = || {
+        let reading = client.read("system state", &[]).unwrap_err();
+        let check = client.call::<(PropMap,)>("Check", ()).unwrap_err();
+        let list = client.call::<(Vec<PropMap>,)>("Operations", ());
+        let run = client.start("packages remove", &["foo"]).unwrap_err();
+        assert_eq!([reading, check, list.unwrap_err(), run], ["Disabled"; 4]);
+    };
+    for off in ["", "connector: false", "connector: maybe"] {
+        settings(off);
+        refuses();
+    }
+    assert!(bus.calls().is_empty(), "{:?}", bus.calls());
+
+    settings("connector: true");
+    client.read("system state", &[]).unwrap();
+    let run = client.start("packages remove", &["foo"]).unwrap();
+    let (question, _) = client.asked(0, "password");
+    settings("");
+    refuses();
+    client.password(question, "right\n");
+    client.until(|run| run["state"] == "running");
+    bus.go("go");
+    client.until(|run| run["state"] == "done");
+    let () = client.call("Dismiss", (run,)).unwrap();
 }
 
 #[test]
