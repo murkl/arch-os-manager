@@ -46,7 +46,7 @@ impl App {
         // Read before the interface draws a time.
         crate::data::zone();
         i18n::set(crate::cli::language(&settings));
-        let (themes, theme_errors) = crate::theme::all();
+        let (themes, theme_errors) = crate::ui::theme::all();
         for e in &theme_errors {
             crate::warn!("theme skipped: {e}");
         }

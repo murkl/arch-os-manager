@@ -3,7 +3,7 @@
 use ratatui::style::{Color, Modifier, Style as Cell};
 
 use super::Tone;
-use crate::theme::{Colors, Rgb};
+use crate::ui::theme::{Colors, Rgb};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
@@ -195,13 +195,8 @@ impl Style {
     /// The Arch Linux mark in the largest step that takes at most a third of `height` and fits
     /// `width`, its blocks as `#` where the font has none.
     pub fn logo(&self, width: u16, height: u16) -> Vec<String> {
-        let step = super::logo::STEPS
+        super::logo::step(width, height)
             .iter()
-            .rev()
-            .find(|s| s.len() * 3 <= height as usize && s[0].chars().count() <= width as usize)
-            .copied()
-            .unwrap_or(&LOGO[..]);
-        step.iter()
             .map(|l| match self.glyphs.blocks {
                 true => l.to_string(),
                 false => l.replace(['▄', '█', '▀'], "#"),
@@ -209,17 +204,3 @@ impl Style {
             .collect()
     }
 }
-
-/// The Arch Linux mark in half blocks, which the window draws to the pixel. Drawn by hand: at this
-/// size a raster loses its feet.
-const LOGO: [&str; 9] = [
-    "          ▄█▄          ",
-    "         ▄███▄         ",
-    "        ▄█████▄        ",
-    "       ▄███████▄       ",
-    "      ███████████      ",
-    "    ▄█████▀ ▀█████▄    ",
-    "   ▄█████▀   ▀█████▄   ",
-    "  ████▀▀▀     ▀▀▀████  ",
-    "▄█▀▀▀             ▀▀▀█▄",
-];

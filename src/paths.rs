@@ -1,4 +1,5 @@
-//! Where the program keeps its files: `~/.arch-os`, or `$SM_HOME` for a throwaway run.
+//! Where the program keeps its files: `~/.arch-os`, or `$SM_HOME` for a throwaway run. How a file
+//! is replaced whole and held while it changes.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -30,6 +31,10 @@ pub fn themes() -> PathBuf {
 
 pub fn log() -> PathBuf {
     home().join("logs").join("system-manager.log")
+}
+
+pub fn report() -> PathBuf {
+    home().join("logs").join("report.txt")
 }
 
 pub fn news_archive() -> PathBuf {

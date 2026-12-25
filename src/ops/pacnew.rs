@@ -187,6 +187,10 @@ pub const DIFF_TOOLS: [DiffTool; 3] = [
     },
 ];
 
+pub fn diff_tool_names() -> [&'static str; DIFF_TOOLS.len()] {
+    DIFF_TOOLS.map(|tool| tool.name)
+}
+
 /// The name of a diff tool that may be given by its path.
 pub fn tool_name(tool: &str) -> &str {
     tool.rsplit('/').next().unwrap_or(tool)

@@ -1,0 +1,141 @@
+//! The command line against a throwaway home.
+
+use std::fs::File;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+/// The user `nobody` on Arch Linux.
+const NOBODY: u32 = 65534;
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("sm-cli-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".arch-os/logs")).unwrap();
+        Home(dir)
+    }
+
+    fn logs(&self) -> PathBuf {
+        self.0.join(".arch-os/logs")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_system-manager"));
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("LANG", "de_DE.UTF-8")
+            .env("XDG_CURRENT_DESKTOP", "GNOME");
+        // The program refuses root, which the container of the CI is.
+        if rustix::process::geteuid().is_root() {
+            let chown = Command::new("chown")
+                .args(["-R", &format!("{NOBODY}:{NOBODY}")])
+                .arg(&self.0)
+                .status();
+            assert!(chown.unwrap().success());
+            cmd.uid(NOBODY).gid(NOBODY);
+        }
+        cmd
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(output).into_owned()
+}
+
+#[test]
+fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
+    let home = Home::new("report");
+    let old = format!("{}/old\n", home.0.display());
+    std::fs::write(
+        home.logs().join("system-manager.log.1"),
+        "first\n".repeat(3000),
+    )
+    .unwrap();
+    std::fs::write(home.logs().join("system-manager.log"), old).unwrap();
+    std::fs::write(
+        home.0.join(".arch-os/settings.yaml"),
+        "output: verbose\nhidden-log: [private words]\n",
+    )
+    .unwrap();
+
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = home.command(&["report"]).output().unwrap();
+    assert!(status.success(), "{}", text(&stderr));
+    let path = home.logs().join("report.txt");
+    assert!(text(&stdout).contains(&*path.to_string_lossy()));
+
+    let report = std::fs::read_to_string(path).unwrap();
+    assert_eq!(report.lines().count(), 2000);
+    assert!(report.contains("first\n") && report.contains("\n~/old\n"));
+    for part in [
+        "[\"report\"]",
+        "kernel ",
+        "XDG_CURRENT_DESKTOP=GNOME",
+        "LANG=de_DE.UTF-8",
+        "verbose",
+    ] {
+        assert!(report.contains(part), "{part}");
+    }
+    assert!(!report.contains("private words"));
+}
+
+#[test]
+fn the_log_names_the_home_as_a_tilde() {
+    let home = Home::new("tilde");
+    let page = format!("{}/x", home.0.display());
+    home.command(&["report"]).output().unwrap();
+    std::fs::write(
+        home.0.join(".arch-os/settings.yaml"),
+        format!("theme: {page}\n"),
+    )
+    .unwrap();
+    home.command(&["report"]).output().unwrap();
+    let log = std::fs::read_to_string(home.logs().join("system-manager.log")).unwrap();
+    assert!(
+        log.contains("~/x") && !log.contains(&*home.0.to_string_lossy()),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_closed_output_ends_quietly_and_a_full_disk_fails() {
+    let home = Home::new("output");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let closed = home
+        .command(&["--help"])
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(
+        (closed.status.code(), text(&closed.stderr)),
+        (Some(0), String::new())
+    );
+
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let full = home
+        .command(&["--help"])
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(full.status.code(), Some(1));
+    assert!(
+        text(&full.stderr).starts_with("system-manager: "),
+        "{}",
+        text(&full.stderr)
+    );
+}

@@ -9,8 +9,11 @@ use super::features::FeaturesPage;
 use super::run::ConfirmPage;
 use crate::i18n::{self, Lang, t, tf};
 use crate::ops;
+use crate::ops::aur::helper_names;
+use crate::ops::desktop::INTERVALS;
+use crate::ops::pacnew::diff_tool_names;
 use crate::run::{self, Failure};
-use crate::settings::{AUR_HELPERS, DIFF_TOOLS, NOTIFY, OUTPUT, STATUS, Settings, flipped};
+use crate::settings::{OUTPUT, STATUS, Settings, flipped};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
@@ -97,13 +100,13 @@ impl SettingsPage {
                         true,
                     )
                 } else {
-                    let every = ctx.settings.notify();
-                    let tone = if every == "off" {
+                    let every = ctx.settings.interval();
+                    let tone = if every.name == "off" {
                         Tone::Muted
                     } else {
                         Tone::Ok
                     };
-                    (label(every).into(), tone, false)
+                    (t(every.label).into(), tone, false)
                 }
             }
             Target::Desktop
@@ -157,16 +160,6 @@ fn on_off(on: bool) -> (&'static str, Tone) {
     match on {
         true => (t("on"), Tone::Ok),
         false => (t("off"), Tone::Muted),
-    }
-}
-
-/// What an interval of `NOTIFY` says in a sentence.
-fn label(every: &str) -> &'static str {
-    match every {
-        "hourly" => t("every hour"),
-        "daily" => t("every day"),
-        "weekly" => t("every week"),
-        _ => t("off"),
     }
 }
 
@@ -362,11 +355,11 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
             ctx.theme().id.clone(),
         ),
         Target::Notifications => (
-            NOTIFY
+            INTERVALS
                 .iter()
-                .map(|every| Row::new(every.to_string(), label(every)))
+                .map(|every| Row::new(every.name.to_string(), t(every.label)))
                 .collect(),
-            ctx.settings.notify().into(),
+            ctx.settings.interval().name.into(),
         ),
         Target::Output => (
             OUTPUT
@@ -391,12 +384,12 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
         _ => {
             let (tools, automatic, chosen) = match target {
                 Target::DiffTool => (
-                    &DIFF_TOOLS[..],
+                    diff_tool_names().to_vec(),
                     t("first installed"),
                     &ctx.settings.diff_tool,
                 ),
                 _ => (
-                    &AUR_HELPERS[..],
+                    helper_names().to_vec(),
                     t("paru, else yay"),
                     &ctx.settings.aur_helper,
                 ),
@@ -456,7 +449,7 @@ impl ChoicePage {
         let (key, default): (fn(&mut Settings) -> &mut Option<String>, _) = match self.target {
             Target::Language => (|s| &mut s.language, ""),
             Target::Theme => (|s| &mut s.theme, ""),
-            Target::Notifications => (|s| &mut s.notify, NOTIFY[0]),
+            Target::Notifications => (|s| &mut s.notify, INTERVALS[0].name),
             Target::Output => (|s| &mut s.output, OUTPUT[0]),
             Target::Status => (|s| &mut s.status, STATUS[0]),
             Target::DiffTool => (|s| &mut s.diff_tool, "auto"),

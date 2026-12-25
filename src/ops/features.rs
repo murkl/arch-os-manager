@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::desktop::arch_update_dir;
 use super::exec::{OrFail, Scratch, arg, read, say, which};
+use super::pacnew::diff_tool_names;
 use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Query, Result, aur, exit};
-use crate::settings::{AUR_HELPERS, DIFF_TOOLS};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -274,23 +274,25 @@ impl Features {
     /// instead of being left out.
     pub fn aur_helper(&self, chosen: Option<&str>) -> Option<&'static str> {
         let installed = |h: &&str| self.ok(h) || self.broken(h);
+        let mut helpers = aur::helper_names().into_iter();
         match chosen {
             Some("none") => None,
-            Some(h) => AUR_HELPERS.into_iter().filter(installed).find(|x| *x == h),
-            None => AUR_HELPERS
-                .into_iter()
+            Some(h) => helpers.filter(installed).find(|x| *x == h),
+            None => helpers
+                .clone()
                 .find(|x| self.ok(x))
-                .or_else(|| AUR_HELPERS.into_iter().find(installed)),
+                .or_else(|| helpers.find(installed)),
         }
     }
 
     /// The diff tool operations get: the one DIFFTOOL names, else the chosen one, else the first.
     /// A declared one only where it works.
     pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&str> {
-        let works = || DIFF_TOOLS.into_iter().filter(|t| self.ok(t));
+        let tools = diff_tool_names();
+        let works = || tools.into_iter().filter(|t| self.ok(t));
         self.named_tool
             .as_deref()
-            .filter(|t| !DIFF_TOOLS.contains(t) || self.ok(t))
+            .filter(|t| !tools.contains(t) || self.ok(t))
             .or_else(|| works().find(|t| chosen == Some(*t)))
             .or_else(|| works().next())
     }
@@ -385,7 +387,7 @@ fn install(cx: &mut Cx, args: &[String]) -> Result {
         return exit(11);
     }
     let known = self::package(package).map(|(_, known)| known);
-    if AUR_HELPERS.contains(&package) {
+    if aur::helper_names().contains(&package) {
         // makepkg runs here itself and takes any package.
         if !cx.given.unreviewed && aur::shown(cx, package).0.is_empty() {
             return exit(12);
@@ -514,7 +516,7 @@ fn remove(cx: &mut Cx, args: &[String]) -> Result {
     let found;
     let timer = self::package(package).and_then(|(_, known)| known.timer);
     let package = match timer {
-        _ if AUR_HELPERS.contains(&package) => {
+        _ if aur::helper_names().contains(&package) => {
             let command = which(package).unwrap_or_default();
             let owner = [OsStr::new("-Qqo"), OsStr::new("--"), command.as_os_str()];
             found = cx.cmd("pacman", owner).out()?;
@@ -598,12 +600,12 @@ mod tests {
 
     #[test]
     fn a_tool_the_settings_offer_is_an_optional_package() {
-        let offered = AUR_HELPERS.iter().chain(&DIFF_TOOLS);
-        for name in offered {
+        let tools = diff_tool_names();
+        for name in aur::helper_names().into_iter().chain(tools) {
             assert!(package(name).is_some(), "{name}");
         }
         let group = |of: &str| packages().filter(|(group, ..)| *group == of).count();
-        assert_eq!(group("diff"), DIFF_TOOLS.len());
+        assert_eq!(group("diff"), tools.len());
     }
 
     #[test]

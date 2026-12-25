@@ -112,6 +112,10 @@ pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
                 "Notifies about pending updates. With --new, only about new ones.",
             )),
         ),
+        (
+            "system-manager report",
+            s(t("Writes a bug report from the log.")),
+        ),
     ];
     (t("Commands"), rows)
 }
@@ -249,7 +253,7 @@ impl Target {
             Target::Flatpak => (!features.ok("flatpak")).then_some("flatpak"),
             Target::AurReview => crate::run::aur()
                 .is_none()
-                .then_some(crate::settings::AUR_HELPERS[0]),
+                .then_some(ops::aur::HELPERS[0].name),
             _ => crate::run::missing(self.op()?, features),
         }
     }
@@ -331,5 +335,24 @@ impl Target {
         Row::new(self, self.label())
             .icon(self.icon(), Tone::Normal)
             .detail(place, Tone::Muted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_name_only_pages() {
+        let own = ops::AREAS.iter().flat_map(|area| area.hints);
+        for hint in own.chain(ops::HINTS) {
+            if let Some(page) = hint.page {
+                assert!(
+                    Target::from_id(page).is_some(),
+                    "hint {:?} names {page}, no page",
+                    hint.patterns
+                );
+            }
+        }
     }
 }

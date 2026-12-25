@@ -25,22 +25,28 @@ sudo pacman -S --needed git make
 
 | Path | Holds |
 |---|---|
+| `src/*.rs` | Command line, settings, state, log, translation, desktop entry and notification |
 | `src/ops/<area>.rs` | Operations that read or change the system, and their declaration |
 | `src/ops/exec.rs` | Starts the programs of an operation |
 | `src/ops/link.rs` | What the interface and an operation tell each other |
+| `src/ops/aur.rs`, `src/ops/sudo.rs` | AUR builds and the password, shared by the areas |
 | `src/run/` | Runs an operation as a query or on a terminal |
-| `src/data/` | Types of the answers, parsers of program output |
+| `src/data/` | Types of the answers, parsers of longer program output |
 | `src/ui/` | Interface |
-| `src/connector/` | Interface for other programs on the session bus, its service file is in `assets/` |
+| `src/connector/` | Interface for other programs on the session bus |
+| `tests/cli.rs` | Command line against a throwaway home |
 | `tests/ops/` | Operations against stand-ins for what they start, a file per area, the connector on a bus of its own |
-| `locales/de.po` | German, English is in the code |
-| `themes/`, `assets/`, `aur/PKGBUILD` | Themes, fonts and icons, AUR package |
+| `src/assets/` | Fonts, icons, themes and the service file of the connector |
+| `src/po/` | Translations, English is in the code |
+| `aur/PKGBUILD` | AUR package |
+
+An operation reads single lines itself. What parses more goes beside its type in `src/data/`, tested against real output.
 
 ### A New Operation
 
 1. A function in `src/ops/<area>.rs` and its `Operation` in `AREA`, at least name and title. A new area is a module with an `AREA`, listed in `AREAS` of `src/ops/mod.rs`
 2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
-3. Its texts in `locales/de.po`
+3. Its texts in `src/po/de.po`
 4. Its test in `tests/ops/<area>.rs`
 5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, and its row in the **[➜ Reference](REFERENCE.md#connector)**
 

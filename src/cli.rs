@@ -1,7 +1,7 @@
-//! The command line: the interface, or a command for installers, scripts, timers and other
-//! programs.
+//! The command line: the interface, or a command for installers, scripts, timers, bug reports and
+//! other programs.
 
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -21,6 +21,19 @@ fn help() -> String {
         help += &format!("  {arg:<width$} {what}\n");
     }
     help + "\n"
+}
+
+/// Prints an answer and ends as `code` says, or fails where it is lost. A reader that has read
+/// enough, as `head` does, is no failure.
+fn say(answer: &str, code: ExitCode) -> ExitCode {
+    let mut out = std::io::stdout();
+    match out.write_all(answer.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            eprintln!("system-manager: {e}");
+            ExitCode::FAILURE
+        }
+        _ => code,
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,6 +61,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
             "connector" => command = Some("connector"),
             "check" => command = Some("check"),
             "notify" => command = Some("notify"),
+            "report" => command = Some("report"),
             page => match PAGES.into_iter().find(|known| known.id() == page) {
                 Some(known) => target = Some(known),
                 None => return Err(format!("unknown argument {page}")),
@@ -88,13 +102,10 @@ pub fn main() -> ExitCode {
         return run::sudo::renew(parent, Duration::from_secs(every));
     }
     let (window, target, command, only_new) = match parse(args) {
-        Ok(Ask::Help) => {
-            print!("{}", help());
-            return ExitCode::SUCCESS;
-        }
+        Ok(Ask::Help) => return say(&help(), ExitCode::SUCCESS),
         Ok(Ask::Version) => {
-            println!("system-manager {}", crate::version());
-            return ExitCode::SUCCESS;
+            let version = format!("system-manager {}\n", crate::version());
+            return say(&version, ExitCode::SUCCESS);
         }
         Ok(Ask::Start {
             window,
@@ -136,6 +147,7 @@ pub fn main() -> ExitCode {
         crate::version(),
         std::env::args().skip(1).collect::<Vec<_>>()
     );
+    crate::info!("{}", environment());
     // The connector sees its run to the end first.
     if command.is_some_and(|command| command != "connector") {
         end_on_signals();
@@ -145,12 +157,13 @@ pub fn main() -> ExitCode {
         Some("connector") => crate::connector::run(),
         Some("check") => check(),
         Some("notify") => notify(only_new),
+        Some("report") => report(),
         _ => {
             let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let result = if window || !terminal {
-                crate::window::run(target)
+                crate::ui::window::run(target)
             } else {
-                crate::term::run(target)
+                crate::ui::term::run(target)
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,
@@ -229,19 +242,65 @@ fn setup() -> Result<(Settings, Features), Failure> {
     Ok((settings, features))
 }
 
+/// What a bug may depend on besides the version, a line each for the system and the settings.
+fn environment() -> String {
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let mut line = format!("kernel {}", kernel.trim_end());
+    for name in [
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "TERM",
+        "LC_ALL",
+        "LC_MESSAGES",
+        "LANG",
+    ] {
+        if let Ok(value) = std::env::var(name) {
+            line += &format!(" {name}={value}");
+        }
+    }
+    // The hidden messages are the person's journal.
+    let settings = Settings {
+        hidden_log: Vec::new(),
+        ..Settings::load().0
+    };
+    let settings = serde_json::to_string(&settings).unwrap_or_default();
+    format!("{line}\nsettings {settings}")
+}
+
+/// How much of the log a report holds.
+const REPORT: usize = 2000;
+
+fn report() -> ExitCode {
+    let path = crate::paths::report();
+    let written = crate::log::recent(&crate::paths::log(), REPORT)
+        .and_then(|text| crate::paths::replace(&path, text.as_bytes()));
+    match written {
+        Ok(()) => {
+            let project = env!("CARGO_PKG_REPOSITORY");
+            let answer = format!("report: {}\nsend to: {project}/issues\n", path.display());
+            say(&answer, ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            crate::error!("report: {e}");
+            eprintln!("system-manager: report: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn init() -> ExitCode {
     let applied =
         setup().and_then(|(settings, features)| crate::integration::apply(&settings, &features));
     match applied {
         Ok(a) => {
             let on = |b: bool| if b { "on" } else { "off" };
-            println!(
-                "app menu entry: {}\nupdate notification: {}\nupdate indicator: {}",
+            let answer = format!(
+                "app menu entry: {}\nupdate notification: {}\nupdate indicator: {}\n",
                 on(a.entry),
                 a.timer,
                 on(a.indicator)
             );
-            ExitCode::SUCCESS
+            say(&answer, ExitCode::SUCCESS)
         }
         Err(f) => {
             eprintln!("system-manager: {}: {}", f.headline(), f.detail);
@@ -272,7 +331,12 @@ fn pending(features: &Features) -> Result<Pending, Failure> {
 fn check() -> ExitCode {
     match setup().and_then(|(_, features)| pending(&features)) {
         Ok(p) => {
-            print!("{}", updates::checkupdates_format(&p.updates));
+            let code = match (p.updates.is_empty(), p.failed.is_empty()) {
+                (false, _) => ExitCode::SUCCESS,
+                (true, true) => ExitCode::from(2),
+                (true, false) => ExitCode::FAILURE,
+            };
+            let code = say(&updates::checkupdates_format(&p.updates), code);
             for source in &p.failed {
                 let name = match source {
                     Source::Repo => "repositories",
@@ -281,11 +345,7 @@ fn check() -> ExitCode {
                 };
                 eprintln!("system-manager: {name} not checked");
             }
-            match (p.updates.is_empty(), p.failed.is_empty()) {
-                (false, _) => ExitCode::SUCCESS,
-                (true, true) => ExitCode::from(2),
-                (true, false) => ExitCode::FAILURE,
-            }
+            code
         }
         Err(f) => {
             eprintln!("system-manager: {}: {}", f.headline(), f.detail);
@@ -296,8 +356,10 @@ fn check() -> ExitCode {
 
 fn notify(only_new: bool) -> ExitCode {
     let read = setup().and_then(|(settings, features)| Ok((settings, pending(&features)?)));
-    let shown = read
-        .and_then(|(settings, pending)| crate::integration::notify(&settings, pending, only_new));
+    let page = crate::ui::window::can_open().then(|| Target::Upgrade.id());
+    let shown = read.and_then(|(settings, pending)| {
+        crate::integration::notify(&settings, pending, only_new, page)
+    });
     match shown {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {

@@ -73,8 +73,46 @@ pub enum Notice {
     Standing,
 }
 
-const ICON: &[u8] = include_bytes!("../../assets/icons/desktop-icon.svg");
-const SYMBOLIC: &[u8] = include_bytes!("../../assets/icons/desktop-icon-symbolic.svg");
+/// How often updates are announced.
+pub struct Interval {
+    pub name: &'static str,
+    pub label: &'static str,
+    /// The time between two, which a notification waits for an answer.
+    pub hours: u64,
+    /// The same as systemd reads it, none without a timer.
+    timer: Option<&'static str>,
+}
+
+/// The intervals, `off` for never. The first is the default.
+pub const INTERVALS: [Interval; 4] = [
+    Interval {
+        name: "hourly",
+        label: "every hour",
+        hours: 1,
+        timer: Some("1h"),
+    },
+    Interval {
+        name: "daily",
+        label: "every day",
+        hours: 24,
+        timer: Some("1d"),
+    },
+    Interval {
+        name: "weekly",
+        label: "every week",
+        hours: 7 * 24,
+        timer: Some("1w"),
+    },
+    Interval {
+        name: "off",
+        label: "off",
+        hours: 1,
+        timer: None,
+    },
+];
+
+const ICON: &[u8] = include_bytes!("../assets/icons/desktop-icon.svg");
+const SYMBOLIC: &[u8] = include_bytes!("../assets/icons/desktop-icon-symbolic.svg");
 /// Notifications show the Arch Linux mark of the package filesystem, the menu entry its own
 /// icon.
 const LOGO: &str = "/usr/share/pixmaps/archlinux-logo.svg";
@@ -151,12 +189,9 @@ fn apply(cx: &mut Cx, args: &[String]) -> Result {
     if program.contains(['"', '\\', '`', '$', '%']) {
         return exit(10);
     }
-    let every = match arg(args, 2)? {
-        "hourly" => Some("1h"),
-        "daily" => Some("1d"),
-        "weekly" => Some("1w"),
-        "off" => None,
-        other => return unknown(other),
+    let every = arg(args, 2)?;
+    let Some(every) = INTERVALS.iter().find(|interval| interval.name == every) else {
+        return unknown(every);
     };
     let on = |index| match arg(args, index)? {
         "on" => Ok(true),
@@ -167,7 +202,7 @@ fn apply(cx: &mut Cx, args: &[String]) -> Result {
     let data = base("XDG_DATA_HOME", "/.local/share")?;
     let config = base("XDG_CONFIG_HOME", "/.config")?;
     menu_entry(&data, program, entry)?;
-    timer(cx, &under(&config, "/systemd/user"), program, every)?;
+    timer(cx, &under(&config, "/systemd/user"), program, every.timer)?;
     if indicator {
         point_indicator(cx, program)?;
     }

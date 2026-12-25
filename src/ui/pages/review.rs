@@ -8,11 +8,12 @@ use crate::data::aur;
 use crate::i18n::{t, tf};
 use crate::ops::{self, upgrade::REVIEWED};
 use crate::run::{self, Failure, query, query_bytes};
-use crate::ui::detail::{Act, Block, Detail, Span, failure, loaded};
+use crate::ui::detail::{Act, Block, Detail, failure, loaded};
 use crate::ui::draw::{cut, put};
 use crate::ui::editor::Editor;
 use crate::ui::fetch::Task;
 use crate::ui::list::{List, NoYes, Picked, Row};
+use crate::ui::signs::Span;
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone, highlight, icon};
 
 /// What a build takes: the packages asked for, every base it builds, the dependencies neither a
@@ -630,7 +631,15 @@ mod tests {
     fn context(tx: SyncSender<Msg>, reloads: u64) -> Ctx {
         let (settings, state) = (Settings::default(), State::default());
         let wake = std::sync::Arc::new(|| {});
-        let mut ctx = Ctx::new(tx, wake, settings, None, state, crate::theme::all(), false);
+        let mut ctx = Ctx::new(
+            tx,
+            wake,
+            settings,
+            None,
+            state,
+            crate::ui::theme::all(),
+            false,
+        );
         ctx.generation = reloads;
         ctx
     }
