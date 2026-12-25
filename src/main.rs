@@ -3,6 +3,7 @@
 mod cli;
 mod connector;
 mod data;
+mod files;
 mod i18n;
 mod integration;
 mod log;

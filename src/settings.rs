@@ -241,7 +241,7 @@ impl Settings {
     }
 
     fn update_at(path: &Path, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let _held = crate::paths::hold(path);
+        let _held = crate::files::hold(path);
         let mut settings = Settings::load_from(path)?;
         change(&mut settings);
         let yaml = serde_saphyr::to_string(&settings).map_err(|e| e.to_string())?;
@@ -250,7 +250,7 @@ impl Settings {
         } else {
             yaml
         };
-        crate::paths::write_atomic(path, yaml.as_bytes()).map_err(|e| e.to_string())
+        crate::files::write_atomic(path, yaml.as_bytes()).map_err(|e| e.to_string())
     }
 }
 

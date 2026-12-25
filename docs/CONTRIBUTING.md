@@ -15,7 +15,7 @@ sudo pacman -S --needed git make
 | `make deps` | Installs the packages of the targets below |
 | `make run` | Starts the interface against a throwaway `target/home` |
 | `make lint` | Checks formatting, clippy and shellcheck |
-| `make pot` | Collects the texts for the translators in `src/po/system-manager.pot` |
+| `make pot` | Collects the texts for the translators in `po/system-manager.pot` |
 | `make test` | Checks the operations against stand-ins, the translations against the texts |
 | `make build` | Builds the release binary |
 | `make package VERSION=<tag>` | Builds the AUR package of the pushed tag that is checked out, in `dist/aur` |
@@ -35,12 +35,13 @@ sudo pacman -S --needed git make
 | `src/ops/aur.rs`, `src/ops/sudo.rs` | AUR builds and the password, shared by the areas |
 | `src/run/` | Runs an operation as a query or on a terminal |
 | `src/data/` | Types of the answers, parsers of longer program output |
-| `src/ui/` | Interface |
+| `src/ui/` | Interface: its pages in `pages/`, what they are built from in `widgets/` |
 | `src/connector/` | Interface for other programs on the session bus |
-| `tests/cli.rs` | Command line against a throwaway home |
-| `tests/ops/` | Operations against stand-ins for what they start, a file per area, the connector on a bus of its own |
-| `src/assets/` | Fonts, icons, themes and the service file of the connector |
-| `src/po/` | Texts for the translators and the translations, English is in the code |
+| `tests/integration/cli.rs` | Command line against a throwaway home |
+| `tests/integration/connector.rs` | Connector on a bus of its own |
+| `tests/integration/<area>.rs` | Operations against stand-ins for what they start |
+| `assets/` | Fonts, icons, themes and the service file of the connector |
+| `po/` | Texts for the translators and the translations, English is in the code |
 | `aur/PKGBUILD` | AUR package |
 
 An operation reads single lines itself. What parses more goes beside its type in `src/data/`, tested against real output.
@@ -49,8 +50,8 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 1. A function in `src/ops/<area>.rs` and its `Operation` in `AREA`, at least name and title. A new area is a module with an `AREA`, listed in `AREAS` of `src/ops/mod.rs`
 2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
-3. Its texts: run `make pot`, then translate them in `src/po/de.po`
-4. Its test in `tests/ops/<area>.rs`
+3. Its texts: run `make pot`, then translate them in `po/de.po`
+4. Its test in `tests/integration/<area>.rs`, a new file listed in `main.rs` beside it
 5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, and its row in the **[➜ Reference](REFERENCE.md#connector)**
 
 `make test` fails until `make pot` has collected every text. A text without a translation shows in English. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
@@ -59,7 +60,7 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 ### A New Language
 
-1. Its translation of `src/po/system-manager.pot` as `src/po/<code>.po`
+1. Its translation of `po/system-manager.pot` as `po/<code>.po`
 2. Its line in `LANGUAGES` of `src/i18n.rs`, with the form a number takes as in `Plural-Forms` of the file
 3. Its code under `language` in the **[➜ Reference](REFERENCE.md#settings)**
 

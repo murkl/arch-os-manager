@@ -9,10 +9,10 @@ use crate::data::services::Service;
 use crate::i18n::{t, tf};
 use crate::ops;
 use crate::run::query;
-use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::fetch::Fetch;
 use crate::ui::icon;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
+use crate::ui::widgets::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn id(s: &Service) -> String {

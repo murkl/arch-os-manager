@@ -2,8 +2,8 @@
 
 use ratatui::buffer::Buffer;
 
-use super::draw::{put, width};
-use super::{Ctx, Key, Tone};
+use crate::ui::draw::{put, width};
+use crate::ui::{Ctx, Key, Tone};
 
 #[derive(Default)]
 pub struct Input {

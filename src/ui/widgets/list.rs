@@ -7,10 +7,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
-use super::draw::{card, cut, cut_front, put, width, wrap};
 use super::input::Input;
-use super::{Ctx, Does, Key, Nav, Tone};
 use crate::i18n::t;
+use crate::ui::draw::{card, cut, cut_front, put, width, wrap};
+use crate::ui::{Ctx, Does, Key, Nav, Tone};
 
 /// What stands in the column before a label: every row has it, so labels line up on every page.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -28,7 +28,7 @@ pub enum Lead {
 
 impl Lead {
     /// Whether anything is drawn for it: an icon only where the font has icons.
-    pub fn shows(self, s: &super::Style) -> bool {
+    pub fn shows(self, s: &crate::ui::Style) -> bool {
         match self {
             Lead::None => false,
             Lead::Icon(..) => s.glyphs.icons,
@@ -574,7 +574,7 @@ impl<I: Clone + Ord> List<I> {
         }
         self.offset = self.offset.min(lines.len().saturating_sub(height.max(1)));
         let rows = Rect::new(area.x, y, area.width, height as u16);
-        super::draw::scrollbar(buf, rows, lines.len(), self.offset, ctx);
+        crate::ui::draw::scrollbar(buf, rows, lines.len(), self.offset, ctx);
         for (n, line) in lines.iter().skip(self.offset).take(height).enumerate() {
             let ly = y + n as u16;
             let i = match line {

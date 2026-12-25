@@ -15,11 +15,11 @@ use crate::ops::pacnew::diff_tool_names;
 use crate::run::{self, Failure};
 use crate::settings::{OUTPUT, STATUS, Settings, flipped};
 use crate::target::{SETTINGS, Target, commands};
-use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
 use crate::ui::icon;
-use crate::ui::list::{Lead, List, Picked, Row, draw_row};
+use crate::ui::widgets::detail::{Block, Detail};
+use crate::ui::widgets::list::{Lead, List, Picked, Row, draw_row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Style, Tone};
 
 pub struct SettingsPage {
@@ -422,7 +422,7 @@ pub fn choice(target: Target, ctx: &mut Ctx) -> Box<dyn Page> {
             match r.id.as_deref() == Some(current.as_str()) {
                 true if ctx.style.glyphs.icons => r.icon(crate::ui::icon::CHECK, Tone::Accent),
                 true => Row {
-                    lead: crate::ui::list::Lead::Mark,
+                    lead: crate::ui::widgets::list::Lead::Mark,
                     ..r
                 },
                 false => r.icon("", Tone::Accent),

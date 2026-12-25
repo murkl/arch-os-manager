@@ -1,8 +1,9 @@
-//! Operations as the program runs them, out of reach of the system: every program that would
-//! change it is a stand-in that notes how it was called.
+//! The program from outside, out of reach of the system: every program that would change it is a
+//! stand-in that notes how it was called.
 
 mod aur;
 mod cleanup;
+mod cli;
 mod connector;
 mod desktop;
 mod exec;

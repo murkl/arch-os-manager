@@ -1,0 +1,83 @@
+//! How a file is replaced whole and held while it changes.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+
+/// As `replace`, but a link, as dotfiles keep settings, is written through.
+pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    let real = fs::canonicalize(path);
+    replace(real.as_deref().unwrap_or(path), content)
+}
+
+/// Writes beside the target and renames over it, so a crash never leaves half a file. The copy
+/// is named by the process: the window and the timer may write the same file at once.
+pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("{}.new", std::process::id()));
+    let written = File::create(&tmp)
+        .and_then(|mut f| f.write_all(content).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The lock beside a file, held exclusively until it is dropped. Without one, as on a folder that
+/// cannot be written, the update goes ahead unguarded.
+pub fn hold(path: &Path) -> Option<File> {
+    let lock = path.with_extension("lock");
+    if let Some(dir) = lock.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
+        .ok()?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .inspect_err(|e| crate::warn!("{}: {e}", lock.display()))
+        .ok()?;
+    Some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_atomic_write_replaces_the_file_and_leaves_nothing_beside_it() {
+        let dir = std::env::temp_dir().join(format!("sm-atomic-{}", std::process::id()));
+        let path = dir.join("state.yaml");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A folder in the way: the copy is written, the rename refused.
+        std::fs::create_dir_all(dir.join("taken/inside")).unwrap();
+        assert!(write_atomic(&dir.join("taken"), b"x").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_atomic_write_through_a_link_keeps_the_link() {
+        let dir = std::env::temp_dir().join(format!("sm-atomic-link-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        let (real, link) = (
+            dir.join("dotfiles/settings.yaml"),
+            dir.join("settings.yaml"),
+        );
+        std::fs::write(&real, "one").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, b"two").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"two");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

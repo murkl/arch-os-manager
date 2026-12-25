@@ -1,7 +1,7 @@
 //! What a target shows and opens in the interface.
 
-use super::list::Row;
 use super::pages;
+use super::widgets::list::Row;
 use super::{Ctx, Page, Tone};
 use crate::ops;
 use crate::target::{Level, Target};

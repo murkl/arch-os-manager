@@ -7,9 +7,9 @@ use super::run::{Builds, Job, start};
 use crate::i18n::{t, tf};
 use crate::ops;
 use crate::ops::features::{self, Status};
-use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::icon;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
+use crate::ui::widgets::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn status(s: &Status) -> (String, Tone) {

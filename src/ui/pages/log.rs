@@ -5,9 +5,9 @@ use ratatui::layout::Rect;
 
 use crate::data::journal::Entry;
 use crate::i18n::{t, tf};
-use crate::ui::detail::{Act, Block, Detail, done, loaded, show};
 use crate::ui::icon;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, loaded, show};
+use crate::ui::widgets::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn hide(message: &str, ctx: &mut Ctx) {

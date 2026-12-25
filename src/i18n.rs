@@ -1,4 +1,4 @@
-//! English source strings, their translations from `src/po/`.
+//! English source strings, their translations from `po/`.
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -6,7 +6,7 @@ use std::mem::take;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// What a language brings: a line in `LANGUAGES` and its file in `src/po/`.
+/// What a language brings: a line in `LANGUAGES` and its file in `po/`.
 struct Language {
     code: &'static str,
     /// Its own name, so it can be found without reading the current one.
@@ -20,7 +20,7 @@ struct Language {
 /// The first is the one in the code, which has no file.
 static LANGUAGES: [Language; 2] = [
     language("en", "English", "", |n| usize::from(n != 1)),
-    language("de", "Deutsch", include_str!("po/de.po"), |n| {
+    language("de", "Deutsch", include_str!("../po/de.po"), |n| {
         usize::from(n != 1)
     }),
 ];
@@ -409,7 +409,7 @@ fn used() -> Vec<(String, Option<String>)> {
 mod catalog {
     use super::*;
 
-    const TEMPLATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/po/system-manager.pot");
+    const TEMPLATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/po/system-manager.pot");
 
     /// A string the way gettext writes it, a line of its own for each line of the text.
     fn quoted(text: &str) -> String {

@@ -6,9 +6,9 @@ use ratatui::layout::Rect;
 use crate::data::news::{Block as Html, Item, blocks};
 use crate::i18n::t;
 use crate::state::State;
-use crate::ui::detail::{Act, Block, Detail, loaded};
 use crate::ui::icon;
-use crate::ui::list::{Lead, List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
+use crate::ui::widgets::list::{Lead, List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub fn unread(ctx: &Ctx) -> usize {

@@ -2,15 +2,10 @@
 
 mod app;
 mod ctx;
-mod detail;
 mod draw;
-mod editor;
 mod fetch;
-mod gauge;
 mod highlight;
 pub(crate) mod icon;
-mod input;
-mod list;
 mod logo;
 mod pages;
 mod raster;
@@ -19,6 +14,7 @@ mod style;
 mod target;
 pub(crate) mod term;
 pub(crate) mod theme;
+mod widgets;
 pub(crate) mod window;
 
 pub use app::App;

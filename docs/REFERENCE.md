@@ -216,7 +216,7 @@ colors:
 | `accent` | Cursor, title, progress, pending updates |
 | `success`, `warning`, `error` | States |
 
-The built-in themes in [`src/assets/themes/`](../src/assets/themes) meet WCAG AA. Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
+The built-in themes in [`assets/themes/`](../assets/themes) meet WCAG AA. Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
 
 ## Connector
 

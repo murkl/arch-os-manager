@@ -7,9 +7,9 @@ use super::run::{Job, start};
 use crate::i18n::{t, tf};
 use crate::ops;
 use crate::run::query_bytes;
-use crate::ui::detail::{Act, Block, Detail, done, failure, loaded, recheck, show};
 use crate::ui::fetch::Fetch;
-use crate::ui::list::{List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, loaded, recheck, show};
+use crate::ui::widgets::list::{List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct PacnewPage {
