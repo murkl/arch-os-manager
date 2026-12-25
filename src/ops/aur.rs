@@ -45,7 +45,8 @@ fn as_stored(empty: &str) -> [String; 3] {
 /// The files of an AUR package as git stores them, at the commit given, else the last, in the
 /// folder of `work` it returns, None where git did not get them. Neither its .gitattributes nor
 /// this user's git config hides or changes one, as they would in cgit's archive or a plain
-/// clone.
+/// clone. The AUR serves a commit under the address of every package, so one given is taken
+/// from the history of this one.
 pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String> {
     if !names(base) {
         return None;
@@ -58,13 +59,16 @@ pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String
         format!("{dir}/{base}"),
     );
     let as_stored = as_stored(&empty);
+    let as_stored = as_stored.iter().map(String::as_str);
     let detached = ["-c", "advice.detachedHead=false"];
-    let revision = if commit.is_empty() { "HEAD" } else { commit };
-    let shallow = ["clone", "--quiet", "--depth", "1", "--revision", revision];
-    let git = GIT.into_iter().chain(as_stored.iter().map(String::as_str));
+    let what: &[&str] = match commit {
+        "" => &["--depth", "1", "--revision", "HEAD"],
+        _ => &["--no-checkout"],
+    };
+    let git = GIT.into_iter().chain(as_stored.clone()).chain(detached);
     let git = git
-        .chain(detached)
-        .chain(shallow)
+        .chain(["clone", "--quiet"])
+        .chain(what.iter().copied())
         .chain([&*source, &*folder]);
     let log = work.file(".clone");
     let ran = File::create(&log).and_then(|said| {
@@ -72,7 +76,12 @@ pub fn clone(cx: &Cx, work: &Scratch, base: &str, commit: &str) -> Option<String
         Ok(git.ok())
     });
     match ran {
-        Ok(true) => return Some(folder),
+        Ok(true) if commit.is_empty() => return Some(folder),
+        Ok(true) => {
+            let git = [UNSET, "git", "-C", &folder].into_iter().chain(as_stored);
+            let reset = ["reset", "--quiet", "--hard", commit];
+            return cx.cmd("env", git.chain(reset)).ok().then_some(folder);
+        }
         Ok(false) => {
             let said = std::fs::read(&log).unwrap_or_default();
             let _ = std::io::stderr().write_all(&said);

@@ -320,9 +320,17 @@ fn reflector_ranks_by_speed_unless_its_configuration_changed() {
 }
 
 /// How git is called for the files of the helper `paru`, as stored at a commit.
-fn helper_cloned(work: &str, commit: &str) -> String {
+fn helper_cloned(work: &str, commit: &str) -> Vec<String> {
     let head = cloned(work, EMPTY_TREE).replace("foo", "paru");
-    head.replace("--revision HEAD", &format!("--revision {commit}"))
+    if commit == "HEAD" {
+        return vec![head];
+    }
+    let checked_out = format!(
+        "env GIT_CONFIG_GLOBAL=/dev/null git -C {work}/paru --attr-source={EMPTY_TREE} \
+         -c core.attributesFile=/dev/null reset --quiet --hard {commit}"
+    );
+    let whole = head.replace("--depth 1 --revision HEAD", "--no-checkout");
+    vec![whole, checked_out]
 }
 
 /// makepkg that notes where it runs and what it finds, then shows the PKGBUILD it would build.
@@ -351,14 +359,17 @@ fn a_helper_is_built_from_the_commit_shown() {
     let env = with(&hostile, TRACED);
     let install = |args: &[&str]| sandbox.op_of("features install", args, &env);
     let calls = |commit: &str, pins: &str| {
-        [
+        let mut calls = vec![
             "pacman -Qu".to_string(),
             "sudo pacman -S --needed base-devel".to_string(),
             format!("git -C {work} hash-object -t tree /dev/null"),
-            helper_cloned(&work, commit),
+        ];
+        calls.extend(helper_cloned(&work, commit));
+        calls.extend([
             "makepkg --force --syncdeps --install --rmdeps --noconfirm".to_string(),
             format!("in paru, auth none, pins {pins}"),
-        ]
+        ]);
+        calls
     };
 
     let latest = install(&["paru"]);
@@ -389,7 +400,7 @@ fn a_helper_is_built_from_the_commit_shown() {
     let traced = |calls: &[String]| -> Vec<String> {
         calls.iter().map(|call| format!("cmd\t{call}")).collect()
     };
-    assert_eq!(pinned.events, traced(&pinned.calls[..5]));
+    assert_eq!(pinned.events, traced(&pinned.calls[..6]));
     assert_eq!(sandbox.tree(), []);
 
     let edited = install(&[
@@ -481,6 +492,34 @@ fn a_helper_is_built_from_the_commit_shown() {
     assert_eq!(sandbox.tree(), []);
 }
 
+/// The AUR keeps the commits of all packages in one store and serves each under every address.
+#[test]
+fn a_helper_is_never_built_from_a_commit_of_another_package() {
+    let mut sandbox = Sandbox::new("features-foreign");
+    let hostile = aur_package(
+        &mut sandbox,
+        r#"echo own >PKGBUILD
+        commit
+        echo foreign >PKGBUILD
+        commit
+        git tag foreign
+        git reset --quiet --hard HEAD~
+        ln -s foo.git ../paru.git"#,
+    );
+    let foreign = commit_of(&sandbox, "foreign");
+    let refs = sandbox.dir.join("aur/foo.git/.git/refs/tags/foreign");
+    std::fs::remove_file(refs).unwrap();
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("makepkg", BUILDS);
+    up_to_date(&sandbox, "exit 1");
+    let args = ["--pin", "paru", &foreign, "", "paru"];
+    let refused = sandbox.op_of("features install", &args, &with(&hostile, &[]));
+    assert_eq!((refused.code, &*refused.out), (Some(10), ""));
+    assert!(refused.err.contains(&foreign), "{}", refused.err);
+    assert!(!refused.calls.iter().any(|c| c.starts_with("makepkg")));
+    assert_eq!(sandbox.tree(), []);
+}
+
 /// `install` of coreutils puts a file in the place of a link, and so does the program.
 #[test]
 fn an_edited_pkgbuild_takes_the_place_of_a_link() {
@@ -510,21 +549,21 @@ fn an_edited_pkgbuild_takes_the_place_of_a_link() {
     );
     assert_eq!(sandbox.tree(), kept);
     let pins = "in paru, auth none, pins ";
-    assert_eq!(built.calls.len(), 6, "{:?}", built.calls);
+    assert_eq!(built.calls.len(), 7, "{:?}", built.calls);
     assert_eq!(
         built.calls[..2],
         ["pacman -Qu", "sudo pacman -S --needed base-devel"]
     );
     assert!(
-        built.calls[3].contains(&format!(" --revision {shown} ")),
+        built.calls[4].ends_with(&format!(" --hard {shown}")),
         "{}",
-        built.calls[3]
+        built.calls[4]
     );
     assert_eq!(
-        built.calls[4],
+        built.calls[5],
         "makepkg --force --syncdeps --install --rmdeps --noconfirm"
     );
-    assert!(built.calls[5].starts_with(pins) && built.calls[5].ends_with("/pins"));
+    assert!(built.calls[6].starts_with(pins) && built.calls[6].ends_with("/pins"));
     let edited = built.calls;
     // Without an edit the link is built as it came.
     let linked = ["--pin", "paru", &shown, "", "paru"];

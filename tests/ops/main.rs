@@ -385,6 +385,7 @@ fn aur_package(sandbox: &mut Sandbox, commands: &str) -> Vec<(&'static str, Stri
     let local = r#"[ "$4" = GIT_ALLOW_PROTOCOL=https ] || exit 1
         PATH=/usr/bin exec /usr/bin/env GIT_ALLOW_PROTOCOL=file "${@:5}""#;
     sandbox.stand_in("timeout", local);
+    sandbox.stand_in("env", r#"PATH=/usr/bin exec /usr/bin/env "$@""#);
     sandbox.cwd = Some(aur.join("broken"));
     let aur = aur.display().to_string();
     vec![
