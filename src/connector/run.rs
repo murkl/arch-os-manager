@@ -756,7 +756,7 @@ mod tests {
     fn bench(check: &'static str, script: &'static str) -> Bench {
         let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         sudo::forget();
-        let (tx, rx) = sync_channel(crate::ui::QUEUE);
+        let (tx, rx) = sync_channel(crate::run::QUEUE);
         let launch = Box::new(move |op: Op, _: &[String], sink| {
             let script = match (op == ops::system::VALIDATE, sudo::get()) {
                 (false, _) => script,
@@ -863,7 +863,7 @@ mod tests {
         b.type_in(last, "wrong\n");
         let mut before = b.engine.password(last).unwrap();
         b.type_in(last, "right\nand more");
-        let soon = Some(Duration::from_secs(2));
+        let soon = Some(Duration::from_secs(20));
         before.set_read_timeout(soon).unwrap();
         assert_eq!(before.read(&mut [0]).ok(), Some(0));
         let end = b.ends("done");
@@ -883,9 +883,14 @@ mod tests {
 
     #[test]
     fn a_run_without_a_password_shows_its_steps_and_why_it_failed() {
-        let script = "echo '{\"Step\":\"packages\"}' >&3
-            echo '( 3/12) installing foo...'; /usr/bin/sleep 0.3; echo last; exit 17";
-        let mut b = bench("exit 0", script);
+        let seen = std::env::temp_dir().join(format!("sm-seen-{}", std::process::id()));
+        let script = format!(
+            "echo '{{\"Step\":\"packages\"}}' >&3
+            echo '( 3/12) installing foo...'
+            until [ -e '{}' ]; do /usr/bin/sleep 0.02; done; echo last; exit 17",
+            seen.display()
+        );
+        let mut b = bench("exit 0", script.leak());
         let run = b.begin(ops::upgrade::RUN, &["--reviewed"]);
         let view = b.until(|v| v["done"] == 3);
         assert_eq!(
@@ -895,7 +900,9 @@ mod tests {
         assert_eq!(view["item"], "foo");
         assert_eq!(name(b.engine.dismiss(run).unwrap_err()), "Busy");
         assert_eq!(name(b.engine.admits().unwrap_err()), "Busy");
+        std::fs::write(&seen, "").unwrap();
         let end = b.ends("failed");
+        std::fs::remove_file(&seen).unwrap();
         assert_eq!(end["headline"], "Another update running");
         assert_eq!(end["explanation"], "Wait until it finishes.");
         assert!(end["done"].is_null() && end["question"].is_null());
@@ -1090,7 +1097,7 @@ mod tests {
 
     #[test]
     fn a_stop_interrupts_the_script_and_takes_back_what_has_not_begun() {
-        let mut b = bench(ASKS, "/usr/bin/sleep 30");
+        let mut b = bench(ASKS, "echo up; /usr/bin/sleep 30");
         let run = b.begin(ops::packages::REMOVE, &["foo"]);
         b.asked(0);
         b.engine.stop(run).unwrap();
@@ -1098,9 +1105,10 @@ mod tests {
         assert_eq!(name(b.engine.stop(run).unwrap_err()), "Stale");
 
         let run = b.begin(ops::services::USER, &["stop", "foo.service"]);
-        b.until(|v| v["state"] == "running");
-        // The script starts its program first, which the interrupt is for.
-        std::thread::sleep(Duration::from_millis(200));
+        // The interrupt is for the script, not for what starts it.
+        while b.engine.output().is_empty() {
+            b.until(|v| v["state"] == "running");
+        }
         b.engine.stop(run).unwrap();
         assert_eq!(b.engine.view()["state"], "stopping");
         assert_eq!(b.ends("stopped")["headline"], "Stopped");

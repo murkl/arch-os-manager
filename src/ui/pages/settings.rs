@@ -14,12 +14,12 @@ use crate::ops::desktop::INTERVALS;
 use crate::ops::pacnew::diff_tool_names;
 use crate::run::{self, Failure};
 use crate::settings::{OUTPUT, STATUS, Settings, flipped};
+use crate::target::{SETTINGS, Target, commands};
 use crate::ui::detail::{Block, Detail};
 use crate::ui::draw::{cut, put};
 use crate::ui::fetch::Task;
 use crate::ui::icon;
 use crate::ui::list::{Lead, List, Picked, Row, draw_row};
-use crate::ui::target::{SETTINGS, Target};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Style, Tone};
 
 pub struct SettingsPage {
@@ -576,7 +576,7 @@ impl Page for AboutPage {
             .map(|(icon, p)| Block::Note(lead(icon), paths::shown(&p), Tone::Normal)),
         );
         // The command line as --help prints it.
-        let (title, rows) = crate::ui::commands();
+        let (title, rows) = commands();
         body.extend([Block::Blank, Block::Heading(title.into())]);
         body.extend(
             rows.into_iter()

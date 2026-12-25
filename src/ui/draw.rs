@@ -490,7 +490,7 @@ mod tests {
             shown.contains("choose") && shown.contains("Copied"),
             "{shown}"
         );
-        ctx.copied = std::time::Instant::now().checked_sub(crate::ui::NOTICE);
+        ctx.copied = std::time::Instant::now().checked_sub(crate::ui::ctx::NOTICE);
         assert!(!footer(&ctx).contains("Copied"));
     }
 

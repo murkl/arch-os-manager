@@ -1,11 +1,10 @@
 //! The connector as other programs reach it: the service file, a bus of its own and stand-ins
 //! for what it runs.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, ExitStatus};
 
 use dbus::arg::{AppendAll, ArgType, PropMap, ReadAll, RefArg, Variant};
 use dbus::blocking::Connection;
@@ -17,7 +16,6 @@ use super::*;
 const NAME: &str = "io.github.murkl.SystemManager1";
 const PATH: &str = "/io/github/murkl/SystemManager1";
 const SERVICE: &str = include_str!("../../src/assets/io.github.murkl.SystemManager1.service");
-const LONG: Duration = Duration::from_secs(20);
 
 /// sudo that goes once the password was `right`, asks three times and hands what it runs to
 /// `runs`, a program of the sandbox.
@@ -90,26 +88,27 @@ impl Bus {
             assert!(chown.args(["-R", &owner, &dir]).status().unwrap().success());
             daemon.uid(NOBODY).gid(NOBODY);
         }
-        let daemon = daemon
+        let mut daemon = daemon
             .arg(format!("--config-file={}", config.display()))
-            .arg("--nofork")
+            .args(["--nofork", "--print-address"])
             .env_clear()
             .env("PATH", sandbox.path("bin"))
             .env("HOME", sandbox.path("home"))
             .env("XDG_RUNTIME_DIR", sandbox.path("runtime"))
             .env("TMPDIR", sandbox.path("tmp"))
             .env("LC_ALL", "C.UTF-8")
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let since = Instant::now();
-        while !sandbox.dir.join("bus").exists() {
-            assert!(since.elapsed() < LONG, "no bus");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // The address comes once the bus listens, the socket is there before.
+        let mut address = String::new();
+        let mut out = BufReader::new(daemon.stdout.as_mut().unwrap());
+        out.read_line(&mut address).unwrap();
+        assert!(address.starts_with("unix:"), "no bus");
         Bus {
             daemon,
-            address: format!("unix:path={dir}/bus"),
+            address: address.trim_end().to_string(),
             sandbox,
         }
     }
@@ -128,6 +127,11 @@ impl Bus {
     fn calls(&self) -> Vec<String> {
         let calls = std::fs::read_to_string(self.sandbox.path("calls")).unwrap_or_default();
         calls.lines().map(settled).collect()
+    }
+
+    /// Whether a stand-in was called with a line that starts like this.
+    fn called(&self, start: &str) -> bool {
+        self.calls().iter().any(|call| call.starts_with(start))
     }
 
     /// The process of the service.
@@ -258,20 +262,21 @@ fn monitored(bus: &Bus) -> impl FnOnce() -> String + use<> {
         .unwrap();
     let watch = std::thread::spawn(move || {
         let mut seen = String::new();
-        // The bus ends with the test, and the monitor with it.
-        while let Ok(message) = client
-            .0
-            .channel()
-            .blocking_pop_message(Duration::from_secs(60))
-        {
-            let Some(message) = message else { break };
-            seen += &format!("{:?}", message.member());
-            let mut args = message.iter_init();
-            while let Some(arg) = args.get_refarg() {
-                if arg.arg_type() != ArgType::UnixFd {
-                    seen += &format!("{arg:?}");
+        let channel = client.0.channel();
+        // The bus ends with the test, and the monitor with it: once what came last is read. A
+        // message that is there in part only is none yet.
+        let mut open = true;
+        while open {
+            open = channel.read_write(Some(LONG)).is_ok();
+            while let Some(message) = channel.pop_message() {
+                seen += &format!("{:?}", message.member());
+                let mut args = message.iter_init();
+                while let Some(arg) = args.get_refarg() {
+                    if arg.arg_type() != ArgType::UnixFd {
+                        seen += &format!("{arg:?}");
+                    }
+                    args.next();
                 }
-                args.next();
             }
         }
         seen
@@ -290,11 +295,7 @@ fn alive(pid: u32) -> bool {
 }
 
 fn ends(pid: u32) {
-    let since = Instant::now();
-    while alive(pid) {
-        assert!(since.elapsed() < LONG, "{pid} goes on");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the end of the service", || !alive(pid));
 }
 
 /// An update with everything a client meets, held at each stage until the test lets it go.
@@ -460,8 +461,7 @@ fn a_stop_ends_the_run_and_the_next_asks_again() {
     let bus = Bus::new("stop", "await never");
     let client = bus.client();
     let run = client.begin("packages remove", &["foo"]);
-    client.until(|run| run["state"] == "running");
-    std::thread::sleep(Duration::from_millis(200));
+    wait_until("the program to stop", || bus.called("runs"));
     let () = client.call("Stop", (run,)).unwrap();
     assert_eq!(
         client.until(|run| run["state"] == "stopped")["headline"],
@@ -486,7 +486,10 @@ fn checks_at_once_see_no_run_in_each_other() {
     client.begin("packages remove", &["foo"]);
     client.until(|run| run["state"] == "done");
     // The lock of a run that ended goes a moment later.
-    std::thread::sleep(Duration::from_millis(1500));
+    wait_until("the end of the lock", || {
+        let (status,): (PropMap,) = client.call("Check", ()).unwrap();
+        !status.contains_key("running")
+    });
     std::thread::scope(|clients| {
         for _ in 0..8 {
             clients.spawn(|| {
@@ -556,23 +559,10 @@ fn asked_to_end_the_service_waits_for_no_reading() {
     let service = bus.service(&client);
     std::thread::scope(|other| {
         other.spawn(|| bus.client().read("packages search", &["foo"]));
-        let since = Instant::now();
-        while !bus
-            .calls()
-            .iter()
-            .any(|call| call.starts_with("pacman -Ss"))
-        {
-            assert!(since.elapsed() < LONG, "no reading");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_until("the reading", || bus.called("pacman -Ss"));
         signal(service, rustix::process::Signal::TERM);
-        let since = Instant::now();
-        while alive(service) && since.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let ended = !alive(service);
+        ends(service);
         bus.go("go");
-        assert!(ended);
     });
 }
 

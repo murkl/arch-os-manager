@@ -65,9 +65,16 @@ fn an_interrupt_leaves_the_renewal_of_the_time_stamp_running() {
         .spawn()
         .unwrap();
     let pid = rustix::process::Pid::from_child(&renewal);
+    // Its start takes a moment, in which either would end it.
+    wait_until("both signals ignored", || {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", renewal.id())).unwrap();
+        let ignored = status.lines().find_map(|l| l.strip_prefix("SigIgn:"));
+        let ignored = u64::from_str_radix(ignored.unwrap().trim(), 16).unwrap();
+        [libc::SIGINT, libc::SIGQUIT]
+            .iter()
+            .all(|signal| ignored & (1 << (signal - 1)) != 0)
+    });
     for signal in [rustix::process::Signal::INT, rustix::process::Signal::QUIT] {
-        // Its start takes a moment, in which either would end it.
-        std::thread::sleep(std::time::Duration::from_millis(300));
         rustix::process::kill_process(pid, signal).unwrap();
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -194,7 +201,7 @@ echo looked >>"${0%/bin/*}/calls""#;
 }
 
 /// Waits for the inhibitor, for which nobody else waits, to have looked.
-const LOOKED: &str = r#"for _ in {1..40}; do
+const LOOKED: &str = r#"for _ in {1..400}; do
     if /usr/bin/grep -qx looked "${0%/bin/*}/calls"; then exit 0; fi
     /usr/bin/sleep 0.05
 done"#;

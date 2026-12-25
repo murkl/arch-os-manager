@@ -15,6 +15,10 @@ use super::{GIVEN, Op, command, pipe};
 use crate::ops;
 use crate::process::attach;
 
+/// The messages that may wait for the interface or the connector. A run that prints faster than
+/// they are taken waits at its terminal, rather than filling memory: some 8 MiB of output at most.
+pub const QUEUE: usize = 1024;
+
 #[derive(Debug)]
 pub enum Event {
     Output(Vec<u8>),

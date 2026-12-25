@@ -18,8 +18,7 @@ use dbus_crossroads::{Crossroads, IfaceBuilder, MethodErr};
 use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
-use crate::run::{Failure, Run};
-use crate::ui::QUEUE;
+use crate::run::{Failure, QUEUE, Run};
 use run::{Engine, Msg};
 
 pub const NAME: &str = "io.github.murkl.SystemManager1";

@@ -168,6 +168,12 @@ impl Settings {
         Ok(s)
     }
 
+    /// The language chosen, else that of the session.
+    pub fn language(&self) -> Lang {
+        let chosen = self.language.as_deref().and_then(Lang::from_code);
+        chosen.unwrap_or_else(Lang::detect)
+    }
+
     /// The time between two announcements, which the timer keeps and a notification waits for an
     /// answer: as `notify` says, an hour where the timer is off.
     pub fn every(&self) -> std::time::Duration {

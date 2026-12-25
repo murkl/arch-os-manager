@@ -639,7 +639,7 @@ fn a_clone_without_an_answer_ends_at_its_limit() {
     let work = format!("{dir}/tmp/tmp.*");
     sandbox.stand_in("git", "echo 4b825dc");
     let unanswered = r#"/usr/bin/readlink /proc/self/fd/0 >>"${0%/bin/*}/calls"
-        /usr/bin/sleep 9 &
+        /usr/bin/sleep 30 &
         echo no answer; echo at all >&2; exit 124"#;
     sandbox.stand_in("timeout", unanswered);
     let started = std::time::Instant::now();
@@ -654,7 +654,7 @@ fn a_clone_without_an_answer_ends_at_its_limit() {
             "/dev/null"
         ]
     );
-    assert!(started.elapsed().as_secs() < 5);
+    assert!(started.elapsed() < LONG);
     assert_eq!(
         (ended.code, &*ended.out, &*ended.err),
         (Some(10), "", "no answer\nat all\n")

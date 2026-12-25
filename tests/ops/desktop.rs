@@ -651,7 +651,7 @@ fn a_notification_tells_its_handle_while_it_still_waits() {
     let sandbox = Sandbox::new("desktop-shown");
     sandbox.stand_in("busctl", SERVER);
     let waits = r#"echo 17 >&4
-        for _ in {1..100}; do
+        for _ in {1..400}; do
             if [ -e "${0%/bin/*}/seen" ]; then echo seen; exit 0; fi
             /usr/bin/sleep 0.05
         done

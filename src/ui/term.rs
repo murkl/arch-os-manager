@@ -10,10 +10,11 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 
-use crate::ui::{App, FRAME, Key, Msg, Target};
+use crate::target::Target;
+use crate::ui::{App, FRAME, Key, Msg};
 
 pub fn run(start: Option<Target>) -> std::io::Result<()> {
-    let (tx, rx) = mpsc::sync_channel(crate::ui::QUEUE);
+    let (tx, rx) = mpsc::sync_channel(crate::run::QUEUE);
     let console = std::env::var("TERM").is_ok_and(|t| t == "linux");
     let keys = tx.clone();
     std::thread::spawn(move || {

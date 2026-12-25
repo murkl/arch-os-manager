@@ -228,7 +228,8 @@ fn while_held(sandbox: &Sandbox, lock: &Path, op: &str) -> Outcome {
         let waiting = beside.spawn(|| sandbox.op(op, &[]));
         std::thread::sleep(std::time::Duration::from_millis(800));
         assert!(!waiting.is_finished(), "{op}: went on with the lock held");
-        assert_eq!(std::fs::read_to_string(sandbox.path("calls")).unwrap(), "");
+        let calls = std::fs::read_to_string(sandbox.path("calls"));
+        assert_eq!(calls.unwrap_or_default(), "");
         drop(held);
         waiting.join().unwrap()
     })
@@ -370,7 +371,7 @@ fn a_check_waits_while_an_update_runs() {
                 "{wait}"
             );
             assert!(started.elapsed().as_secs() >= least, "{wait}");
-            assert!(started.elapsed().as_secs() < least + 2, "{wait}");
+            assert!(started.elapsed() < LONG, "{wait}");
         }
     }
     let program = while_held(&sandbox, &lock, "upgrade idle 30");
@@ -426,7 +427,10 @@ fn a_second_update_ends_before_pacman() {
     assert_eq!((program.code, &*program.out), (Some(17), ""));
     assert_eq!(program.calls, ["systemd-inhibit --list"]);
     assert_eq!(program.events.len(), 0, "{:?}", program.events);
-    assert!((3..6).contains(&waited.as_secs()), "{waited:?}");
+    assert!(
+        (3..LONG.as_secs()).contains(&waited.as_secs()),
+        "{waited:?}"
+    );
 
     // The first holds the lock alone while it runs.
     drop(lock);

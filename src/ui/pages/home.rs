@@ -5,9 +5,9 @@ use ratatui::layout::Rect;
 
 use crate::data::{ago, journal};
 use crate::i18n::{t, tf, tn};
+use crate::target::{HOME, Target, all};
 use crate::ui::gauge;
 use crate::ui::list::{List, Picked, Row};
-use crate::ui::target::{HOME, Target, all};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct HomePage {

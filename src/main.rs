@@ -12,6 +12,7 @@ mod process;
 mod run;
 mod settings;
 mod state;
+mod target;
 mod ui;
 
 /// What the build hands in as `SM_VERSION`, as the Makefile and the package do, else no

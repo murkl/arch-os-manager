@@ -22,7 +22,8 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, WindowId};
 
 use super::raster::{Faces, Fonts, MARGIN, Shown, damage, layout, least, paint, repaint};
-use crate::ui::{App, FRAME, Key, Msg, Target, beats, next_beat};
+use crate::target::Target;
+use crate::ui::{App, FRAME, Key, Msg, beats, next_beat};
 
 /// The cursor of a text box shows and hides on this beat, as a terminal's does.
 const BLINK: Duration = Duration::from_millis(500);
@@ -55,7 +56,7 @@ pub fn run(start: Option<Target>) -> io::Result<()> {
         .build()
         .map_err(|e| io::Error::other(format!("no display: {e}")))?;
     let proxy = Mutex::new(event_loop.create_proxy());
-    let (tx, rx) = mpsc::sync_channel(crate::ui::QUEUE);
+    let (tx, rx) = mpsc::sync_channel(crate::run::QUEUE);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let _ = proxy.lock().unwrap().send_event(());
     });
