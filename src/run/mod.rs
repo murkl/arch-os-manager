@@ -24,16 +24,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use crate::i18n::t;
-use crate::ops::features::{FACTS, Features};
+use crate::ops::features::Features;
 use crate::ops::{self, Failed, Given, Op};
 
 /// Which optional packages work and which facts of the system hold.
 pub fn features() -> Result<Features, Failure> {
-    let facts = FACTS.iter().map(|fact| format!("@{}", fact.name));
-    let packages = ops::features::packages().map(|(_, name, _)| name.to_string());
-    let asked: Vec<String> = packages.chain(facts).collect();
-    let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
-    query(ops::features::PROBE, &asked)
+    query(ops::features::PROBE, &[])
 }
 
 /// Whether the optional packages an operation needs are all there.
@@ -52,6 +48,7 @@ pub fn missing(op: Op, features: &Features) -> Option<&'static str> {
 pub fn configure(settings: &crate::settings::Settings, features: Option<&Features>) {
     let mut given = GIVEN.lock().unwrap();
     given.verbose = settings.terminal();
+    given.unreviewed = !settings.aur_review.unwrap_or(true);
     if let Some(features) = features {
         let helper = features.aur_helper(settings.aur_helper.as_deref());
         given.aur = helper.unwrap_or_default().to_string();

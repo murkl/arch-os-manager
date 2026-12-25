@@ -44,8 +44,7 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
             service("idle.service", "", "", "disabled"),
         ])
     };
-    let logged =
-        |message: &str| json!([{"time": 7, "ident": "unit", "message": message, "kind": message}]);
+    let logged = |message: &str| json!([{"time": 7, "ident": "unit", "message": message}]);
     let system = sandbox.op("services list system", &[]);
     assert_eq!(told(&system.out), [listed(false)]);
     assert_eq!(system.events, NONE);
@@ -115,6 +114,9 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
     for refused in [
         "services system mask sshd.service",
         "services user edit a.service",
+        // A unit file from anywhere, as enable takes one.
+        "services system enable /tmp/a.service",
+        "services user enable ./a.service",
     ] {
         let refused = sandbox.op(refused, &[]);
         assert_eq!(refused.out, "");

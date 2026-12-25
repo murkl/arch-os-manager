@@ -12,7 +12,7 @@ license=('GPL-3.0-or-later' 'OFL-1.1' 'MIT')
 # checkupdates needs fakeroot, which pacman-contrib only suggests, config updates need
 # diffutils, which base lacks, the AUR review reads packages with git, and a terminal
 # finds the icons in ttf-nerd-fonts-symbols.
-depends=('glibc' 'libgcc' 'sudo' 'pacman-contrib' 'fakeroot' 'diffutils' 'git' 'ttf-nerd-fonts-symbols')
+depends=('glibc' 'libgcc' 'dbus' 'sudo' 'pacman-contrib' 'fakeroot' 'diffutils' 'git' 'ttf-nerd-fonts-symbols')
 makedepends=('cargo')
 optdepends=(
     'paru: builds and updates packages from the AUR'
@@ -55,6 +55,7 @@ check() {
 package() {
     cd "${pkgname}-${pkgver}"
     install -Dm755 target/release/system-manager "${pkgdir}/usr/bin/system-manager"
+    install -Dm644 src/assets/io.github.murkl.SystemManager1.service -t "${pkgdir}/usr/share/dbus-1/services"
     install -Dm644 LICENSE -t "${pkgdir}/usr/share/licenses/${pkgname}"
     install -Dm644 src/assets/fonts/OFL.txt src/assets/fonts/NerdFonts-LICENSE.txt -t "${pkgdir}/usr/share/licenses/${pkgname}"
 }

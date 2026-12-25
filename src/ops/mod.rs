@@ -19,7 +19,7 @@ pub mod system;
 pub mod upgrade;
 
 pub use aur::makepkg;
-pub use exec::{Cx, Fail, Lock, Result, exit};
+pub use exec::{Cx, Fail, Lock, Result, exit, lock_path};
 pub use link::{Event, Failed, Given};
 
 use std::marker::PhantomData;

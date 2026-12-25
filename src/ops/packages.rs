@@ -60,10 +60,12 @@ pub static AREA: Area = Area {
             },
             Operation {
                 sudo: true,
+                confirm: Some("Remove the packages?\nRemoves with pacman -Rns.\n"),
                 ..Operation::new("remove", "Removing", remove)
             },
             Operation {
                 sudo: true,
+                confirm: Some("Install and remove the packages?\nRemoves with pacman -Rns.\n"),
                 ..Operation::new("change", "Installing and removing", change)
             },
             Operation {
@@ -371,6 +373,9 @@ fn indented(text: &[u8]) -> Vec<u8> {
 /// The helper on the packages given. An AUR package is named with its source, as a helper
 /// takes a repository package that provides the same name first.
 fn aur_install<'a>(cx: &Cx, packages: impl Iterator<Item = &'a str>) -> Result {
+    if aur::barred(cx) {
+        return exit(15);
+    }
     let named = packages.map(|package| format!("aur/{package}"));
     let sync = ["-S", "--"].map(str::to_string).into_iter().chain(named);
     let built = aur::sync(cx, sync)?.run();

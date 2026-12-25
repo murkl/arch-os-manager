@@ -87,7 +87,11 @@ fn describe(plan: &Plan, item: Item, nothing: bool) -> String {
     match (part, plan.engine(part)) {
         (Part::Orphans, _) if plan.orphans.is_empty() => t("All packages are still needed.").into(),
         (Part::Orphans, _) => {
-            let names: Vec<&str> = plan.orphans.iter().map(|(n, _)| n.as_str()).collect();
+            let names: Vec<&str> = plan
+                .orphans
+                .iter()
+                .map(|removed| removed.name.as_str())
+                .collect();
             tn(
                 "{n} unneeded package: {names}.",
                 "{n} unneeded packages: {names}.",

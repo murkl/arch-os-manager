@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.murkl.SystemManager1
+Exec=/usr/bin/system-manager connector

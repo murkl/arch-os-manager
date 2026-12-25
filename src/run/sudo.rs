@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use super::{Failure, Run};
+use crate::ops::system;
 use rustix::process::{DumpableBehavior, Pid, getppid, set_dumpable_behavior};
 
 /// What sudo prints when asking, through `$SUDO_PROMPT`, recognisable and readable in the details.
@@ -26,17 +28,65 @@ pub fn get() -> Option<String> {
 pub fn set(password: String) {
     forget();
     if !password.is_empty() {
-        // No core dump holds it, and no other process of the user reads it, as ssh-agent does.
-        let _ = set_dumpable_behavior(DumpableBehavior::NotDumpable);
+        guard();
         *PASSWORD.lock().unwrap() = Some(password);
     }
 }
 
 pub fn forget() {
-    if let Some(mut old) = PASSWORD.lock().unwrap().take() {
-        // SAFETY: zero bytes are valid UTF-8.
-        unsafe { old.as_bytes_mut().fill(0) };
+    if let Some(old) = PASSWORD.lock().unwrap().take() {
+        wipe(old);
     }
+}
+
+/// From here on no core dump holds the memory of this process, and no other process of the user
+/// reads it, as ssh-agent does.
+pub fn guard() {
+    let _ = set_dumpable_behavior(DumpableBehavior::NotDumpable);
+}
+
+/// Overwrites a password before its memory goes back.
+pub fn wipe(mut password: String) {
+    // SAFETY: zero bytes are valid UTF-8.
+    unsafe { password.as_bytes_mut().fill(0) };
+    std::hint::black_box(&password);
+}
+
+/// What a run of `system validate` came to.
+pub enum Proof {
+    /// sudo goes, with the password where one is held.
+    Given,
+    /// The person has to type it, again where sudo refused it.
+    Asked(bool),
+    Failed(Failure),
+}
+
+/// What sudo made of the password `given`, or of none. None while it still checks.
+pub fn proof(run: &Run, given: bool) -> Option<Proof> {
+    let f = match run.result()? {
+        Ok(()) => return Some(Proof::Given),
+        Err(f) => f,
+    };
+    let proof = match f.code {
+        Some(system::PASSWORD) if !given => Proof::Asked(false),
+        // sudo took it and asks the next command again, as where it keeps no time stamp.
+        Some(system::PASSWORD) if !run.rejected => Proof::Given,
+        // sudo also refuses a user it turns away, after taking the password: its words name that
+        // cause, the code of the check does not.
+        Some(system::PASSWORD) => match Failure::classify(f.op, None, None, f.tail.clone()) {
+            Failure { known: None, .. } => Proof::Asked(true),
+            said => Proof::Failed(Failure {
+                known: said.known,
+                page: said.page,
+                ..f
+            }),
+        },
+        _ => Proof::Failed(f),
+    };
+    if !matches!(proof, Proof::Given) {
+        forget();
+    }
+    Some(proof)
 }
 
 /// The end of a socket pair that holds `password` for one read, and the other end, which hands on
@@ -65,8 +115,7 @@ pub fn renew(parent: i32, every: Duration) -> ExitCode {
         libc::signal(libc::SIGINT, libc::SIG_IGN);
         libc::signal(libc::SIGQUIT, libc::SIG_IGN);
     }
-    // No other process of the user reads the password out of this one, no core dump holds it.
-    let _ = set_dumpable_behavior(DumpableBehavior::NotDumpable);
+    guard();
     let mut held = String::new();
     if std::io::stdin().read_to_string(&mut held).is_err() {
         return ExitCode::FAILURE;
@@ -84,8 +133,7 @@ pub fn renew(parent: i32, every: Duration) -> ExitCode {
             }
         }
     }
-    // SAFETY: zero bytes are valid UTF-8.
-    unsafe { held.as_bytes_mut().fill(0) };
+    wipe(held);
     ExitCode::SUCCESS
 }
 

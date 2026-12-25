@@ -1,5 +1,7 @@
 //! What pacman, makepkg and their helpers are doing, read from their lines.
 
+use crate::i18n::t;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Sync,
@@ -9,6 +11,20 @@ pub enum Phase {
     Remove,
     Hooks,
     Build,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Sync => t("Syncing the package databases"),
+            Phase::Download => t("Downloading"),
+            Phase::Verify => t("Checking the packages"),
+            Phase::Install => t("Installing"),
+            Phase::Remove => t("Removing"),
+            Phase::Hooks => t("Finishing"),
+            Phase::Build => t("Building"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

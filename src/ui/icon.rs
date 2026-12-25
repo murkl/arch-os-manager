@@ -22,6 +22,7 @@ pub const NOTIFICATION: &str = "\u{f009c}";
 pub const APP_MENU: &str = "\u{f003b}";
 pub const HIDDEN: &str = "\u{f06d1}";
 pub const OPTIONAL: &str = "\u{f0a66}";
+pub const CONNECTOR: &str = "\u{f06a5}";
 pub const ABOUT: &str = "\u{f02fd}";
 pub const APP: &str = "\u{f0614}";
 pub const CHECK: &str = "\u{f012c}";

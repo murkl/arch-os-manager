@@ -12,6 +12,7 @@ use ratatui::style::{Color, Modifier, Style as Cell};
 use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
 use crate::ops::{self, Op};
+use crate::run::sudo::{Proof, proof};
 use crate::run::{self, Failure, Phase, Prompt, Run};
 use crate::ui::detail::{Act, Block, Detail, done, failure, show};
 use crate::ui::draw::{CARD, card, center, cut, cut_front, put, scrollbar, waiting, width, wrap};
@@ -26,8 +27,6 @@ use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 const SETTLE: Duration = Duration::from_millis(618);
 /// Lines a notch of the wheel moves the terminal's history, as terminals scroll.
 const NOTCH: isize = 3;
-/// How long a stop may take before it is repeated as an interrupt, and then as a hang-up.
-const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 
 #[derive(Clone)]
 pub struct Job {
@@ -101,7 +100,13 @@ pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
         .clone()
         .or_else(|| job.op.operation.confirm.map(|c| t(c).to_string()));
     match text {
-        Some(text) => Box::new(ConfirmPage::new(job, text)),
+        Some(text) => {
+            let yes = {
+                let job = job.clone();
+                move |ctx: &mut Ctx| Flow::Replace(authorize(job.clone(), ctx))
+            };
+            Box::new(ConfirmPage::new(job.title(), &text, Tone::Normal, yes))
+        }
         None => authorize(job, ctx),
     }
 }
@@ -114,36 +119,45 @@ fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
     }
 }
 
-/// Yes or no before something that cannot be undone. The cursor starts on no.
+/// Yes or no before something that cannot be undone or that opens the system to others. The
+/// cursor starts on no.
 pub struct ConfirmPage {
-    job: Job,
+    title: String,
     detail: Detail,
     answer: NoYes,
+    yes: Box<dyn Fn(&mut Ctx) -> Flow>,
 }
 
 impl ConfirmPage {
-    fn new(job: Job, text: String) -> ConfirmPage {
+    /// The question is the first line of `text`, what follows from a yes the rest, in `tone`.
+    pub fn new(
+        title: String,
+        text: &str,
+        tone: Tone,
+        yes: impl Fn(&mut Ctx) -> Flow + 'static,
+    ) -> ConfirmPage {
         let mut lines = text.lines();
         let question = lines.next().unwrap_or_default().to_string();
         let mut detail = Detail::default();
         detail.set(
             vec![
                 Block::Heading(question),
-                Block::Text(lines.collect::<Vec<_>>().join(" "), Tone::Normal),
+                Block::Text(lines.collect::<Vec<_>>().join(" "), tone),
             ],
             Vec::new(),
         );
         ConfirmPage {
-            job,
+            title,
             detail,
             answer: NoYes::default(),
+            yes: Box::new(yes),
         }
     }
 }
 
 impl Page for ConfirmPage {
     fn title(&self) -> String {
-        self.job.title()
+        self.title.clone()
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
@@ -167,7 +181,7 @@ impl Page for ConfirmPage {
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
         match self.answer.key(key) {
-            Picked::Open(true) => Flow::Replace(authorize(self.job.clone(), ctx)),
+            Picked::Open(true) => (self.yes)(ctx),
             Picked::Open(false) => Flow::Pop,
             Picked::Used => Flow::Stay,
             Picked::Ignored => Flow::Ignored,
@@ -412,57 +426,20 @@ impl Page for PasswordPage {
     }
 
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
-        if let Some(probe) = &self.probe {
-            match probe.result() {
-                Some(Ok(())) => return self.authorized(ctx),
-                Some(Err(f)) => {
-                    self.probe = None;
-                    if f.code == Some(ops::system::PASSWORD) {
-                        self.needed = true;
-                    } else {
-                        self.failed = Some(f);
-                    }
-                }
-                None => {}
-            }
-            return Flow::Stay;
-        }
-        let Some(run) = self.auth.as_mut() else {
+        self.rejected |= self.auth.as_ref().is_some_and(Run::refused);
+        let Some(run) = self.auth.as_ref().or(self.probe.as_ref()) else {
             return Flow::Stay;
         };
-        let refused = run.rejected;
-        self.rejected |= run.refused();
-        match run.result() {
-            Some(Ok(())) => self.authorized(ctx),
-            // sudo refused it, which the operation tells as `refused`: the person types it anew.
-            Some(Err(f)) if f.code == Some(ops::system::PASSWORD) && refused => {
-                run::sudo::forget();
-                self.auth = None;
-                // sudo also refuses a user it turns away, after taking the password: its words
-                // name that cause, the code of the check does not.
-                let said = Failure::classify(f.op, None, None, f.tail.clone());
-                match said.known {
-                    Some(_) => {
-                        self.failed = Some(Failure {
-                            known: said.known,
-                            page: said.page,
-                            ..f
-                        })
-                    }
-                    None => self.rejected = true,
-                }
-                Flow::Stay
-            }
-            // sudo took it and asks the next command again, as where it keeps no time stamp.
-            Some(Err(f)) if f.code == Some(ops::system::PASSWORD) => self.authorized(ctx),
-            Some(Err(f)) => {
-                run::sudo::forget();
-                self.auth = None;
-                self.failed = Some(f);
-                Flow::Stay
-            }
-            None => Flow::Stay,
+        let Some(proof) = proof(run, self.auth.is_some()) else {
+            return Flow::Stay;
+        };
+        (self.probe, self.auth) = (None, None);
+        match proof {
+            Proof::Given => return self.authorized(ctx),
+            Proof::Asked(rejected) => (self.needed, self.rejected) = (true, rejected),
+            Proof::Failed(f) => self.failed = Some(f),
         }
+        Flow::Stay
     }
 
     fn typing(&self) -> bool {
@@ -491,27 +468,8 @@ fn split(area: Rect, unboxed: bool) -> (Option<Rect>, Rect) {
     )
 }
 
-/// Repeats a stop that did not take, each time `INSIST` allows.
-fn insist(run: &Run, stopping: &mut Option<(Instant, usize)>) {
-    if let Some((since, sent)) = stopping
-        && let Some(after) = INSIST.get(*sent)
-        && since.elapsed() >= *after
-    {
-        run.insist(*sent == 1);
-        *sent += 1;
-    }
-}
-
 /// The outcome in a word, as the header already names the job: only a recognised cause adds to
-/// it. A run the person ended is stopped, or canceled by a no, where the area declares nothing
-/// of its own for that end.
-fn halted(stopped: bool, declined: bool, failure: &Failure) -> Option<&'static str> {
-    if stopped {
-        return Some(t("Stopped"));
-    }
-    (declined && failure.known.is_none()).then(|| t("Canceled"))
-}
-
+/// it.
 fn headline(outcome: &Result<(), Failure>) -> String {
     match outcome {
         Ok(()) => t("Done").into(),
@@ -541,8 +499,6 @@ pub struct RunPage {
     empty: bool,
     /// The question whether to stop the run, while it is asked.
     cancel: Option<NoYes>,
-    /// Since when the run was asked to stop, and how often that was repeated.
-    stopping: Option<(Instant, usize)>,
     size: (u16, u16),
     /// The outcome and what to do next.
     result: Detail,
@@ -565,7 +521,6 @@ impl RunPage {
             typed_for: None,
             empty: false,
             cancel: None,
-            stopping: None,
             size: (0, 0),
             result: Detail::default(),
             output: Rc::default(),
@@ -594,8 +549,11 @@ impl RunPage {
     }
 
     fn halted(&self, failure: &Failure) -> Option<&'static str> {
-        let declined = self.run.as_ref().is_some_and(Run::declined);
-        halted(self.stopping.is_some(), declined, failure)
+        self.run.as_ref().and_then(|r| r.halted(failure))
+    }
+
+    fn stopping(&self) -> bool {
+        self.run.as_ref().is_some_and(Run::stopping)
     }
 
     fn settled(&self) -> bool {
@@ -613,7 +571,10 @@ impl RunPage {
 
     /// Opens the terminal while the run needs the person there, and returns to the view before.
     fn follow(&mut self) {
-        let needed = self.run.as_ref().is_some_and(|r| r.handed || r.waiting());
+        let needed = self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.handed || r.waiting().is_some());
         if needed == self.needed {
             return;
         }
@@ -663,21 +624,13 @@ impl RunPage {
             buf,
             area,
             self.job.op.title(),
-            self.stopping
-                .map(|_| t("Stopping"))
+            self.stopping()
+                .then(|| t("Stopping"))
                 .or(run.and_then(|r| r.step.as_deref())),
             progress.fraction(),
             ctx,
         );
-        let phase = progress.phase.map(|p| match p {
-            Phase::Sync => t("Syncing the package databases"),
-            Phase::Download => t("Downloading"),
-            Phase::Verify => t("Checking the packages"),
-            Phase::Install => t("Installing"),
-            Phase::Remove => t("Removing"),
-            Phase::Hooks => t("Finishing"),
-            Phase::Build => t("Building"),
-        });
+        let phase = progress.phase.map(Phase::label);
         if let Some(phase) = phase {
             let text = if progress.total > 0 {
                 let through = tf(
@@ -1047,16 +1000,16 @@ impl Page for RunPage {
             self.draw_progress(area, buf, ctx);
         }
         if let Some(answer) = self.cancel {
-            let (question, follows) = match self.stopping {
-                Some(_) => (
+            let (question, follows) = match self.stopping() {
+                true => (
                     t("Leave anyway?"),
                     t("The operation ends in the background."),
                 ),
                 // At the question of sudo `Run::interrupt` sends no Ctrl+C.
-                None if self.run.as_ref().is_some_and(Run::refused) => {
+                false if self.run.as_ref().is_some_and(Run::refused) => {
                     (t("Stop the operation?"), t("Ends it immediately."))
                 }
-                None => (t("Stop the operation?"), t("Sends Ctrl+C.")),
+                false => (t("Stop the operation?"), t("Sends Ctrl+C.")),
             };
             answer.ask(area, buf, question, follows, ctx);
         }
@@ -1117,12 +1070,11 @@ impl Page for RunPage {
                     self.cancel = None;
                     // Asked again while it stops, leaving is the answer: the run ends without
                     // the window, as a closed terminal leaves a package manager its work.
-                    if yes && self.stopping.is_some() {
+                    if yes && self.stopping() {
                         return Flow::Quit;
                     }
-                    if yes && let Some(run) = &self.run {
-                        run.interrupt();
-                        self.stopping = Some((Instant::now(), 0));
+                    if yes && let Some(run) = &mut self.run {
+                        run.stop();
                     }
                 }
                 Picked::Ignored if key.nav(false) == Some(Nav::Back) => self.cancel = None,
@@ -1236,16 +1188,14 @@ impl Page for RunPage {
         let Some(run) = self.run.as_mut() else {
             return;
         };
-        run.check_prompt();
-        if self.stopping.is_none() && run.asks() {
+        run.tick();
+        if !run.stopping() && run.asks() {
             crate::warn!(
                 "{}: stopped at a question nobody is left to answer",
                 self.job.op
             );
-            run.interrupt();
-            self.stopping = Some((Instant::now(), 0));
+            run.stop();
         }
-        insist(run, &mut self.stopping);
     }
 
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
@@ -1255,13 +1205,9 @@ impl Page for RunPage {
         let Some(run) = self.run.as_mut() else {
             return Flow::Stay;
         };
-        run.check_prompt();
-        insist(run, &mut self.stopping);
+        run.tick();
         if let Some(result) = run.result() {
-            let halted = match &result {
-                Err(f) => halted(self.stopping.is_some(), run.declined(), f),
-                Ok(()) => None,
-            };
+            let halted = result.as_ref().err().and_then(|f| run.halted(f));
             let stopped = halted.is_some();
             match &result {
                 Ok(()) => crate::info!("{}: done", self.job.op),
@@ -1351,7 +1297,7 @@ fn reinstall(packages: Vec<String>) -> Act {
 fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
     let s = &ctx.shared;
     let mut acts = Vec::new();
-    let mut step = |target: Target, note: String, tone: Tone| {
+    let mut step = |target: Target, (note, tone): (String, Tone)| {
         acts.push(
             Act::new(target.label(), move |ctx: &mut Ctx| {
                 replace_with(target, ctx)
@@ -1362,14 +1308,10 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
         );
     };
     if s.system.ready().is_some_and(|x| x.reboot) {
-        step(Target::Reboot, t("new kernel").into(), Tone::Warn);
+        step(Target::Reboot, (t("new kernel").into(), Tone::Warn));
     }
     if let Some(files) = s.pacnew.ready().filter(|f| !f.is_empty()) {
-        step(
-            Target::Pacnew,
-            tf("{n} open", &[("n", &files.len())]),
-            Tone::Warn,
-        );
+        step(Target::Pacnew, Target::Pacnew.attention(files.len()));
     }
     if let Some(n) = s
         .services
@@ -1377,11 +1319,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
         .map(|all| all.iter().filter(|x| x.failed()).count())
         .filter(|n| *n > 0)
     {
-        step(
-            Target::Services,
-            tf("{n} failed", &[("n", &n)]),
-            Tone::Error,
-        );
+        step(Target::Services, Target::Services.attention(n));
     }
     if done != ops::cleanup::RUN
         && let Some(plan) = s.cleanup.ready()
@@ -1391,8 +1329,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
     {
         step(
             Target::Cleanup,
-            crate::data::format_size(frees),
-            Tone::Muted,
+            (crate::data::format_size(frees), Tone::Muted),
         );
     }
     // The list is read anew behind the result: after a run that updated it is the one before.
@@ -1403,11 +1340,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             .map(|p| &p.updates)
             .filter(|u| !u.is_empty())
     {
-        step(
-            Target::Upgrade,
-            tn("{n} update", "{n} updates", list.len(), &[]),
-            Tone::Accent,
-        );
+        step(Target::Upgrade, Target::Upgrade.attention(list.len()));
     }
     acts
 }

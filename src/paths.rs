@@ -9,6 +9,10 @@ static HOME: OnceLock<PathBuf> = OnceLock::new();
 pub fn home() -> &'static PathBuf {
     HOME.get_or_init(|| match std::env::var_os("SM_HOME") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        // A unit test never writes into the home of who runs it.
+        #[cfg(test)]
+        _ => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/test-home")),
+        #[cfg(not(test))]
         _ => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".arch-os"),
     })
 }

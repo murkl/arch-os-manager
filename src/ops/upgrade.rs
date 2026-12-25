@@ -261,18 +261,18 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     cx.sudo("pacman", ["-Syu"]).run()?;
     let helper = !cx.given.aur.is_empty();
     let building = helper && cx.building()?;
-    let built = if !helper || building {
+    let wanted = helper && !building && !(reviewed && names.is_empty());
+    let barred = wanted && aur::barred(cx);
+    let built = if !wanted || barred {
         0
     } else if !names.is_empty() {
         cx.step("aur");
         let named = names.iter().map(|name| format!("aur/{name}"));
         let sync = ["-S", "--"].map(str::to_string).into_iter().chain(named);
         aur::sync(cx, sync)?.status()
-    } else if !reviewed {
+    } else {
         cx.step("aur");
         aur::sync(cx, ["-Sua"])?.status()
-    } else {
-        0
     };
     if cx.given.flatpak {
         cx.step("flatpak");
@@ -282,7 +282,7 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     if building {
         return exit(15);
     }
-    if aur::unreviewed(cx) {
+    if barred || aur::unreviewed(cx) {
         return exit(16);
     }
     if built != 0 {

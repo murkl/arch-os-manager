@@ -47,6 +47,7 @@ impl Part {
 
 /// A container engine as the plan found it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum Engine {
     /// The images no container uses, and what pruning frees by the engine's own count.
     Ready {
@@ -62,12 +63,18 @@ pub enum Engine {
     Failed,
 }
 
+/// What a part removes: a package, or a file or folder by its path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Removed {
+    pub name: String,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
-    /// Each part by what it removes, a package or a path, with its bytes.
-    pub orphans: Vec<(String, u64)>,
-    pub cache: Vec<(String, u64)>,
-    pub aur: Vec<(String, u64)>,
+    pub orphans: Vec<Removed>,
+    pub cache: Vec<Removed>,
+    pub aur: Vec<Removed>,
     /// Only where it is installed.
     pub docker: Option<Engine>,
     pub podman: Option<Engine>,
@@ -163,7 +170,7 @@ impl Engine {
 impl Plan {
     /// The space a part frees, `None` where only the removal itself tells.
     pub fn bytes(&self, part: Part) -> Option<u64> {
-        let sum = |v: &[(String, u64)]| v.iter().map(|(_, b)| b).sum();
+        let sum = |v: &[Removed]| v.iter().map(|removed| removed.bytes).sum();
         match part {
             Part::Orphans => Some(sum(&self.orphans)),
             Part::Cache => Some(sum(&self.cache)),

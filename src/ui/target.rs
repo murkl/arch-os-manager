@@ -3,7 +3,7 @@
 use super::list::Row;
 use super::pages;
 use super::{Ctx, Page, Tone};
-use crate::i18n::t;
+use crate::i18n::{t, tf, tn};
 use crate::ops;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +31,7 @@ pub enum Target {
     Flatpak,
     Notifications,
     Desktop,
+    Connector,
     Features,
     About,
 }
@@ -65,6 +66,7 @@ pub const SETTINGS: &[&[Target]] = &[
         Target::Flatpak,
         Target::Notifications,
         Target::Desktop,
+        Target::Connector,
         Target::Features,
     ],
     &[Target::About],
@@ -145,6 +147,7 @@ impl Target {
             Target::Flatpak => "flatpak",
             Target::Notifications => "notifications",
             Target::Desktop => "desktop",
+            Target::Connector => "connector",
             Target::Features => "features",
             Target::About => "about",
         }
@@ -179,8 +182,20 @@ impl Target {
             Target::Flatpak => t("Flatpak updates"),
             Target::Notifications => t("Update notification"),
             Target::Desktop => t("App menu entry"),
+            Target::Connector => t("Connector"),
             Target::Features => t("Optional packages"),
             Target::About => t("About"),
+        }
+    }
+
+    /// What a number of things to see to there reads as, and how much it matters.
+    pub fn attention(self, n: usize) -> (String, Tone) {
+        match self {
+            Target::Reboot => (t("required").into(), Tone::Warn),
+            Target::News => (tf("{n} unread", &[("n", &n)]), Tone::Warn),
+            Target::Services => (tf("{n} failed", &[("n", &n)]), Tone::Error),
+            Target::Pacnew => (tf("{n} open", &[("n", &n)]), Tone::Warn),
+            _ => (tn("{n} update", "{n} updates", n, &[]), Tone::Accent),
         }
     }
 
@@ -210,6 +225,7 @@ impl Target {
             Target::Flatpak => icon::APP,
             Target::Notifications => icon::NOTIFICATION,
             Target::Desktop => icon::APP_MENU,
+            Target::Connector => icon::CONNECTOR,
             Target::Features => icon::OPTIONAL,
             Target::About => icon::ABOUT,
         }

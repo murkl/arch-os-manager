@@ -25,10 +25,12 @@ pub static AREA: Area = Area {
             Operation {
                 sudo: true,
                 steps: &[("snapshot", "Taking a snapshot")],
+                confirm: Some("Use the new or saved version?\nReplaces the current version.\n"),
                 ..Operation::new("take", "Applying the configuration update", take)
             },
             Operation {
                 sudo: true,
+                confirm: Some("Keep the current version?\nDeletes the new or saved version.\n"),
                 ..Operation::new("keep", "Applying the configuration update", keep)
             },
             Operation {

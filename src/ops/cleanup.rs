@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::aur::{HELPERS, Helper};
 use super::exec::{OrFail, base};
 use super::{Area, BUILDING, Cx, Op, Operation, Query, Result, exit};
-use crate::data::cleanup::{Engine, Plan};
+use crate::data::cleanup::{Engine, Plan, Removed};
 use crate::data::parse_size;
 
 pub static AREA: Area = Area {
@@ -30,6 +30,7 @@ pub static AREA: Area = Area {
                     ),
                     ("podman", "Removing unused Podman images"),
                 ],
+                confirm: Some("Clean up now?\nPermanently removes the chosen parts.\n"),
                 ..Operation::new("run", "Cleaning up", run)
             },
         ],
@@ -52,7 +53,10 @@ fn plan(cx: &mut Cx, _: &[String]) -> Result {
         // A build that broke off keeps its package folder closed, as makepkg leaves it until
         // it packs: the rest still counts.
         let size = bytes(&dir, &mut HashSet::new()).unwrap_or_default();
-        aur.push((dir.display().to_string(), size));
+        aur.push(Removed {
+            name: dir.display().to_string(),
+            bytes: size,
+        });
     }
     let docker = plan_docker(cx)?;
     let podman = plan_podman(cx);
@@ -77,7 +81,7 @@ fn value(line: &str) -> &str {
 }
 
 /// Each orphan with its size.
-fn plan_orphans(cx: &Cx) -> Result<Vec<(String, u64)>> {
+fn plan_orphans(cx: &Cx) -> Result<Vec<Removed>> {
     let orphans = orphans(cx)?;
     if orphans.is_empty() {
         return Ok(Vec::new());
@@ -90,7 +94,10 @@ fn plan_orphans(cx: &Cx) -> Result<Vec<(String, u64)>> {
             name = value(line);
         }
         if line.starts_with("Installed Size ") {
-            sized.push((name.to_string(), parse_size(value(line))));
+            sized.push(Removed {
+                name: name.to_string(),
+                bytes: parse_size(value(line)),
+            });
         }
     }
     Ok(sized)
@@ -108,7 +115,7 @@ fn caches(cx: &Cx) -> Vec<String> {
 
 /// Each package paccache would remove with its size. It lists each signature too, which goes
 /// with its package.
-fn plan_cache(cx: &Cx) -> Result<Vec<(String, u64)>> {
+fn plan_cache(cx: &Cx) -> Result<Vec<Removed>> {
     let caches = caches(cx);
     if caches.is_empty() {
         return Ok(Vec::new());
@@ -124,9 +131,9 @@ fn plan_cache(cx: &Cx) -> Result<Vec<(String, u64)>> {
         let packages = |line: &&str| line.starts_with('/') && !line.ends_with(".sig");
         paths.extend(listed.split('\n').filter(packages).map(str::to_string));
     }
-    let sized = |path: String| {
-        let size = std::fs::symlink_metadata(&path).or_fail(&path)?.len();
-        Ok((path, size))
+    let sized = |name: String| {
+        let bytes = std::fs::symlink_metadata(&name).or_fail(&name)?.len();
+        Ok(Removed { name, bytes })
     };
     paths.into_iter().map(sized).collect()
 }

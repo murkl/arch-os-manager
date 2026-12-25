@@ -6,6 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::features::FeaturesPage;
+use super::run::ConfirmPage;
 use crate::i18n::{self, Lang, t, tf};
 use crate::ops;
 use crate::ops::aur::helper_names;
@@ -120,6 +121,10 @@ impl SettingsPage {
                 let (text, tone) = on_off(ctx.settings.app_menu.unwrap_or(true));
                 (text.into(), tone, false)
             }
+            Target::Connector => match ctx.settings.connector {
+                Some(true) => (t("on").into(), Tone::Warn, false),
+                _ => (t("off").into(), Tone::Muted, false),
+            },
             Target::Features => match &ctx.shared.features {
                 Loaded::Ready(f) => {
                     let ok = f.list.iter().filter(|(p, _)| f.ok(p)).count();
@@ -283,6 +288,21 @@ impl Page for SettingsPage {
                 run::configure(&ctx.settings, ctx.features());
                 Flow::Stay
             }
+            Target::Connector if ctx.settings.connector == Some(true) => {
+                ctx.set(|s| s.connector = None);
+                Flow::Stay
+            }
+            Target::Connector => Flow::Push(Box::new(ConfirmPage::new(
+                target.label().into(),
+                t(
+                    "Enable the connector?\nAny program of the session can then read the system and start operations. Root access still requires the password.\n",
+                ),
+                Tone::Warn,
+                |ctx| {
+                    ctx.set(|s| s.connector = Some(true));
+                    Flow::Pop
+                },
+            ))),
             Target::Features => Flow::Push(Box::new(FeaturesPage::new(None))),
             Target::About => Flow::Push(Box::new(AboutPage::new())),
             _ => Flow::Stay,
@@ -610,6 +630,31 @@ fn named(ctx: &Ctx) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::ops::features::{Features, Status};
+
+    #[test]
+    fn the_connector_is_switched_on_only_by_a_yes() {
+        let mut ctx = Ctx::detached();
+        let mut page = SettingsPage::new(Some(Target::Connector));
+        ctx.shown(&mut page);
+        let mut ask = |ctx: &mut Ctx| match page.key(Key::Enter, ctx) {
+            Flow::Push(question) => question,
+            _ => panic!("switched without a question"),
+        };
+        let mut question = ask(&mut ctx);
+        assert!(
+            ctx.shown(&mut *question)
+                .contains("Any program of the session")
+        );
+        assert!(matches!(question.key(Key::Enter, &mut ctx), Flow::Pop));
+        assert_eq!(ctx.settings.connector, None);
+        let mut question = ask(&mut ctx);
+        question.key(Key::Right, &mut ctx);
+        assert_eq!(ctx.settings.connector, None);
+        question.key(Key::Enter, &mut ctx);
+        assert_eq!(ctx.settings.connector, Some(true));
+        page.key(Key::Enter, &mut ctx);
+        assert_eq!(ctx.settings.connector, None);
+    }
 
     #[test]
     fn a_diff_tool_other_than_the_chosen_shows_as_automatic() {

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Source {
     Repo,
     Aur,
@@ -95,7 +96,7 @@ mod tests {
         let told = serde_json::to_string(&pending).unwrap();
         assert_eq!(
             told,
-            r#"{"updates":[{"source":"Repo","name":"linux","old":"1-1","new":"2-1","title":"","branch":""}],"failed":["Aur","Flatpak"]}"#
+            r#"{"updates":[{"source":"repo","name":"linux","old":"1-1","new":"2-1","title":"","branch":""}],"failed":["aur","flatpak"]}"#
         );
         assert_eq!(serde_json::from_str::<Pending>(&told).unwrap(), pending);
     }

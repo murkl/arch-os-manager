@@ -3,6 +3,7 @@
 
 mod aur;
 mod cleanup;
+mod connector;
 mod desktop;
 mod exec;
 mod features;
@@ -78,7 +79,8 @@ fn given_by_the_interface(name: &str) -> bool {
 /// What the interface gives an operation, by the pairs that name a field. `terminal` says that
 /// a page shows it, with verbose output where on.
 fn given_as(env: &[(&str, &str)]) -> String {
-    let mut given = serde_json::Map::new();
+    // Most tests build without a review, as a setting allows.
+    let mut given = serde_json::Map::from_iter([("unreviewed".to_string(), true.into())]);
     for (name, value) in env.iter().filter(|(name, _)| given_by_the_interface(name)) {
         let on = Value::from(*value == "on");
         match *name {
@@ -86,7 +88,7 @@ fn given_as(env: &[(&str, &str)]) -> String {
                 given.insert("shown".into(), true.into());
                 given.insert("verbose".into(), on);
             }
-            "flatpak" | "password" => drop(given.insert(name.to_string(), on)),
+            "flatpak" | "password" | "unreviewed" => drop(given.insert(name.to_string(), on)),
             _ => drop(given.insert(name.to_string(), Value::from(*value))),
         }
     }

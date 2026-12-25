@@ -20,6 +20,8 @@ const HISTORY: usize = 1000;
 /// How long an unfinished line stands still before it counts as a question in unknown words.
 /// Output pauses mid-line for a moment at most, a program waits for its answer far longer.
 const QUIET: Duration = Duration::from_secs(1);
+/// How long a stop may take before it is repeated as an interrupt, and then as a hang-up.
+const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 
 pub struct Run {
     pub op: Op,
@@ -62,6 +64,8 @@ pub struct Run {
     heard: Instant,
     /// The unfinished line that asks in words not known here, until a line ends.
     asked: Option<String>,
+    /// Since when it was asked to stop, and how often that was repeated.
+    stopping: Option<(Instant, usize)>,
 }
 
 /// A side of the terminal, at least one cell.
@@ -127,6 +131,17 @@ impl Run {
         Ok(run)
     }
 
+    /// A run of `script` in place of its own, for a test out of reach of the system.
+    #[cfg(test)]
+    pub fn standing_in(op: Op, script: &str, sink: impl Fn(Event) + Send + Sync + 'static) -> Run {
+        let mut cmd = std::process::Command::new("/usr/bin/bash");
+        cmd.args(["--noprofile", "--norc", "-c", script])
+            .env_clear()
+            .env("PATH", "");
+        let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
+        Run::with(op, session, (24, 80))
+    }
+
     fn with(op: Op, session: Session, size: (u16, u16)) -> Run {
         Run {
             op,
@@ -157,6 +172,7 @@ impl Run {
             asks: 0,
             heard: Instant::now(),
             asked: None,
+            stopping: None,
         }
     }
 
@@ -308,6 +324,7 @@ impl Run {
         self.session.write(b"\r");
         self.answered = Some(line);
         self.prompt = None;
+        self.asked = None;
     }
 
     /// The person's answer to the open question.
@@ -345,9 +362,13 @@ impl Run {
         self.session.holds() && self.prompt == Some(Prompt::Password)
     }
 
-    /// Whether the answer is for no eye.
+    /// Whether the answer is for no eye. Below sudo the terminal is raw whatever is asked, so the
+    /// words tell.
     pub fn hides(&self) -> bool {
-        self.session.hides()
+        let line = self.lines.current().to_lowercase();
+        let secret = |word: &str| ["password", "passphrase", "pin"].contains(&word);
+        let named = || line.split(|c: char| !c.is_alphanumeric()).any(secret);
+        self.session.hides() || (!self.session.echoes() && named())
     }
 
     /// Whether the person said no to a question that defaults to yes.
@@ -356,8 +377,41 @@ impl Run {
     }
 
     /// A question in words not known here waits on the terminal.
-    pub fn waiting(&self) -> bool {
-        self.asked.is_some()
+    pub fn waiting(&self) -> Option<&str> {
+        self.asked.as_deref()
+    }
+
+    /// What passing time brings: a question that shows only by standing still, a stop to repeat.
+    pub fn tick(&mut self) {
+        self.check_prompt();
+        if let Some((since, sent)) = self.stopping
+            && INSIST
+                .get(sent)
+                .is_some_and(|after| since.elapsed() >= *after)
+        {
+            self.insist(sent == 1);
+            self.stopping = Some((since, sent + 1));
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if self.stopping.is_none() {
+            self.interrupt();
+            self.stopping = Some((Instant::now(), 0));
+        }
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
+    /// A run that ended by the person: stopped, or canceled by a no, where the operation declares
+    /// nothing of its own for that end.
+    pub fn halted(&self, failure: &Failure) -> Option<&'static str> {
+        if self.stopping() {
+            return Some(t("Stopped"));
+        }
+        (self.declined() && failure.known.is_none()).then(|| t("Canceled"))
     }
 
     /// Keys typed into the details view go straight to the terminal, whose view comes back from
@@ -459,6 +513,17 @@ impl Run {
         self.exit.is_none()
     }
 
+    /// The last lines of its output, `lines` at most, and the unfinished one.
+    pub fn tail(&self, lines: usize) -> Vec<String> {
+        let first = self.recent.len().saturating_sub(lines);
+        let mut tail: Vec<String> = self.recent.range(first..).cloned().collect();
+        let current = self.lines.current();
+        if !current.trim().is_empty() {
+            tail.push(current);
+        }
+        tail
+    }
+
     /// The outcome, once the run ended and its last output arrived.
     pub fn result(&self) -> Option<Result<(), Failure>> {
         let (code, at) = self.exit?;
@@ -468,12 +533,8 @@ impl Run {
         if code == 0 {
             return Some(Ok(()));
         }
-        let mut tail: Vec<String> = self.recent.iter().rev().take(40).rev().cloned().collect();
-        let current = self.lines.current();
-        if !current.trim().is_empty() {
-            tail.push(current);
-        }
-        let mut failure = Failure::classify(self.op, Some(code), self.failed.as_ref(), tail);
+        let mut failure =
+            Failure::classify(self.op, Some(code), self.failed.as_ref(), self.tail(40));
         if self.declined.is_some()
             && let Some(text) = ops::text(self.op.area.declined, code)
         {
@@ -533,6 +594,7 @@ fn loggable(op: Op, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{Receiver, channel};
 
     #[test]
     fn the_sudo_that_refused_a_password_takes_the_next() {
@@ -649,5 +711,70 @@ mod tests {
         assert!(logged.contains("answered") && logged.contains("11 letters"));
         assert!(!logged.contains("open sesame"), "{logged}");
         assert!(!logged.contains("root:hash"), "{logged}");
+    }
+
+    fn run(script: &str) -> (Run, Receiver<Event>) {
+        let (tx, rx) = channel();
+        let sink = move |event| drop(tx.send(event));
+        let run = Run::standing_in(crate::ops::services::USER, script, sink);
+        (run, rx)
+    }
+
+    /// Takes what the script says until `done`.
+    fn until(run: &mut Run, rx: &Receiver<Event>, done: impl Fn(&Run) -> bool) {
+        let since = Instant::now();
+        while !done(run) {
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                run.tail(9)
+            );
+            if let Ok(event) = rx.recv_timeout(Duration::from_millis(10)) {
+                run.on_event(event);
+            }
+            run.tick();
+        }
+    }
+
+    #[test]
+    fn a_stop_that_does_not_take_is_repeated_and_then_hangs_up() {
+        let (mut run, rx) = run(
+            "trap 'echo interrupted' INT; trap 'echo gone; exit 3' HUP; echo up
+            while :; do /usr/bin/sleep 0.1; done",
+        );
+        let said =
+            |run: &Run, word: &str| run.tail(KEEP).iter().filter(|l| l.contains(word)).count();
+        until(&mut run, &rx, |r| said(r, "up") == 1);
+        run.stop();
+        until(&mut run, &rx, |r| said(r, "interrupted") == 1);
+        for after in INSIST {
+            assert_eq!(said(&run, "gone"), 0);
+            let (since, sent) = run.stopping.unwrap();
+            run.stopping = Some((since.checked_sub(after).unwrap(), sent));
+            let expected = sent + 2;
+            until(&mut run, &rx, |r| {
+                said(r, "interrupted") == expected || !r.running()
+            });
+        }
+        until(&mut run, &rx, |r| r.result().is_some());
+        let failure = run.result().unwrap().unwrap_err();
+        assert_eq!(
+            (failure.code, run.halted(&failure)),
+            (Some(3), Some("Stopped"))
+        );
+        assert_eq!((said(&run, "interrupted"), said(&run, "gone")), (2, 1));
+    }
+
+    #[test]
+    fn a_no_cancels_where_the_operation_names_no_error_of_its_own() {
+        for (code, halted) in [(1, Some("Canceled")), (0, None)] {
+            let script = format!("read -r -p 'Import it? [Y/n] ' a; exit {code}");
+            let (mut run, rx) = run(&script);
+            until(&mut run, &rx, Run::asks);
+            run.answer("n");
+            until(&mut run, &rx, |r| r.result().is_some());
+            let result = run.result().unwrap();
+            assert_eq!(result.err().and_then(|f| run.halted(&f)), halted);
+        }
     }
 }

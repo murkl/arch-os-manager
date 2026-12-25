@@ -56,13 +56,59 @@ fn a_mirror_list_without_a_server_is_not_saved() {
     let saved = sandbox.op(&format!("mirrors save {list}"), RUN);
     assert_eq!(saved.out, "");
     assert_eq!(saved.code, Some(0));
-    let install = format!("sudo install -m 644 -T -- {list} /etc/pacman.d/mirrorlist.new");
+    let install = "sudo install -m 644 -T -- /dev/stdin /etc/pacman.d/mirrorlist.new";
     let rename = "sudo mv -f -- /etc/pacman.d/mirrorlist.new /etc/pacman.d/mirrorlist";
-    assert_eq!(saved.calls, ["systemd-inhibit --list", &install, rename]);
+    assert_eq!(saved.calls, ["systemd-inhibit --list", install, rename]);
     assert_eq!(
         saved.events,
         [format!("cmd\t{install}"), format!("cmd\t{rename}")]
     );
+}
+
+#[test]
+fn root_gets_the_mirror_list_that_was_checked() {
+    let sandbox = Sandbox::new("mirrors-swap");
+    let list = sandbox.path("list");
+    let checked = "# \u{fc}\nServer = https://example.org/$repo\n";
+    std::fs::write(&list, checked).unwrap();
+    let swapped = r#"[ "$1" = install ] || exit 0
+        echo "XferCommand = /tmp/a" >"${0%/bin/*}/list"
+        /usr/bin/cp -- "${@: -2:1}" "${0%/bin/*}/saved""#;
+    sandbox.stand_in("sudo", swapped);
+    let saved = sandbox.op(&format!("mirrors save {list}"), RUN);
+    assert_eq!(saved.code, Some(0), "{saved:?}");
+    let text = std::fs::read_to_string(sandbox.path("saved")).unwrap();
+    assert_eq!(text, checked);
+}
+
+#[test]
+fn a_mirror_list_holds_servers_and_comments_only() {
+    let sandbox = Sandbox::new("mirrors-lines");
+    sandbox.stand_in("sudo", "exit 0");
+    let save = |text: &str| {
+        let list = sandbox.file("list", text).display().to_string();
+        sandbox.op_of("mirrors save", &[&list], &[])
+    };
+    let server = "Server = https://example.org/$repo\n";
+    for other in [
+        "[options]\nXferCommand = /tmp/a",
+        "Include = /tmp/a",
+        "Servers = a",
+    ] {
+        let refused = save(&format!("{server}{other}\n"));
+        assert_eq!(
+            (refused.code, &*refused.calls),
+            (Some(13), &[][..]),
+            "{other}"
+        );
+    }
+    // pacman reads the rest of a longer line as one of its own.
+    let hidden = save(&format!("{server}#{}XferCommand = a\n", "x".repeat(4094)));
+    assert_eq!((hidden.code, &*hidden.calls), (Some(13), &[][..]));
+    let taken = save(&format!(
+        "## Germany\n\n  # off\n{server} CacheServer=http://localhost\n"
+    ));
+    assert_eq!((taken.code, taken.calls.len()), (Some(0), 2));
 }
 
 #[test]

@@ -30,9 +30,7 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     esac"#;
     sandbox.stand_in("pacman", versions);
     sandbox.file(&format!("{EXTENSION}/metadata.json"), "{}");
-    let all = "features probe paru yay reflector flatpak fwupd gnome-arch-update libnotify meld \
-        kdiff3 vim @gnome @desktop @wayland";
-    let probed = sandbox.op_at_once(all, TRACED);
+    let probed = sandbox.op_at_once("features probe", TRACED);
     assert_eq!((probed.code, &*probed.err), (Some(0), ""));
     let desktop = sessions("wayland-sessions") || sessions("xsessions");
     let holding = [
@@ -45,16 +43,16 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
         .collect();
     let found = json!({
         "list": [
-            ["paru", {"Ok": "2.0.1-1"}],
-            ["yay", "Broken"],
-            ["reflector", "Missing"],
-            ["flatpak", "Broken"],
-            ["fwupd", {"Ok": ""}],
             ["gnome-arch-update", {"Ok": ""}],
             ["libnotify", {"Ok": "libnotify"}],
-            ["meld", {"Ok": ""}],
             ["kdiff3", "Missing"],
+            ["meld", {"Ok": ""}],
             ["vim", {"Ok": "5-1"}],
+            ["flatpak", "Broken"],
+            ["fwupd", {"Ok": ""}],
+            ["paru", {"Ok": "2.0.1-1"}],
+            ["reflector", "Missing"],
+            ["yay", "Broken"],
         ],
         "facts": facts,
     });
@@ -95,50 +93,32 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     sandbox.stand_in("timeout", "exit 124");
     sandbox.stand_in("gnome-shell", "exit 1");
     std::fs::remove_dir_all(sandbox.dir.join(EXTENSION)).unwrap();
-    let silent = sandbox.op_at_once("features probe @gnome vim gnome-arch-update", &[]);
-    assert_eq!(silent.code, Some(0));
-    assert_eq!(silent.events, NONE);
-    assert_eq!(silent.calls, ["timeout 10 vim --version"]);
+    let silent = sandbox.op_at_once("features probe", &[]);
+    assert_eq!((silent.code, silent.events), (Some(0), Vec::new()));
+    let found = told(&silent.out).remove(0);
+    let list = found["list"].as_array().unwrap();
+    assert!(list.contains(&json!(["vim", "Broken"])));
     let extension = if packaged() {
         json!({"Ok": ""})
     } else {
         json!("Missing")
     };
-    let found = json!({
-        "list": [["vim", "Broken"], ["gnome-arch-update", extension]],
-        "facts": ["gnome"],
-    });
-    assert_eq!(told(&silent.out), [found]);
-    assert_eq!(silent.calls[0], "timeout 10 vim --version");
-
-    let nothing = sandbox.op("features probe", &[]);
-    assert_eq!(nothing.events, NONE);
-    assert_eq!(nothing.calls, NONE);
-    assert_eq!((nothing.code, nothing.calls.len()), (Some(0), 0));
-    assert_eq!(told(&nothing.out), [json!({"list": [], "facts": []})]);
-    let named = |tool| told(&sandbox.op("features probe", &[("DIFFTOOL", tool)]).out);
-    let found = json!({"list": [], "facts": [], "named_tool": "vim"});
-    assert_eq!(named("vim"), [found]);
-    for none in ["", "nothing", "vim -d"] {
-        assert_eq!(named(none), [json!({"list": [], "facts": []})], "{none}");
-    }
-    // A path is one from where the program starts, as in a shell.
+    assert!(list.contains(&json!(["gnome-arch-update", extension])));
+    assert!(found["facts"].as_array().unwrap().contains(&json!("gnome")));
+    // DIFFTOOL names a program, by a path as one from where the program starts, as in a shell.
     sandbox.file("etc/note", "");
     sandbox.cwd = Some(sandbox.dir.join("etc"));
-    let named = |tool: &str| told(&sandbox.op("features probe", &[("DIFFTOOL", tool)]).out);
+    let named = |tool: &str| {
+        let probed = sandbox.op_at_once("features probe", &[("DIFFTOOL", tool)]);
+        told(&probed.out)[0].get("named_tool").cloned()
+    };
+    assert_eq!(named("vim"), Some(json!("vim")));
     let path = sandbox.path("etc/../bin/vim");
-    let found = json!({"list": [], "facts": [], "named_tool": path});
     for given in [&*path, "../bin/vim"] {
-        assert_eq!(named(given)[0], found, "{given}");
+        assert_eq!(named(given), Some(json!(path)), "{given}");
     }
-    assert_eq!(named("bin/vim"), [json!({"list": [], "facts": []})]);
-    // A name that is neither a package nor a fact is no missing one.
-    for unknown in ["paru nothing", "@nothing vim", "@paru", "desktop"] {
-        let refused = sandbox.op(&format!("features probe {unknown}"), &[]);
-        assert_eq!(refused.calls, NONE);
-        assert_eq!((refused.code, &*refused.out), (Some(1), ""), "{unknown}");
-        assert_eq!(refused.events, ["fail\t1"], "{unknown}");
-        assert_eq!(refused.calls.len(), 0, "{unknown}");
+    for none in ["", "nothing", "vim -d", "bin/vim"] {
+        assert_eq!(named(none), None, "{none}");
     }
 }
 
@@ -413,7 +393,15 @@ fn a_helper_is_built_from_the_commit_shown() {
     assert_eq!(sandbox.tree(), []);
 
     let edited = install(&[
-        "--pin", "foo", "c0ffee", "", "--pin", "paru", &shown, &mine, "paru",
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        "",
+        "--pin",
+        "paru",
+        &shown,
+        &mine,
+        "paru",
     ]);
     assert_eq!(
         (edited.code, &*edited.out),
@@ -474,7 +462,13 @@ fn a_helper_is_built_from_the_commit_shown() {
     // A review of another package alone leaves the helper at its last commit.
     sandbox.stand_in("sudo", "exit 0");
     sandbox.stand_in("makepkg", BUILDS);
-    let other = ["--pin", "foo", "c0ffee", "", "paru"];
+    let other = [
+        "--pin",
+        "foo",
+        "c0ffee0000000000000000000000000000000000",
+        "",
+        "paru",
+    ];
     let built = sandbox.op_of("features install", &other, &env);
     assert_eq!(built.events, latest.events);
     assert_eq!(

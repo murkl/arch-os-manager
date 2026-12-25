@@ -43,11 +43,14 @@ pub static AREA: Area = Area {
                 "Installing the GNOME extension",
                 extension_install,
             ),
-            Operation::new(
-                "extension-remove",
-                "Removing the GNOME extension",
-                extension_remove,
-            ),
+            Operation {
+                confirm: Some("Remove the extension?\nResets its settings.\n"),
+                ..Operation::new(
+                    "extension-remove",
+                    "Removing the GNOME extension",
+                    extension_remove,
+                )
+            },
         ],
     )
 };

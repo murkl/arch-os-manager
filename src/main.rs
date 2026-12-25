@@ -1,6 +1,7 @@
 //! The System Manager: a runtime for the operations in `ops`, as a terminal or window interface.
 
 mod cli;
+mod connector;
 mod data;
 mod i18n;
 mod integration;
