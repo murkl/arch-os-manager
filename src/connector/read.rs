@@ -4,7 +4,7 @@ use dbus_crossroads::MethodErr;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -167,6 +167,11 @@ pub fn runnable(name: &str, args: &[String]) -> Result<Op, MethodErr> {
     let (_, most) = run.ok_or_else(|| invalid(format!("{op} is no run")))?;
     if pins(args).any(|pin| pin.len() < 4 || !pin[3].is_empty()) {
         return Err(invalid("--pin takes a base, a commit and an empty text"));
+    }
+    // Only the last would count, and the password question could show another.
+    let mut bases = HashSet::new();
+    if let Some(pin) = pins(args).find(|pin| !bases.insert(&pin[1])) {
+        return Err(invalid(format!("{:?} has more than one --pin", pin[1])));
     }
     if pins(args).next().is_some() && !BUILDS.contains(&op) {
         return Err(invalid(format!("{op} takes no --pin")));

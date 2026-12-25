@@ -651,17 +651,18 @@ fn asks(job: &Job) -> Option<Value> {
     })
 }
 
-/// What the password before a run is for: its title and what it gets, in one line that names how
-/// much is left out and shows what would hide or turn it.
+/// What the password before a run is for: its title, what it gets and the commit of each AUR
+/// package, in one line that names how much is left out and shows what would hide or turn it.
 fn purpose(op: Op, args: &[String]) -> String {
     let own = args.iter().skip(4 * pins(args).count());
     let own = own.filter(|arg| *arg != "--reviewed");
     // The comments of a mirror list would keep its servers out of sight.
     let sets = |line: &str| !line.is_empty() && !line.starts_with('#');
     let lines = own.flat_map(|arg| arg.lines());
-    let lines: Vec<&str> = lines
-        .filter(|line| op != ops::mirrors::SAVE || sets(line.trim_start()))
-        .collect();
+    let lines = lines.filter(|line| op != ops::mirrors::SAVE || sets(line.trim_start()));
+    let built = pins(args).map(|pin| format!("{}@{:.7}", pin[1], pin[2]));
+    let built: Vec<String> = built.collect();
+    let lines: Vec<&str> = lines.chain(built.iter().map(String::as_str)).collect();
     let readable = |c: char| match c {
         ' '..='~' => c.to_string(),
         '\u{c0}'..='\u{24f}' => c.to_string(),
@@ -842,7 +843,7 @@ mod tests {
         assert_eq!(question["rejected"], false);
         assert_eq!(
             question["text"],
-            format!("{}: foo bar", ops::packages::REMOVE.title())
+            format!("{}: foo bar foo@0", ops::packages::REMOVE.title())
         );
         assert_eq!(
             name(b.engine.answer(first, "right").unwrap_err()),
@@ -1028,14 +1029,17 @@ mod tests {
             purpose(op, &args)
         };
         let title = ops::packages::INSTALL.title();
-        let pin = ["--pin", "foo", "abc", ""];
+        let commit = "6a21f0c9".repeat(5);
+        let pins = ["--pin", "foo", &commit, "", "--pin", "a\nb", "é", ""];
         assert_eq!(
             said(
                 ops::packages::INSTALL,
-                &[&pin[..], &["aur", "foo"]].concat()
+                &[&pins[..], &["aur", "foo"]].concat()
             ),
-            format!("{title}: aur foo")
+            format!("{title}: aur foo foo@6a21f0c a<U+000A>b@é")
         );
+        let cut = said(ops::packages::INSTALL, &pins[..4].repeat(40));
+        assert!(cut.ends_with(" foo@6a21f0c … (+24)"), "{cut}");
         let many = vec!["firefox"; 40];
         let cut = said(ops::packages::INSTALL, &many);
         assert!(cut.ends_with(" firefox … (+15)"), "{cut}");
