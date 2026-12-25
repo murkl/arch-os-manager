@@ -496,6 +496,7 @@ mod tests {
             ("Start", "", none()),
             ("Start", "upgrade run", pin("pkgname=yay")),
             ("Start", "upgrade run", pin("")[..3].to_vec()),
+            ("Start", "upgrade run", [pin(""), pin("")].concat()),
         ] {
             let refused = call(&mut cr, NAME, method, (operation, args.clone()));
             assert_eq!(

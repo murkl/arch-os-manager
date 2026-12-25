@@ -345,7 +345,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `desktop extension-install`, `desktop extension-remove` | none, installs or removes `gnome-arch-update` |
 | `system reboot` | |
 
-Show `confirm` before the start, and ask before `stop`, `restart` or `disable` of a unit with `session`. An argument too many, a `--pin` that is malformed or of no use to the run, and a package file others could change fail the call, any other wrong argument fails the run.
+Show `confirm` before the start, and ask before `stop`, `restart` or `disable` of a unit with `session`. An argument too many, a `--pin` that is malformed, repeats a package base or is of no use to the run, and a package file others could change fail the call, any other wrong argument fails the run.
 
 While `review` is `true`, a run builds an AUR package only as it was shown, an AUR helper from `features install` too. Pass `--pin`, package base, `commit` of `packages pkgbuild` and an empty argument for each package base, dependencies included, before the other arguments. `packages aur-info` names the base of a package. `busctl` needs `--` before `call` for such arguments.
 
@@ -425,7 +425,7 @@ loop.run();
 ```
 
 > [!CAUTION]
-> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. A question names what the password is for. The setting is no protection against a program that changes `settings.yaml`.
+> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. The password question names what it is for and the short commit of each pinned AUR package. It counts what does not fit. The setting is no protection against a program that changes `settings.yaml`.
 
 ## Files
 
