@@ -3,7 +3,7 @@
 use ratatui::style::{Color, Modifier, Style as Cell};
 
 use super::Tone;
-use crate::theme::{Colors, Rgb};
+use crate::ui::theme::{Colors, Rgb};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Style {

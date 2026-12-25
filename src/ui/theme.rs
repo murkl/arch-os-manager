@@ -1,4 +1,4 @@
-//! Themes: a name and eight colours, from `themes/` in the binary and `~/.arch-os/themes`.
+//! Themes: a name and eight colours, from `src/assets/themes/` in the binary and `~/.arch-os/themes`.
 
 use serde::{Deserialize, Deserializer};
 
@@ -51,10 +51,10 @@ pub struct Theme {
 
 pub const DEFAULT: &str = "nord";
 
-/// The files of `themes/` by id, each with its text.
+/// The files of `src/assets/themes/` by id, each with its text.
 macro_rules! built_in {
     ($($id:literal,)*) => {
-        &[$(($id, include_str!(concat!("../themes/", $id, ".yaml")))),*]
+        &[$(($id, include_str!(concat!("../assets/themes/", $id, ".yaml")))),*]
     };
 }
 
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn every_file_of_themes_is_built_in_and_reads() {
-        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/themes");
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/themes");
         let mut files: Vec<String> = std::fs::read_dir(folder)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())

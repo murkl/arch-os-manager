@@ -14,6 +14,9 @@ mod logo;
 mod pages;
 mod style;
 mod target;
+pub(crate) mod term;
+pub(crate) mod theme;
+pub(crate) mod window;
 
 pub use app::App;
 #[cfg(test)]
@@ -41,7 +44,7 @@ use crate::ops::{self, Op};
 use crate::run::{self, Failure};
 use crate::settings::Settings;
 use crate::state::State;
-use crate::theme::Theme;
+use crate::ui::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -506,11 +509,14 @@ struct Load {
 
 /// The theme the settings name, else the default, else the first there is.
 fn chosen<'a>(themes: &'a [Theme], settings: &Settings) -> &'a Theme {
-    let id = settings.theme.as_deref().unwrap_or(crate::theme::DEFAULT);
+    let id = settings
+        .theme
+        .as_deref()
+        .unwrap_or(crate::ui::theme::DEFAULT);
     themes
         .iter()
         .find(|t| t.id == id)
-        .or_else(|| themes.iter().find(|t| t.id == crate::theme::DEFAULT))
+        .or_else(|| themes.iter().find(|t| t.id == crate::ui::theme::DEFAULT))
         .unwrap_or(&themes[0])
 }
 
@@ -788,7 +794,7 @@ impl Ctx {
     pub fn detached() -> Ctx {
         let (tx, _) = std::sync::mpsc::sync_channel(1);
         let (settings, state) = Default::default();
-        let themes = crate::theme::all();
+        let themes = crate::ui::theme::all();
         Ctx::new(tx, Arc::new(|| {}), settings, None, state, themes, false)
     }
 

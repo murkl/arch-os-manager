@@ -52,7 +52,7 @@ impl App {
                 .and_then(Lang::from_code)
                 .unwrap_or_else(Lang::detect),
         );
-        let (themes, theme_errors) = crate::theme::all();
+        let (themes, theme_errors) = crate::ui::theme::all();
         for e in &theme_errors {
             crate::warn!("theme skipped: {e}");
         }

@@ -9,6 +9,11 @@ static LOG: Mutex<Option<Log>> = Mutex::new(None);
 
 const ROTATE_AT: u64 = 2 * 1024 * 1024;
 
+/// A full log, moved aside.
+fn rotated(path: &Path) -> PathBuf {
+    path.with_extension("log.1")
+}
+
 struct Log {
     path: PathBuf,
     file: File,
@@ -21,7 +26,7 @@ impl Log {
             std::fs::create_dir_all(dir)?;
         }
         if std::fs::metadata(path).is_ok_and(|m| m.len() > ROTATE_AT) {
-            let _ = std::fs::rename(path, path.with_extension("log.1"));
+            let _ = std::fs::rename(path, rotated(path));
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Log {
@@ -35,7 +40,7 @@ impl Log {
     fn write(&mut self, level: &str, msg: &str) {
         let now = jiff::Timestamp::now().to_zoned_datetime(crate::data::zone().clone());
         let now = now.strftime("%Y-%m-%d %H:%M:%S");
-        let text: String = msg
+        let text: String = neutral(msg)
             .lines()
             .map(|line| format!("{now} {level:<5} {line}\n"))
             .collect();
@@ -51,6 +56,24 @@ impl Log {
 pub fn init(path: &Path) -> std::io::Result<()> {
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Log::open(path)?);
     Ok(())
+}
+
+/// The text with the home as `~`, so a log passed on does not name the person.
+fn neutral(text: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match home.trim_end_matches('/') {
+        "" => text.into(),
+        home => text.replace(home, "~"),
+    }
+}
+
+/// The last lines, also from before the log was rotated.
+pub fn recent(path: &Path, lines: usize) -> std::io::Result<String> {
+    let mut text = std::fs::read(rotated(path)).unwrap_or_default();
+    text.extend(std::fs::read(path)?);
+    let text = neutral(&String::from_utf8_lossy(&text));
+    let skipped = text.lines().count().saturating_sub(lines);
+    Ok(text.split_inclusive('\n').skip(skipped).collect())
 }
 
 pub fn write(level: &str, msg: &str) {

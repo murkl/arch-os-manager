@@ -1350,6 +1350,9 @@ msgstr "Listet ausstehende Updates auf. Endet mit 2, wenn keine anstehen."
 msgid "Notifies about pending updates. With --new, only about new ones."
 msgstr "Benachrichtigt über ausstehende Updates. Mit --new nur über neue."
 
+msgid "Writes a bug report from the log."
+msgstr "Schreibt einen Fehlerbericht aus dem Protokoll."
+
 msgid "Taking a snapshot"
 msgstr "Snapshot wird angelegt"
 

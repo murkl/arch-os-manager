@@ -28,6 +28,10 @@ pub fn log() -> PathBuf {
     home().join("logs").join("system-manager.log")
 }
 
+pub fn report() -> PathBuf {
+    home().join("logs").join("report.txt")
+}
+
 pub fn news_archive() -> PathBuf {
     home().join("news.json")
 }
