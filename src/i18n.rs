@@ -277,6 +277,9 @@ pub fn used() -> std::collections::BTreeSet<String> {
         add(package.adds);
         package.note.into_iter().for_each(&mut add);
     }
+    crate::ops::desktop::INTERVALS
+        .iter()
+        .for_each(|every| add(every.label));
     crate::ops::features::FACTS
         .iter()
         .for_each(|fact| add(fact.why));

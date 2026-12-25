@@ -349,8 +349,10 @@ fn check() -> ExitCode {
 
 fn notify(only_new: bool) -> ExitCode {
     let read = setup().and_then(|(settings, features)| Ok((settings, pending(&features)?)));
-    let shown = read
-        .and_then(|(settings, pending)| crate::integration::notify(&settings, pending, only_new));
+    let page = crate::ui::window::can_open().then(|| Target::Upgrade.id());
+    let shown = read.and_then(|(settings, pending)| {
+        crate::integration::notify(&settings, pending, only_new, page)
+    });
     match shown {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {

@@ -1,4 +1,5 @@
-//! Where the program keeps its files: `~/.arch-os`, or `$SM_HOME` for a throwaway run.
+//! Where the program keeps its files: `~/.arch-os`, or `$SM_HOME` for a throwaway run. How a file
+//! is replaced whole and held while it changes.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

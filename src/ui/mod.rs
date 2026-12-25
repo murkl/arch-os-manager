@@ -12,6 +12,8 @@ mod input;
 mod list;
 mod logo;
 mod pages;
+mod raster;
+mod signs;
 mod style;
 mod target;
 pub(crate) mod term;

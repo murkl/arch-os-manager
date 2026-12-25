@@ -4,8 +4,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
-use super::detail::{Span, signs, visible};
 use super::draw::{put, scrollbar, width};
+use super::signs::{Span, signs, visible};
 use super::{Ctx, Key, Tone};
 
 /// The lines of a text in pieces of their own tone.

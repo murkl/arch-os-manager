@@ -193,6 +193,10 @@ pub const HELPERS: [Helper; 2] = [
     },
 ];
 
+pub fn helper_names() -> [&'static str; HELPERS.len()] {
+    HELPERS.map(|helper| helper.name)
+}
+
 /// The helper on AUR packages, without its own review, which the interface has shown before. It
 /// builds through this program as makepkg and loads anew, as its copy of the same version may
 /// be of another commit.
