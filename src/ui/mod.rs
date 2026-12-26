@@ -24,9 +24,15 @@ pub use draw::card;
 pub use fetch::settle;
 pub use style::Style;
 
+use std::io;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+use ratatui::Terminal;
+use ratatui::backend::{Backend, ClearType, WindowSize};
+use ratatui::buffer::{Buffer, Cell, CellWidth};
+use ratatui::layout::{Position, Rect, Size};
 
 use crate::data::cleanup::Plan;
 use crate::data::firmware::Firmware;
@@ -201,6 +207,100 @@ pub fn next_beat(now: Instant, pace: Duration) -> Instant {
         return start;
     }
     start + Duration::from_nanos((beats(now, pace) + 1) * pace.as_nanos() as u64)
+}
+
+/// The cell grid ratatui draws into. A terminal or a window shows it once it changed, so a frame
+/// that looks as the one before costs neither of them anything.
+struct Grid {
+    buffer: Buffer,
+    /// Where ratatui put the cursor of a text box, none while no box is typed into.
+    cursor: Option<Position>,
+    /// A cell, the cursor or the size changed since the grid was last shown.
+    changed: bool,
+}
+
+impl Grid {
+    /// A grid to draw into, which nothing has shown yet.
+    fn terminal() -> Terminal<Grid> {
+        Terminal::new(Grid {
+            buffer: Buffer::empty(Rect::new(0, 0, 80, 24)),
+            cursor: None,
+            changed: true,
+        })
+        .expect("an in-memory grid")
+    }
+
+    /// Takes the size of `area`, and returns whether it had another.
+    fn fit(&mut self, area: Rect) -> bool {
+        let other = self.buffer.area != area;
+        if other {
+            self.buffer = Buffer::empty(area);
+            self.changed = true;
+        }
+        other
+    }
+}
+
+impl Backend for Grid {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        for (x, y, cell) in content {
+            if let Some(c) = self.buffer.cell_mut((x, y)) {
+                *c = cell.clone();
+                self.changed = true;
+            }
+            // A wide character covers the cells after it, which ratatui leaves out, as a
+            // terminal overwrites them by itself.
+            for covered in 1..cell.cell_width() {
+                if let Some(c) = self.buffer.cell_mut((x + covered, y)) {
+                    *c = cell.clone();
+                    c.set_symbol(" ");
+                }
+            }
+        }
+        Ok(())
+    }
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.changed |= self.cursor.take().is_some();
+        Ok(())
+    }
+    // Shown wherever ratatui put it, so this has nothing left to do.
+    fn show_cursor(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        Ok(self.cursor.unwrap_or(Position::ORIGIN))
+    }
+    fn set_cursor_position<P: Into<Position>>(&mut self, at: P) -> io::Result<()> {
+        let at = Some(at.into());
+        self.changed |= self.cursor != at;
+        self.cursor = at;
+        Ok(())
+    }
+    fn clear(&mut self) -> io::Result<()> {
+        self.buffer.reset();
+        self.changed = true;
+        Ok(())
+    }
+    fn clear_region(&mut self, _: ClearType) -> io::Result<()> {
+        self.clear()
+    }
+    fn size(&self) -> io::Result<Size> {
+        Ok(self.buffer.area.as_size())
+    }
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        Ok(WindowSize {
+            columns_rows: self.buffer.area.as_size(),
+            pixels: Size::default(),
+        })
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub type PageId = u64;
@@ -423,6 +523,13 @@ pub trait Page {
 mod tests {
     use std::path::Path;
 
+    use ratatui::Terminal;
+    use ratatui::buffer::{Buffer, Cell};
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+
+    use super::Grid;
+
     fn sources(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -459,6 +566,80 @@ mod tests {
             let quit = matches!(rx.recv_timeout(wait), Ok(super::Msg::Quit));
             assert_eq!(quit, taken);
         }
+    }
+
+    #[test]
+    fn a_grid_changes_only_with_what_it_shows() {
+        let mut grid = Grid::terminal();
+        let mut frame = |text: &str, cursor: Option<(u16, u16)>, width| {
+            grid.backend_mut().fit(Rect::new(0, 0, width, 1));
+            let draw = |frame: &mut ratatui::Frame| {
+                frame.buffer_mut().set_string(0, 0, text, Style::default());
+                if let Some(at) = cursor {
+                    frame.set_cursor_position(at);
+                }
+            };
+            grid.draw(draw).unwrap();
+            std::mem::take(&mut grid.backend_mut().changed)
+        };
+        assert!(frame("one", None, 4));
+        assert!(!frame("one", None, 4));
+        assert!(frame("two", None, 4));
+        assert!(frame("two", Some((1, 0)), 4));
+        assert!(!frame("two", Some((1, 0)), 4));
+        assert!(frame("two", None, 4));
+        assert!(frame("two", None, 5));
+        assert!(!frame("two", None, 5));
+    }
+
+    #[test]
+    fn a_symbol_covers_the_cells_the_buffer_gives_it() {
+        let grid = Grid {
+            buffer: Buffer::empty(Rect::new(0, 0, 4, 1)),
+            cursor: None,
+            changed: false,
+        };
+        let mut terminal = Terminal::new(grid).unwrap();
+        for text in ["XXXX", "ｶﾞ"] {
+            let draw = |frame: &mut ratatui::Frame| {
+                frame.buffer_mut().set_string(0, 0, text, Style::default());
+            };
+            terminal.draw(draw).unwrap();
+        }
+        let cells = terminal.backend().buffer.content().iter();
+        assert_eq!(cells.map(Cell::symbol).collect::<String>(), "ｶﾞ   ");
+    }
+
+    #[test]
+    fn a_card_over_a_wide_symbol_shows_its_border() {
+        let ctx = crate::ui::Ctx::detached();
+        let area = Rect::new(0, 0, 72, 3);
+        let grid = Grid {
+            buffer: Buffer::empty(area),
+            cursor: None,
+            changed: false,
+        };
+        let mut terminal = Terminal::new(grid).unwrap();
+        let rows = |buffer: &Buffer| -> Vec<String> {
+            let row = |y| (0..3).map(|x| buffer[(x, y)].symbol()).collect();
+            (1..3).map(row).collect()
+        };
+        let mut drawn = Vec::new();
+        for asked in [false, true] {
+            let draw = |frame: &mut ratatui::Frame| {
+                let buf = frame.buffer_mut();
+                for (y, text) in ["aaaa", "a日aa", "ｶﾞaa"].into_iter().enumerate() {
+                    buf.set_string(0, y as u16, text, Style::default());
+                }
+                if asked {
+                    crate::ui::card(area, buf, 3, &ctx);
+                }
+            };
+            drawn = rows(terminal.draw(draw).unwrap().buffer);
+        }
+        let [_, _, corner, _, _, side] = ctx.style.glyphs.border;
+        assert_eq!(drawn, [format!("a {side}"), format!("  {corner}")]);
+        assert_eq!(rows(&terminal.backend().buffer), drawn);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use ratatui::crossterm::event::{
 };
 
 use crate::target::Target;
-use crate::ui::{App, FRAME, Key, Msg};
+use crate::ui::{App, FRAME, Grid, Key, Msg};
 
 pub fn run(start: Option<Target>) -> std::io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(crate::run::QUEUE);
@@ -55,11 +55,20 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
         release();
         restore(info);
     }));
+    let mut grid = Grid::terminal();
     let result = (|| {
         let mut started = false;
         let mut wheel = false;
         loop {
-            terminal.draw(|f| app.draw(f))?;
+            // The size is read here alone, so the grid and what the terminal holds agree.
+            terminal.autoresize()?;
+            grid.backend_mut().fit(terminal.get_frame().area());
+            grid.draw(|f| app.draw(f))?;
+            let frame = grid.backend_mut();
+            if std::mem::take(&mut frame.changed) {
+                terminal.current_buffer_mut().clone_from(&frame.buffer);
+                terminal.apply_buffer_with_cursor(frame.cursor)?;
+            }
             if app.wheel() != wheel {
                 wheel = !wheel;
                 match wheel {

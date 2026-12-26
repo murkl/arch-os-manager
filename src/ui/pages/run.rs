@@ -446,8 +446,9 @@ impl Page for PasswordPage {
         true
     }
 
+    /// A program it waits for turns the spinner, and `tick` reads its end.
     fn animating(&self, _: &Ctx) -> bool {
-        true
+        self.probe.is_some() || self.auth.is_some()
     }
 }
 
@@ -1402,6 +1403,18 @@ mod tests {
         assert!(page.wheel());
         page.outcome = Some((Ok(()), Instant::now()));
         assert!(!page.wheel());
+    }
+
+    #[test]
+    fn the_password_page_moves_only_while_a_program_checks() {
+        let ctx = Ctx::detached();
+        let op = ops::system::VALIDATE;
+        let mut page = PasswordPage::new(Job::new(op, Vec::new()));
+        // The question stands and waits for the person.
+        page.needed = true;
+        assert!(!page.animating(&ctx));
+        page.auth = Some(Run::standing_in(op, "exit 0", |_| {}));
+        assert!(page.animating(&ctx));
     }
 
     #[test]
