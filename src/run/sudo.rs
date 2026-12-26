@@ -39,6 +39,14 @@ pub fn forget() {
     }
 }
 
+/// The password belongs to the whole process, so a test that holds, reads or forgets one runs
+/// alone.
+#[cfg(test)]
+pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// From here on no core dump holds the memory of this process, and no other process of the user
 /// reads it, as ssh-agent does.
 pub fn guard() {
@@ -156,6 +164,7 @@ fn renewed(password: &str) -> bool {
 mod tests {
     #[test]
     fn an_empty_password_is_never_held() {
+        let _alone = super::alone();
         super::set(String::new());
         assert_eq!(super::get(), None);
     }

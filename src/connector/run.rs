@@ -738,11 +738,8 @@ fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::MutexGuard;
     use std::sync::mpsc::{Receiver, sync_channel};
-    use std::sync::{Mutex, MutexGuard};
-
-    /// The password belongs to the whole process, so what holds one is tried alone.
-    static ALONE: Mutex<()> = Mutex::new(());
 
     /// An engine out of reach of the system, whose runs are scripts of the tests.
     struct Bench {
@@ -754,7 +751,7 @@ mod tests {
     /// With `check` in place of `system validate` while no password is held. Of those held only
     /// `right` is taken, and `barred` is of a user sudo turns away.
     fn bench(check: &'static str, script: &'static str) -> Bench {
-        let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let alone = sudo::alone();
         sudo::forget();
         let (tx, rx) = sync_channel(crate::run::QUEUE);
         let launch = Box::new(move |op: Op, _: &[String], sink| {

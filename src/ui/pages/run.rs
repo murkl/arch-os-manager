@@ -1406,6 +1406,7 @@ mod tests {
 
     #[test]
     fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {
+        let _alone = run::sudo::alone();
         let mut ctx = Ctx::detached();
         let (run, events) = Run::asked_again();
         let mut page = RunPage::new(Job::new(ops::system::VALIDATE, Vec::new()));

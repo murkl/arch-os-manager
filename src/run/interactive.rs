@@ -598,6 +598,7 @@ mod tests {
 
     #[test]
     fn the_sudo_that_refused_a_password_takes_the_next() {
+        let _alone = sudo::alone();
         let mut cmd = std::process::Command::new("/usr/bin/bash");
         let script = r#"echo lecture; echo "$0"; sleep 0.3
             read -r first <&4; echo Sorry, try again.
@@ -630,6 +631,7 @@ mod tests {
     /// words of its own.
     #[test]
     fn the_person_is_asked_only_for_a_password_sudo_refused() {
+        let _alone = sudo::alone();
         let mut cmd = std::process::Command::new("/usr/bin/bash");
         let script = r#"while printf '%s\n' "$0" && read -r word <&4; do
                 if [ "$word" = right ]; then echo '"Settled"' >&3; exit 0; fi
@@ -660,6 +662,7 @@ mod tests {
 
     #[test]
     fn a_check_left_at_its_question_ends_at_once() {
+        let _alone = sudo::alone();
         let (mut run, events) = Run::asked_again();
         run.interrupt();
         while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
