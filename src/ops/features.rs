@@ -1,7 +1,7 @@
 //! The optional packages: what each adds and needs, whether it works, and installing or removing
 //! one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 
 use serde::{Deserialize, Serialize};
@@ -190,12 +190,14 @@ pub static OPTIONAL: &[(&str, &[Optional])] = &[
             Optional::new("paru", "Builds and updates packages from the AUR.", |cx| {
                 answers(cx, &["paru", "--version"])
             }),
+            // Only looked up, as starting it costs: reflector 2023 loads Python for --help,
+            // up to half a second.
             Optional {
                 timer: Some("reflector.timer"),
                 setup: Some(rank_by_speed),
                 note: Some("Runs weekly. Country from the time zone."),
-                ..Optional::new("reflector", "Ranks the mirrors by speed.", |cx| {
-                    answers(cx, &["reflector", "--help"])
+                ..Optional::new("reflector", "Ranks the mirrors by speed.", |_| {
+                    installed("reflector")
                 })
             },
             Optional::new("yay", "Builds and updates packages from the AUR.", |cx| {
@@ -348,22 +350,28 @@ fn answers(cx: &Cx, command: &[&str]) -> Probed {
     }
 }
 
-/// How a package does, with the version where it works. pacman names the package that provides it,
-/// as paru-bin for paru.
-fn status(cx: &Cx, package: &Optional) -> Status {
-    match (package.probe)(cx) {
-        Probed::Works => {
-            let asked = ["-Q", "--", package.name];
-            let (version, known) = cx.cmd("pacman", asked).quiet().said();
-            let version = if known.is_ok() { &*version } else { "" };
-            let version = version
-                .split_once(' ')
-                .map_or(version, |(_, version)| version);
-            Status::Ok(version.to_string())
-        }
-        Probed::Missing => Status::Missing,
-        Probed::Broken => Status::Broken,
+/// The version of each package asked for that pacman knows, from what `pacman -Q` prints and
+/// says. It prints a line each in the order asked, named by the package that provides it, as
+/// `paru-bin 2.0.1-1` for paru, and says `error: package 'yay' was not found` for the others.
+fn versions<'a>(asked: &[&'a str], told: &'a str) -> HashMap<&'a str, &'a str> {
+    let unknown = |line: &'a str| {
+        let name = line.strip_prefix("error: package '")?;
+        name.strip_suffix("' was not found")
+    };
+    let unknown: Vec<&str> = told.split('\n').filter_map(unknown).collect();
+    let known = asked.iter().filter(|name| !unknown.contains(name));
+    let known: Vec<&str> = known.copied().collect();
+    // Whatever else it says holds more than two words.
+    let version = |line: &'a str| {
+        let (_, version) = line.split_once(' ')?;
+        (!version.contains(' ')).then_some(version)
+    };
+    let versions: Vec<&str> = told.split('\n').filter_map(version).collect();
+    // With a line more or less, a package would get the version of another.
+    if known.len() != versions.len() {
+        return HashMap::new();
     }
+    known.into_iter().zip(versions).collect()
 }
 
 /// The facts that hold, and the optional packages named, without a name every one. All are
@@ -374,19 +382,39 @@ fn probe(cx: &mut Cx, names: &[String]) -> Result {
     }
     let named = |name: &str| names.is_empty() || names.iter().any(|named| named == name);
     let cx = &*cx;
-    let list = std::thread::scope(|at_once| {
+    let probed = std::thread::scope(|at_once| {
         let asked: Vec<_> = packages()
             .filter(|(_, name, _)| named(name))
-            .map(|(_, name, package)| (name, at_once.spawn(|| status(cx, package))))
+            .map(|(_, name, package)| (name, at_once.spawn(|| (package.probe)(cx))))
             .collect();
         let told = asked
             .into_iter()
-            .map(|(name, asked)| Ok((name.to_string(), asked.join()?)));
+            .map(|(name, asked)| Ok((name, asked.join()?)));
         told.collect::<std::thread::Result<Vec<_>>>()
     });
+    let probed = probed.map_err(|_| "panicked").or_fail("probe")?;
+    let works = |(_, probed): &&(&str, Probed)| matches!(probed, Probed::Works);
+    let works: Vec<&str> = probed.iter().filter(works).map(|(name, _)| *name).collect();
+    // One call for all, as pacman takes a moment to start. Without a name it lists every package.
+    let told = match works.is_empty() {
+        true => String::new(),
+        false => {
+            let asked = ["-Q", "--"].iter().chain(&works);
+            cx.cmd("pacman", asked).merged().said().0
+        }
+    };
+    let versions = versions(&works, &told);
+    let status = |(name, probed): (&str, Probed)| {
+        let status = match probed {
+            Probed::Works => Status::Ok(versions.get(name).copied().unwrap_or_default().into()),
+            Probed::Missing => Status::Missing,
+            Probed::Broken => Status::Broken,
+        };
+        (name.to_string(), status)
+    };
     let holding = FACTS.iter().filter(|fact| (fact.holds)());
     PROBE.tell(&Features {
-        list: list.map_err(|_| "panicked").or_fail("probe")?,
+        list: probed.into_iter().map(status).collect(),
         facts: holding.map(|fact| fact.name.to_string()).collect(),
         named_tool: std::env::var("DIFFTOOL").ok().and_then(named_tool),
     })
@@ -582,6 +610,33 @@ mod tests {
             ..declared
         };
         assert_eq!(broken.diff_tool(Some("vim")), Some("vim"));
+    }
+
+    #[test]
+    fn a_version_goes_to_the_package_asked_for_whatever_provides_it() {
+        // pacman 7.1 with both streams on one pipe.
+        let asked = ["kdiff3", "meld", "vim", "flatpak", "reflector", "yay"];
+        let told = "error: package 'meld' was not found\n\
+            error: package 'reflector' was not found\n\
+            kdiff3 1-1\n\
+            gvim 2-1\n\
+            flatpak 1:3-1\n\
+            yay-bin 4-1";
+        let known = [
+            ("kdiff3", "1-1"),
+            ("vim", "2-1"),
+            ("flatpak", "1:3-1"),
+            ("yay", "4-1"),
+        ];
+        let known = HashMap::from(known);
+        assert_eq!(versions(&asked, told), known);
+        let warned = format!("warning: database file for 'core' does not exist\n{told}");
+        assert_eq!(versions(&asked, &warned), known);
+        let cut = told.rsplit_once('\n').unwrap().0;
+        for unclear in [cut, &format!("error: unknown\n{told}"), ""] {
+            assert_eq!(versions(&asked, unclear), HashMap::new(), "{unclear}");
+        }
+        assert_eq!(versions(&[], ""), HashMap::new());
     }
 
     #[test]

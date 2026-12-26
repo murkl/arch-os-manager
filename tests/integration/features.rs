@@ -22,12 +22,15 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     sandbox.stand_in("yay", "exit 3");
     // The loader ends with 127 for a missing library.
     sandbox.stand_in("flatpak", "exit 127");
-    let versions = r#"case "$3" in
-        paru) echo 'paru-bin 2.0.1-1' ;;
-        vim) echo 'neovim-symlinks 5-1' ;;
-        libnotify) echo libnotify; echo unknown >&2 ;;
-        *) echo "error: package '$3' was not found" >&2; exit 1 ;;
-    esac"#;
+    // Only looked up, never started.
+    sandbox.stand_in("reflector", "exit 9");
+    let versions = r#"shift 2; code=0
+        for name; do case "$name" in
+            paru) echo 'paru-bin 2.0.1-1' ;;
+            vim) echo 'neovim-symlinks 5-1' ;;
+            libnotify) echo 'libnotify 1-1'; echo 'warning: database file missing' >&2 ;;
+            *) echo "error: package '$name' was not found" >&2; code=1 ;;
+        esac; done; exit $code"#;
     sandbox.stand_in("pacman", versions);
     sandbox.file(&format!("{EXTENSION}/metadata.json"), "{}");
     let probed = sandbox.op_at_once("features probe", TRACED);
@@ -44,21 +47,20 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     let found = json!({
         "list": [
             ["gnome-arch-update", {"Ok": ""}],
-            ["libnotify", {"Ok": "libnotify"}],
+            ["libnotify", {"Ok": "1-1"}],
             ["kdiff3", "Missing"],
             ["meld", {"Ok": ""}],
             ["vim", {"Ok": "5-1"}],
             ["flatpak", "Broken"],
             ["fwupd", {"Ok": ""}],
             ["paru", {"Ok": "2.0.1-1"}],
-            ["reflector", "Missing"],
+            ["reflector", {"Ok": ""}],
             ["yay", "Broken"],
         ],
         "facts": facts,
     });
     assert_eq!(told(&probed.out), [found]);
     let asked = |command: &str| format!("timeout 10 {command}");
-    let version = |package: &str| format!("pacman -Q -- {package}");
     let mut traced = vec![
         asked("paru --version"),
         asked("yay --version"),
@@ -66,12 +68,7 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
         asked("fwupdmgr --version"),
         asked("notify-send --version"),
         asked("vim --version"),
-        version("paru"),
-        version("fwupd"),
-        version("gnome-arch-update"),
-        version("libnotify"),
-        version("meld"),
-        version("vim"),
+        "pacman -Q -- gnome-arch-update libnotify meld vim fwupd paru reflector".to_string(),
     ];
     let mut calls = traced.clone();
     for answered in ["paru", "fwupdmgr", "notify-send", "vim"] {
@@ -129,7 +126,7 @@ fn a_probe_of_named_packages_asks_no_other() {
     for there in ["paru", "flatpak", "fwupdmgr", "reflector", "vim"] {
         sandbox.stand_in(there, "exit 0");
     }
-    sandbox.stand_in("pacman", r#"echo "$3 1-1""#);
+    sandbox.stand_in("pacman", r#"shift 2; for name; do echo "$name 1-1"; done"#);
     let probed = sandbox.op_at_once("features probe paru yay flatpak", &[]);
     assert_eq!((probed.code, &*probed.err), (Some(0), ""));
     let ok = json!({"Ok": "1-1"});
@@ -141,8 +138,7 @@ fn a_probe_of_named_packages_asks_no_other() {
         probed.calls,
         [
             "flatpak --version",
-            "pacman -Q -- flatpak",
-            "pacman -Q -- paru",
+            "pacman -Q -- flatpak paru",
             "paru --version",
             "timeout 10 flatpak --version",
             "timeout 10 paru --version",
