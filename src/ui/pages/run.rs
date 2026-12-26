@@ -180,12 +180,10 @@ impl Page for ConfirmPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.answer.key(key) {
-            Picked::Open(true) => (self.yes)(ctx),
-            Picked::Open(false) => Flow::Pop,
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.answer.key(key).flow(|yes| match yes {
+            true => (self.yes)(ctx),
+            false => Flow::Pop,
+        })
     }
 }
 

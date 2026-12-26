@@ -275,13 +275,13 @@ impl Page for CleanupPage {
             },
             key => self.list.key(key),
         };
-        match picked {
-            Picked::Open(Item::Part(part)) => {
+        picked.flow(|item| match item {
+            Item::Part(part) => {
                 let marked = ctx.settings.cleans(part);
                 ctx.set(move |s| s.set_cleans(part, !marked));
                 Flow::Stay
             }
-            Picked::Open(Item::Remove) => {
+            Item::Remove => {
                 let Some((plan, held)) = ctx.shared.cleanup.ready() else {
                     return Flow::Stay;
                 };
@@ -302,9 +302,7 @@ impl Page for CleanupPage {
                     ctx,
                 ))
             }
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        })
     }
 
     fn animating(&self, ctx: &Ctx) -> bool {

@@ -12,7 +12,7 @@ use crate::run::query;
 use crate::ui::fetch::Fetch;
 use crate::ui::icon;
 use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn id(s: &Service) -> String {
@@ -116,22 +116,18 @@ impl Page for ServicesPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.list.key(key) {
-            Picked::Open(id) => {
-                let Some(service) = ctx
-                    .shared
-                    .services
-                    .ready()
-                    .and_then(|all| all.iter().find(|s| self::id(s) == id))
-                    .cloned()
-                else {
-                    return Flow::Stay;
-                };
-                Flow::Push(Box::new(ServicePage::new(service)))
-            }
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.list.key(key).flow(|id| {
+            let Some(service) = ctx
+                .shared
+                .services
+                .ready()
+                .and_then(|all| all.iter().find(|s| self::id(s) == id))
+                .cloned()
+            else {
+                return Flow::Stay;
+            };
+            Flow::Push(Box::new(ServicePage::new(service)))
+        })
     }
 
     fn typing(&self) -> bool {

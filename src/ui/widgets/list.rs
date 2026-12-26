@@ -10,7 +10,7 @@ use ratatui::style::Style as Cell;
 use super::input::Input;
 use crate::i18n::t;
 use crate::ui::draw::{card, cut, cut_front, put, width, wrap};
-use crate::ui::{Ctx, Does, Key, Nav, Tone};
+use crate::ui::{Ctx, Does, Flow, Key, Nav, Tone};
 
 /// What stands in the column before a label: every row has it, so labels line up on every page.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -219,6 +219,18 @@ pub enum Picked<I> {
     Used,
     Open(I),
     Ignored,
+}
+
+impl<I> Picked<I> {
+    /// What a page answers the key with: `open` for the row chosen, else it stays, or hands on a
+    /// key the list ignored.
+    pub fn flow(self, open: impl FnOnce(I) -> Flow) -> Flow {
+        match self {
+            Picked::Open(id) => open(id),
+            Picked::Used => Flow::Stay,
+            Picked::Ignored => Flow::Ignored,
+        }
+    }
 }
 
 pub struct List<I> {

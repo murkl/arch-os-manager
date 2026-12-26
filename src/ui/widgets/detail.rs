@@ -4,7 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
-use super::list::{Lead, List, Picked, Row, draw_row};
+use super::list::{Lead, List, Row, draw_row};
 use crate::i18n::t;
 use crate::ops::Op;
 use crate::run::Failure;
@@ -158,21 +158,16 @@ impl Detail {
             Some(Nav::Top) if scroll_only => self.scroll = 0,
             Some(Nav::Bottom) if scroll_only => self.scroll = usize::MAX / 2,
             _ => {
-                return match self.list.key(key) {
-                    Picked::Open(i) => {
-                        let act = &mut self.acts[i];
-                        if act.unavailable.is_some() {
-                            Flow::Stay
-                        } else {
-                            ctx.action = Some(act.label.clone());
-                            let flow = (act.go)(ctx);
-                            ctx.action = None;
-                            flow
-                        }
+                return self.list.key(key).flow(|i| {
+                    let act = &mut self.acts[i];
+                    if act.unavailable.is_some() {
+                        return Flow::Stay;
                     }
-                    Picked::Used => Flow::Stay,
-                    Picked::Ignored => Flow::Ignored,
-                };
+                    ctx.action = Some(act.label.clone());
+                    let flow = (act.go)(ctx);
+                    ctx.action = None;
+                    flow
+                });
             }
         }
         Flow::Stay

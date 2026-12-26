@@ -8,7 +8,7 @@ use crate::data::journal;
 use crate::i18n::{t, tf, tn};
 use crate::target::{HOME, Target, all};
 use crate::ui::widgets::gauge;
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct HomePage {
@@ -257,11 +257,7 @@ impl Page for HomePage {
             let rows = self.rows(ctx);
             self.list.set(rows);
         }
-        match picked {
-            Picked::Open(target) => Flow::PushAll(target.open(ctx)),
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        picked.flow(|target| Flow::PushAll(target.open(ctx)))
     }
 
     fn typing(&self) -> bool {

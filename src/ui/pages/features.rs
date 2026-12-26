@@ -9,7 +9,7 @@ use crate::ops;
 use crate::ops::features::{self, Status};
 use crate::ui::icon;
 use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn status(s: &Status) -> (String, Tone) {
@@ -88,14 +88,12 @@ impl Page for FeaturesPage {
     }
 
     fn key(&mut self, key: Key, _: &mut Ctx) -> Flow {
-        match self.list.key(key) {
-            Picked::Open(package) => Flow::Push(Box::new(FeaturePage {
+        self.list.key(key).flow(|package| {
+            Flow::Push(Box::new(FeaturePage {
                 package,
                 detail: Detail::default(),
-            })),
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+            }))
+        })
     }
 
     fn typing(&self) -> bool {
