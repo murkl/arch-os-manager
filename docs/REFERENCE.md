@@ -243,7 +243,7 @@ Texts come in the language of the settings. A record is `a{sv}` without the keys
 | `Output() → as` | Returns the last 300 lines of the run |
 | `Dismiss(u run)` | Puts away a run that ended |
 
-A source answers within 120 s or fails. `Read` asks two and `Check` eight, one after another. Set the time limit of the call to 5 minutes for `Read` and to 20 minutes for `Check`. 16 of them run at once.
+A source answers within 120 s or fails. `Read` asks two, one after another, `Check` one, then six at once, then one more. Set the time limit of the call to 5 minutes for `Read` and to 8 minutes for `Check`. 16 calls run at once.
 
 | Property | Holds |
 |---|---|

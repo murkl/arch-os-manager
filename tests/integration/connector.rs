@@ -533,27 +533,37 @@ fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
     let bus = Bus::new("check", "exit 0");
     let sandbox = &bus.sandbox;
     sandbox.stand_in("timeout", r#"shift; "$@""#);
+    // Four of the sources end only once each of them has started.
+    let met = r#"meet() {
+        : >"${0%/bin/*}/met-$1"
+        for _ in {1..150}; do
+            met=("${0%/bin/*}"/met-*)
+            if [ "${#met[@]}" -ge 4 ]; then return; fi
+            /usr/bin/sleep 0.02
+        done
+        exit 1
+    }"#;
     let item = |name: &str| {
         format!("<item><title>{name}</title><link>https://archlinux.org/news/{name}/</link></item>")
     };
     let feed = format!("<rss>{}{}{}</rss>", item("new"), item("read"), item("old"));
-    sandbox.stand_in("curl", &format!("echo '{feed}'"));
+    sandbox.stand_in("curl", &format!("{met}\nmeet news; echo '{feed}'"));
     let read = "news-read:\n- https://archlinux.org/news/read/\n";
     sandbox.file("home/.arch-os/state.yaml", read);
     // One service failed, and those of the user are not told.
     let units = r#"case "$*" in
         --user*) exit 1 ;;
         *list-unit-files*) echo '[]' ;;
-        *list-units*) echo '[{"unit":"a.service","load":"loaded","active":"failed"},
+        *list-units*) meet services
+            echo '[{"unit":"a.service","load":"loaded","active":"failed"},
             {"unit":"b.service","load":"loaded","active":"active"}]' ;;
     esac"#;
-    sandbox.stand_in("systemctl", units);
-    sandbox.stand_in(
-        "pacdiff",
-        "printf '%s\\n' /etc/a.pacnew /etc/b.pacnew /etc/c.pacsave",
-    );
+    sandbox.stand_in("systemctl", &format!("{met}\n{units}"));
+    let files = "printf '%s\\n' /etc/a.pacnew /etc/b.pacnew /etc/c.pacsave";
+    sandbox.stand_in("pacdiff", &format!("{met}\nmeet pacnew; {files}"));
     let devices = r#"{"Devices":[{"Name":"UEFI","Version":"1","Releases":[{"Version":"2"}]}]}"#;
-    sandbox.stand_in("fwupdmgr", &format!("echo '{devices}'"));
+    let listed = r#"if [ "$1" = get-updates ]; then meet firmware; fi"#;
+    sandbox.stand_in("fwupdmgr", &format!("{met}\n{listed}; echo '{devices}'"));
     sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
     let (status,): (PropMap,) = bus.client().call("Check", ()).unwrap();
     let status = status

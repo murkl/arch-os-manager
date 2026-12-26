@@ -4,7 +4,6 @@ use dbus_crossroads::MethodErr;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -316,26 +315,35 @@ pub fn elsewhere() -> Option<&'static str> {
 /// here. What could not be read is named instead of a guess.
 pub fn check(own: Option<&'static str>) -> Value {
     let (settings, features) = setup();
-    let sources = Sources {
+    let mut sources = Sources {
         features: features.as_ref().ok(),
         unknown: Default::default(),
     };
     if let Err(f) = &features {
         sources.fail(f);
     }
-    let state = sources.read(ops::system::STATE, &[]);
-    let reboot = state.is_some_and(|state| state.reboot);
-    let news = sources.read(ops::upgrade::NEWS, &[]).unwrap_or_default();
+    let (mut state, mut news, mut files, mut firmware) = (Ok(None), Ok(None), Ok(None), Ok(None));
+    let mut services = [Ok(None), Ok(None)];
+    // A source may take its 120 s, so the check waits for the slowest of them alone. Their
+    // threads end with this one, which stays the one reading the engine counts.
+    std::thread::scope(|at_once| {
+        let sources = &sources;
+        at_once.spawn(|| state = sources.read(ops::system::STATE, &[]));
+        at_once.spawn(|| news = sources.read(ops::upgrade::NEWS, &[]));
+        for (scope, services) in ["system", "user"].into_iter().zip(&mut services) {
+            at_once.spawn(move || *services = sources.read(ops::services::LIST, &[scope]));
+        }
+        at_once.spawn(|| files = sources.read(ops::pacnew::LIST, &[]));
+        firmware = sources.read(ops::firmware::LIST, &[]);
+    });
+    let reboot = sources.known(state).is_some_and(|state| state.reboot);
+    let news = sources.known(news).unwrap_or_default();
     let news = data::news::unread(&news, State::load().news_read.as_deref()).len();
-    let services = ["system", "user"].map(|scope| sources.read(ops::services::LIST, &[scope]));
+    let services = services.map(|read| sources.known(read));
     let failed = services.iter().flatten().flatten();
     let failed = failed.filter(|service| service.failed()).count();
-    let files = sources
-        .read(ops::pacnew::LIST, &[])
-        .map_or(0, |all| all.len());
-    let firmware = sources
-        .read(ops::firmware::LIST, &[])
-        .map_or(0, |all| all.len());
+    let files = sources.known(files).map_or(0, |all| all.len());
+    let firmware = sources.known(firmware).map_or(0, |all| all.len());
     let notices: Vec<Value> = [
         (Target::Reboot, usize::from(reboot)),
         (Target::News, news),
@@ -351,7 +359,7 @@ pub fn check(own: Option<&'static str>) -> Value {
     // During an update the list is half of the truth, and without the optional packages known the
     // AUR and Flatpak would be missing from it.
     let updates = match running.is_none() && features.is_ok() {
-        true => sources.read(ops::upgrade::LIST, &[]),
+        true => sources.known(sources.read(ops::upgrade::LIST, &[])),
         false => None,
     };
     json!({
@@ -359,32 +367,42 @@ pub fn check(own: Option<&'static str>) -> Value {
         "failed": updates.as_ref().map(|pending| &pending.failed),
         "running": running,
         "review": settings.aur_review.unwrap_or(true),
-        "unknown": sources.unknown.into_inner(),
+        "unknown": sources.unknown,
         "notices": notices,
     })
 }
+
+/// What a source of the check answered: none where an optional package it needs is missing.
+type Answer<T> = Result<Option<T>, Failure>;
 
 /// What a check reads, by the optional packages there are.
 struct Sources<'a> {
     features: Option<&'a Features>,
     /// Each operation that could not be read, with the headline of why.
-    unknown: RefCell<serde_json::Map<String, Value>>,
+    unknown: serde_json::Map<String, Value>,
 }
 
 impl Sources<'_> {
-    /// The answer of a query. None where an optional package it needs is missing, and where
-    /// it failed, which `unknown` then names.
-    fn read<T: DeserializeOwned>(&self, query: Query<T>, args: &[&str]) -> Option<T> {
+    fn read<T: DeserializeOwned>(&self, query: Query<T>, args: &[&str]) -> Answer<T> {
         let missing = |features| run::missing(query.op, features).is_some();
         if self.features.is_some_and(missing) {
-            return None;
+            return Ok(None);
         }
-        run::query(query, args).map_err(|f| self.fail(&f)).ok()
+        run::query(query, args).map(Some)
     }
 
-    fn fail(&self, failure: &Failure) {
+    /// The answer of a source, none also where it failed, which `unknown` then names. Taken in
+    /// the order of the sources, the later of two failures of one operation is the one named.
+    fn known<T>(&mut self, answer: Answer<T>) -> Option<T> {
+        answer.unwrap_or_else(|failure| {
+            self.fail(&failure);
+            None
+        })
+    }
+
+    fn fail(&mut self, failure: &Failure) {
         let (op, why) = (failure.op.to_string(), failure.headline().into());
-        self.unknown.borrow_mut().insert(op, why);
+        self.unknown.insert(op, why);
     }
 }
 
