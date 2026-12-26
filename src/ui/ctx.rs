@@ -86,7 +86,8 @@ pub struct Shared {
     pub services: Loaded<Vec<Service>>,
     pub journal: Loaded<Vec<Entry>>,
     pub pacnew: Loaded<Vec<String>>,
-    pub cleanup: Loaded<Plan>,
+    /// The plan, and whether of every part: else of those the settings take.
+    pub cleanup: Loaded<(Plan, bool)>,
     pub mirrors: Loaded<Mirrors>,
     pub firmware: Loaded<Vec<Firmware>>,
 }
@@ -139,6 +140,8 @@ pub struct Ctx {
     /// The password was proven, or is not needed, this session.
     pub authorized: bool,
     pub(super) reload: bool,
+    /// The clean-up page was shown, so the plan is read of every part.
+    pub whole_plan: bool,
     /// The reads of values from outside that wait for one on its way, by operation.
     queued: Vec<(Op, Box<dyn FnOnce() -> Fresh + Send>)>,
     /// Since when a check asked for shows and what it reads anew.
@@ -185,6 +188,7 @@ impl Ctx {
             generation: 0,
             authorized: false,
             reload: false,
+            whole_plan: false,
             queued: Vec::new(),
             checking: None,
             loads: Vec::new(),

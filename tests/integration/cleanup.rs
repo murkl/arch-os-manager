@@ -32,6 +32,24 @@ fn planned(parts: Value) -> Vec<Value> {
     vec![plan]
 }
 
+/// Asserts that `lines` are those of `parts`, each part's in its order: a plan asks its parts at
+/// once, so the lines of one come between those of another.
+#[track_caller]
+fn at_once(lines: &[String], parts: &[&[&str]]) {
+    for part in parts {
+        let all = lines.iter().map(String::as_str);
+        let own: Vec<&str> = all.filter(|line| part.contains(line)).collect();
+        assert_eq!(own, *part, "{lines:?}");
+    }
+    let all: usize = parts.iter().map(|part| part.len()).sum();
+    assert_eq!(lines.len(), all, "{lines:?}");
+}
+
+/// What the plan asks for the orphans, for the builds, and for a cache that is not there.
+const ORPHANED: &[&str] = &["pacman -Qdti"];
+const BUILT: &[&str] = &["pacman -Qq", "pacman-conf DBPath"];
+const UNCACHED: &[&str] = &["pacman-conf CacheDir"];
+
 /// pacman with two orphans and one other package installed.
 const ORPHANS: &str = r#"case "$*" in
     -Qdtq) printf 'lib-a\nlib-b\n' ;;
@@ -52,13 +70,13 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     assert_eq!(none.events, NONE);
     assert_eq!((none.code, &*none.err), (Some(0), ""));
     assert_eq!(told(&none.out), planned(json!({})));
-    assert_eq!(none.calls, ["pacman -Qdti", "pacman-conf CacheDir"]);
+    at_once(&none.calls, &[ORPHANED, UNCACHED]);
     // A list it could not get is none, and no failure.
     sandbox.stand_in("pacman-conf", "exit 1");
     let unlisted = sandbox.op("cleanup plan", &[]);
     assert_eq!(told(&unlisted.out), planned(json!({})));
     assert_eq!(unlisted.events, NONE);
-    assert_eq!(unlisted.calls, ["pacman -Qdti", "pacman-conf CacheDir"]);
+    at_once(&unlisted.calls, &[ORPHANED, UNCACHED]);
     assert_eq!((unlisted.code, unlisted.events.len()), (Some(0), 0));
 
     sandbox.stand_in("pacman", ORPHANS).configured();
@@ -94,35 +112,91 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     };
     assert_eq!(told(&plan.out), sized(&format!("{dir}/home/.cache/")));
     let listed = format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg");
-    assert_eq!(
-        plan.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            &format!("{listed} --keep 3"),
-            &format!("{listed} --uninstalled --keep 0"),
-            "pacman -Qq",
-            "pacman-conf DBPath",
-        ]
+    let (installed, uninstalled) = (
+        format!("{listed} --keep 3"),
+        format!("{listed} --uninstalled --keep 0"),
     );
+    let cached = ["pacman-conf CacheDir", &installed, &uninstalled];
+    at_once(&plan.calls, &[ORPHANED, &cached, BUILT]);
     let elsewhere = format!("{dir}/home/.cache/");
     let moved = sandbox.op("cleanup plan", &[("XDG_CACHE_HOME", &elsewhere)]);
     assert_eq!(told(&moved.out), sized(&format!("{elsewhere}/")));
     assert_eq!(moved.code, Some(0));
     assert_eq!(moved.events, NONE);
+    at_once(&moved.calls, &[ORPHANED, &cached, BUILT]);
+}
+
+#[test]
+fn the_plan_asks_only_the_parts_named() {
+    let sandbox = Sandbox::new("cleanup-plan-parts");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.stand_in("pacman", ORPHANS).configured();
+    sandbox.file("pkg/a-1.pkg.tar.zst", "123");
+    sandbox.stand_in("paccache", &format!("echo {dir}/pkg/a-1.pkg.tar.zst"));
+    builds(&sandbox);
+    for engine in ["docker", "podman", "systemctl"] {
+        sandbox.stand_in(engine, "exit 0");
+    }
+    let item = |name: &str, bytes: u64| json!({"name": name, "bytes": bytes});
+    let orphans = json!([item("lib-a", 1572864), item("lib-b", 12288)]);
+    let cache = json!([item(&format!("{dir}/pkg/a-1.pkg.tar.zst"), 3)]);
+    let listed = format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg");
+    let (installed, uninstalled) = (
+        format!("{listed} --keep 3"),
+        format!("{listed} --uninstalled --keep 0"),
+    );
+    let cached = ["pacman-conf CacheDir", &installed, &uninstalled];
+
+    // What is taken by default asks no engine.
+    let default = sandbox.op("cleanup plan orphans cache aur flatpak", &[]);
+    assert_eq!((default.code, &*default.err), (Some(0), ""));
+    at_once(&default.calls, &[ORPHANED, &cached, BUILT]);
+    let found = told(&default.out);
     assert_eq!(
-        moved.calls,
+        (&found[0]["orphans"], &found[0]["cache"]),
+        (&orphans, &cache)
+    );
+    assert_eq!(found[0]["aur"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        (&found[0]["docker"], &found[0]["podman"]),
+        (&json!(null), &json!(null))
+    );
+
+    let one = sandbox.op("cleanup plan cache", &[]);
+    assert_eq!(one.calls, cached);
+    assert_eq!(told(&one.out), planned(json!({"cache": cache})));
+    // Only its removal tells what Flatpak leaves.
+    let untold = sandbox.op("cleanup plan flatpak", &[]);
+    assert_eq!((untold.code, &untold.calls[..]), (Some(0), &[][..]));
+    assert_eq!(told(&untold.out), planned(json!({})));
+
+    // An engine is found by its program, which is not started to find it.
+    let podman = sandbox.op("cleanup plan podman", TRACED);
+    let asked = [
+        "podman system df --format {{json .}}",
+        "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}",
+    ];
+    assert_eq!(podman.calls, asked);
+    assert_eq!(podman.events.len(), 2, "{:?}", podman.events);
+    let docker = sandbox.op("cleanup plan docker", TRACED);
+    assert_eq!(
+        docker.calls,
         [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            &*format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --keep 3"),
-            &*format!(
-                "paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --uninstalled --keep 0"
-            ),
-            "pacman -Qq",
-            "pacman-conf DBPath"
+            "systemctl cat docker.service",
+            "systemctl is-active --quiet docker.service",
+            "systemctl show --property=Listen --value docker.socket"
         ]
     );
+    assert_eq!(docker.events.len(), 3, "{:?}", docker.events);
+    assert_eq!(
+        told(&docker.out),
+        planned(json!({"docker": {"state": "denied"}}))
+    );
+
+    let unknown = sandbox.op("cleanup plan cache everything", &[]);
+    assert_eq!((unknown.code, &*unknown.out), (Some(1), ""));
+    assert_eq!(unknown.events, ["fail\t1"]);
+    assert_eq!(unknown.calls, NONE);
 }
 
 #[test]
@@ -136,36 +210,26 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
     assert_eq!(partial.code, Some(1));
     assert_eq!(partial.out, "");
     assert_eq!(partial.events, ["fail\t3"]);
-    assert_eq!(partial.calls, ["pacman -Qdti"]);
+    at_once(&partial.calls, &[ORPHANED, UNCACHED]);
 
     sandbox.stand_in("pacman", "exit 1").configured();
     sandbox.file("pkg/a-1.pkg.tar.zst", "123");
     sandbox.stand_in("paccache", "exit 4");
-    let unchosen = sandbox.op("cleanup plan", &[]);
-    assert_eq!(
-        unchosen.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            &*format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --keep 3")
-        ]
+    let listed = format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg");
+    let (installed, uninstalled) = (
+        format!("{listed} --keep 3"),
+        format!("{listed} --uninstalled --keep 0"),
     );
+    let unchosen = sandbox.op("cleanup plan", &[]);
+    let cached = ["pacman-conf CacheDir", &installed];
+    at_once(&unchosen.calls, &[ORPHANED, &cached]);
     assert_eq!((unchosen.code, &*unchosen.out), (Some(1), ""));
     assert_eq!(unchosen.events, ["fail\t4"]);
 
     sandbox.stand_in("paccache", &format!("echo {dir}/pkg/gone.pkg.tar.zst"));
     let vanished = sandbox.op("cleanup plan", &[]);
-    assert_eq!(
-        vanished.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            &*format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --keep 3"),
-            &*format!(
-                "paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --uninstalled --keep 0"
-            )
-        ]
-    );
+    let cached = ["pacman-conf CacheDir", &installed, &uninstalled];
+    at_once(&vanished.calls, &[ORPHANED, &cached]);
     assert_eq!(
         (vanished.code, &*vanished.out, &vanished.events[..]),
         (Some(1), "", &["fail\t1".to_string()][..])
@@ -177,17 +241,18 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
     sandbox.stand_in("pacman-conf", r#"if [ "$1" = DBPath ]; then exit 5; fi"#);
     let unread = sandbox.op("cleanup plan", &[]);
     assert_eq!(unread.code, Some(1));
-    assert_eq!(
-        unread.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "pacman -Qq",
-            "pacman-conf DBPath"
-        ]
-    );
+    at_once(&unread.calls, &[ORPHANED, UNCACHED, BUILT]);
     assert_eq!(unread.events, ["fail\t5"]);
     assert_eq!(unread.out, "");
+
+    // Of two parts that fail, the one that comes first tells.
+    sandbox.stand_in("pacman", "exit 3");
+    let both = sandbox.op("cleanup plan", &[]);
+    at_once(&both.calls, &[ORPHANED, UNCACHED, BUILT]);
+    assert_eq!(
+        (both.code, &both.events[..]),
+        (Some(1), &["fail\t3".to_string()][..])
+    );
 }
 
 #[test]
@@ -197,7 +262,6 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     sandbox.stand_in("pacman", "exit 1");
     sandbox.stand_in("pacman-conf", "exit 0");
     let usage = r#"case "$*" in
-        --version) echo 'Docker version 29' ;;
         *--verbose*) printf '%s' '{"Images":[' \
             '{"Repository":"a","Tag":"b","ID":"sha256:1","Containers":"0"},' \
             '{"Repository":"used","Tag":"1","ID":"sha256:2","Containers":"2"},' \
@@ -217,14 +281,17 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
         let answers = answers.replace("ACTIVE", active).replace("SOCKET", socket);
         sandbox.stand_in("systemctl", &answers);
     };
-    let asked = ["pacman -Qdti", "pacman-conf CacheDir", "docker --version"];
-    let with = |more: &[&'static str]| [&asked[..], more].concat();
+    let (unit_file, active, listens) = (
+        "systemctl cat docker.service",
+        "systemctl is-active --quiet docker.service",
+        "systemctl show --property=Listen --value docker.socket",
+    );
 
     sandbox.stand_in("systemctl", "exit 1");
     let none = sandbox.op("cleanup plan", &[]);
     assert_eq!(none.events, NONE);
     assert_eq!((none.code, told(&none.out)), (Some(0), planned(json!({}))));
-    assert_eq!(none.calls, with(&["systemctl cat docker.service"]));
+    at_once(&none.calls, &[ORPHANED, UNCACHED, &[unit_file]]);
 
     unit("exit 3", "exit 9");
     let stopped = sandbox.op("cleanup plan", &[]);
@@ -234,48 +301,23 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
         told(&stopped.out),
         planned(json!({"docker": {"state": "stopped"}}))
     );
-    let active = "systemctl is-active --quiet docker.service";
-    assert_eq!(
-        stopped.calls,
-        with(&["systemctl cat docker.service", active])
-    );
+    at_once(&stopped.calls, &[ORPHANED, UNCACHED, &[unit_file, active]]);
 
     unit("exit 0", "echo '/nowhere/docker.sock (Stream)'");
     let denied = sandbox.op("cleanup plan", &[]);
-    assert_eq!(
-        denied.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "docker --version",
-            "systemctl cat docker.service",
-            "systemctl is-active --quiet docker.service",
-            "systemctl show --property=Listen --value docker.socket"
-        ]
-    );
+    let asked = [unit_file, active, listens];
+    at_once(&denied.calls, &[ORPHANED, UNCACHED, &asked]);
     assert_eq!(denied.code, Some(0));
     assert_eq!(denied.events, NONE);
     assert_eq!(
         told(&denied.out),
         planned(json!({"docker": {"state": "denied"}}))
     );
-    let listens = "systemctl show --property=Listen --value docker.socket";
-    assert_eq!(denied.calls[5], listens, "{:?}", denied.calls);
 
     unit("exit 0", "exit 9");
     let unknown = sandbox.op("cleanup plan", &[]);
     assert_eq!(unknown.code, Some(1));
-    assert_eq!(
-        unknown.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "docker --version",
-            "systemctl cat docker.service",
-            "systemctl is-active --quiet docker.service",
-            "systemctl show --property=Listen --value docker.socket"
-        ]
-    );
+    at_once(&unknown.calls, &[ORPHANED, UNCACHED, &asked]);
     assert_eq!(
         (&*unknown.out, &unknown.events[..]),
         ("", &["fail\t9".to_string()][..])
@@ -283,57 +325,31 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
 
     let socket = sandbox.file("docker.sock", "").display().to_string();
     unit("exit 0", &format!("echo '{socket} (Stream)'"));
-    let ready = sandbox.op_at_once("cleanup plan", &[]);
+    let df = format!("docker --host unix://{dir}/docker.sock system df");
+    let (total, images) = (
+        format!("{df} --format json"),
+        format!("{df} --verbose --format json"),
+    );
+    // Both usages at once, behind what leads to them.
+    let (asked, verbose) = ([unit_file, active, listens, &total], [&*images]);
+    let ready = sandbox.op("cleanup plan", &[]);
     assert_eq!(ready.code, Some(0));
     assert_eq!(ready.events, NONE);
-    assert_eq!(
-        ready.calls,
-        [
-            &*format!("docker --host unix://{dir}/docker.sock system df --format json"),
-            &*format!("docker --host unix://{dir}/docker.sock system df --verbose --format json"),
-            "docker --version",
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "systemctl cat docker.service",
-            "systemctl is-active --quiet docker.service",
-            "systemctl show --property=Listen --value docker.socket"
-        ]
-    );
+    at_once(&ready.calls, &[ORPHANED, UNCACHED, &asked, &verbose]);
+    let at = |call: &str| ready.calls.iter().position(|c| c == call);
+    assert!(at(listens) < at(&images), "{:?}", ready.calls);
     // The images no container uses, and what the images and the build cache free.
     let unused = json!({"state": "ready", "unused": ["a:b", "0123456789ab", "untagged"], "bytes": 2000000000});
     assert_eq!(told(&ready.out), planned(json!({"docker": unused})));
-    let df = format!("docker --host unix://{socket} system df");
-    assert_eq!(
-        ready.calls[..3],
-        [
-            format!("{df} --format json"),
-            format!("{df} --verbose --format json"),
-            "docker --version".to_string(),
-        ]
-    );
-    assert_eq!((ready.calls.len(), &*ready.err), (8, ""));
+    assert_eq!(ready.err, "");
 
     // An answer that cannot be read is as good as none.
     for failing in ["*--verbose*", "*system*", "*never*"] {
         let fails = format!(r#"case "$*" in {failing}) exit 1 ;; esac; echo '{{}}'"#);
         sandbox.stand_in("docker", &fails);
-        let failed = sandbox.op_at_once("cleanup plan", &[]);
+        let failed = sandbox.op("cleanup plan", &[]);
         assert_eq!(failed.events, NONE);
-        assert_eq!(
-            failed.calls,
-            [
-                &*format!("docker --host unix://{dir}/docker.sock system df --format json"),
-                &*format!(
-                    "docker --host unix://{dir}/docker.sock system df --verbose --format json"
-                ),
-                "docker --version",
-                "pacman -Qdti",
-                "pacman-conf CacheDir",
-                "systemctl cat docker.service",
-                "systemctl is-active --quiet docker.service",
-                "systemctl show --property=Listen --value docker.socket"
-            ]
-        );
+        at_once(&failed.calls, &[ORPHANED, UNCACHED, &asked, &verbose]);
         assert_eq!(
             (failed.code, told(&failed.out)),
             (Some(0), planned(json!({"docker": {"state": "failed"}})))
@@ -355,97 +371,46 @@ fn the_plan_lists_the_unused_images_of_podman() {
         sandbox.stand_in("podman", &answers.replace("IMAGES", images));
     };
     storage(r"printf 'a:b\t123\n<none>:<none>\t456\n'");
-    let trace = [("terminal", "off")];
-    let ready = sandbox.op("cleanup plan", &trace);
-    assert_eq!(ready.code, Some(0));
-    assert_eq!(
-        ready.events,
-        [
-            "cmd\tpacman -Qdti",
-            "cmd\tpacman-conf CacheDir",
-            "cmd\tdocker --version",
-            "cmd\tpodman --version",
-            "cmd\tpodman system df --format '{{json .}}'",
-            "cmd\tpodman images --filter containers=false --format '{{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}'"
-        ]
-    );
-    assert_eq!(
-        ready.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "podman --version",
-            "podman system df --format {{json .}}",
-            "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
-        ]
-    );
-    let found = |unused: Value| {
-        planned(json!({"podman": {"state": "ready", "unused": unused, "bytes": 100}}))
-    };
-    assert_eq!(told(&ready.out), found(json!(["a:b", "456"])));
     let (images, each) = (
         "podman images --filter containers=false --format",
         r#"{{.Repository}}:{{.Tag}}{{"\t"}}{{.ID}}"#,
     );
-    assert_eq!(
-        ready.calls[2..],
-        [
-            "podman --version",
-            "podman system df --format {{json .}}",
-            &format!("{images} {each}"),
-        ]
+    let (unused, quoted) = (
+        format!("{images} {each}"),
+        format!("cmd\t{images} '{each}'"),
     );
-    assert_eq!(
-        ready.events[3..],
-        [
-            "cmd\tpodman --version",
-            "cmd\tpodman system df --format '{{json .}}'",
-            &format!("cmd\t{images} '{each}'"),
-        ]
-    );
+    let asked = ["podman system df --format {{json .}}", &unused];
+    let ready = sandbox.op("cleanup plan", TRACED);
+    assert_eq!(ready.code, Some(0));
+    let traced = ["cmd\tpodman system df --format '{{json .}}'", &quoted];
+    let trace = [
+        &["cmd\tpacman -Qdti"][..],
+        &["cmd\tpacman-conf CacheDir"],
+        &traced,
+    ];
+    at_once(&ready.events, &trace);
+    at_once(&ready.calls, &[ORPHANED, UNCACHED, &asked]);
+    let found = |unused: Value| {
+        planned(json!({"podman": {"state": "ready", "unused": unused, "bytes": 100}}))
+    };
+    assert_eq!(told(&ready.out), found(json!(["a:b", "456"])));
 
     storage("true");
     let unused = sandbox.op("cleanup plan", &[]);
     assert_eq!(unused.code, Some(0));
     assert_eq!(unused.events, NONE);
-    assert_eq!(
-        unused.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "podman --version",
-            "podman system df --format {{json .}}",
-            "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
-        ]
-    );
+    at_once(&unused.calls, &[ORPHANED, UNCACHED, &asked]);
     assert_eq!(told(&unused.out), found(json!([])));
 
     storage("exit 125");
     let failed = sandbox.op("cleanup plan", &[]);
     assert_eq!(failed.events, NONE);
-    assert_eq!(
-        failed.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "podman --version",
-            "podman system df --format {{json .}}",
-            "podman images --filter containers=false --format {{.Repository}}:{{.Tag}}{{\"\\t\"}}{{.ID}}"
-        ]
-    );
+    at_once(&failed.calls, &[ORPHANED, UNCACHED, &asked]);
     let unasked = planned(json!({"podman": {"state": "failed"}}));
     assert_eq!((failed.code, told(&failed.out)), (Some(0), unasked.clone()));
     sandbox.stand_in("podman", r#"if [ "$1" = system ]; then exit 125; fi"#);
     let failed = sandbox.op("cleanup plan", &[]);
-    assert_eq!(
-        failed.calls,
-        [
-            "pacman -Qdti",
-            "pacman-conf CacheDir",
-            "podman --version",
-            "podman system df --format {{json .}}"
-        ]
-    );
+    at_once(&failed.calls, &[ORPHANED, UNCACHED, &asked[..1]]);
     assert_eq!(failed.code, Some(0));
     assert_eq!(failed.events, NONE);
     assert_eq!(told(&failed.out), unasked);
@@ -521,7 +486,6 @@ fn the_clean_up_removes_each_part_with_its_tool() {
         "systemctl show --property=Listen --value docker.socket",
         &format!("{pruned} image prune --all --force"),
         &format!("{pruned} builder prune --all --force"),
-        "podman --version",
         "step podman",
         "podman image prune --all --force",
     ];
@@ -561,7 +525,6 @@ fn the_clean_up_removes_each_part_with_its_tool() {
             "systemctl show --property=Listen --value docker.socket",
             &format!("{pruned} image prune --all"),
             &format!("{pruned} builder prune --all"),
-            "podman --version",
             "podman image prune --all",
         ]
     );

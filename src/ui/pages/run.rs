@@ -1322,7 +1322,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
         step(Target::Services, Target::Services.attention(n));
     }
     if done != ops::cleanup::RUN
-        && let Some(plan) = s.cleanup.ready()
+        && let Some((plan, _)) = s.cleanup.ready()
         && let frees = super::cleanup::frees(plan, ctx)
         && (frees >= CLEANUP_WORTH
             || ctx.settings.cleans(Part::Orphans) && !plan.orphans.is_empty())

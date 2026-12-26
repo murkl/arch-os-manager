@@ -286,6 +286,7 @@ impl App {
     fn after_features(&mut self, features: &Features) {
         run::configure(&self.ctx.settings, Some(features));
         let ctx = &mut self.ctx;
+        let plan = pages::cleanup::reader(ctx);
         let missing = |op| run::missing(op, features).map(str::to_string);
         macro_rules! gated {
             ($field:ident, $op:expr, $queue:ident, $variant:ident, $load:expr) => {
@@ -309,13 +310,7 @@ impl App {
             Pacnew,
             query(ops::pacnew::LIST, &[])
         );
-        gated!(
-            cleanup,
-            ops::cleanup::PLAN.op,
-            fresh,
-            Cleanup,
-            query(ops::cleanup::PLAN, &[])
-        );
+        gated!(cleanup, ops::cleanup::PLAN.op, fresh, Cleanup, plan());
         gated!(
             firmware,
             ops::firmware::LIST.op,

@@ -4,9 +4,10 @@
 use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use super::aur::{HELPERS, Helper};
-use super::exec::{OrFail, base};
+use super::exec::{OrFail, base, which};
 use super::{Area, BUILDING, Cx, Op, Operation, Query, Result, exit};
 use crate::data::cleanup::{Engine, Part, Plan, Removed};
 use crate::data::parse_size;
@@ -33,7 +34,7 @@ pub const RUN: Op = AREA.op("run");
 /// paccache's own choice: three versions of what is installed, none of what is not.
 const KEPT: [&[&str]; 2] = [&["--keep", "3"], &["--uninstalled", "--keep", "0"]];
 
-type Find = fn(&Cx, &mut Plan) -> Result;
+type Find = fn(&Cx, &Mutex<Plan>) -> Result;
 type Remove = fn(&Cx) -> Result;
 
 /// What finds for the plan what a part removes, none where only the removal tells.
@@ -75,13 +76,25 @@ const STEPS: [(&str, &str); Part::ALL.len()] = {
     steps
 };
 
-/// What the clean-up removes, part by part.
-fn plan(cx: &mut Cx, _: &[String]) -> Result {
-    let mut plan = Plan::default();
-    for find in Part::ALL.into_iter().filter_map(finds) {
-        find(cx, &mut plan)?;
-    }
-    PLAN.tell(&plan)
+/// What the clean-up removes of the parts named, without a name of every part. All are asked
+/// at once, as some take a while to answer.
+fn plan(cx: &mut Cx, names: &[String]) -> Result {
+    let wanted = match names {
+        [] => Part::ALL.to_vec(),
+        names => parts(names)?,
+    };
+    let (cx, plan) = (&*cx, &Mutex::new(Plan::default()));
+    let found: Vec<Result> = std::thread::scope(|at_once| {
+        let finds = wanted.into_iter().filter_map(finds);
+        let asked: Vec<_> = finds
+            .map(|find| at_once.spawn(move || find(cx, plan)))
+            .collect();
+        let told = asked.into_iter().map(|asked| asked.join());
+        told.map(|found| found.map_err(|_| "panicked").or_fail("plan")?)
+            .collect()
+    });
+    found.into_iter().collect::<Result>()?;
+    PLAN.tell(&plan.lock().unwrap())
 }
 
 /// Packages installed as a dependency that nothing needs any more, one per line. pacman ends
@@ -96,7 +109,7 @@ fn value(line: &str) -> &str {
 }
 
 /// Each orphan with its size. pacman ends with 1 when there is none.
-fn plan_orphans(cx: &Cx, plan: &mut Plan) -> Result {
+fn plan_orphans(cx: &Cx, plan: &Mutex<Plan>) -> Result {
     let about = cx.cmd("pacman", ["-Qdti"]).allow(&[1]).out()?;
     let (mut name, mut sized) = ("", Vec::new());
     for line in about.split('\n') {
@@ -110,7 +123,7 @@ fn plan_orphans(cx: &Cx, plan: &mut Plan) -> Result {
             });
         }
     }
-    plan.orphans = sized;
+    plan.lock().unwrap().orphans = sized;
     Ok(())
 }
 
@@ -126,7 +139,7 @@ fn caches(cx: &Cx) -> Vec<String> {
 
 /// Each package paccache would remove with its size. It lists each signature too, which goes
 /// with its package.
-fn plan_cache(cx: &Cx, plan: &mut Plan) -> Result {
+fn plan_cache(cx: &Cx, plan: &Mutex<Plan>) -> Result {
     let caches = caches(cx);
     if caches.is_empty() {
         return Ok(());
@@ -146,7 +159,8 @@ fn plan_cache(cx: &Cx, plan: &mut Plan) -> Result {
         let bytes = std::fs::symlink_metadata(&name).or_fail(&name)?.len();
         Ok(Removed { name, bytes })
     };
-    plan.cache = paths.into_iter().map(sized).collect::<Result<_>>()?;
+    let sized = paths.into_iter().map(sized).collect::<Result<_>>()?;
+    plan.lock().unwrap().cache = sized;
     Ok(())
 }
 
@@ -200,14 +214,15 @@ fn builds(cx: &Cx) -> Result<Vec<PathBuf>> {
 }
 
 /// Each of the builds with its size.
-fn plan_builds(cx: &Cx, plan: &mut Plan) -> Result {
+fn plan_builds(cx: &Cx, plan: &Mutex<Plan>) -> Result {
     let sized = |dir: PathBuf| Removed {
         name: dir.display().to_string(),
         // A build that broke off keeps its package folder closed, as makepkg leaves it until
         // it packs: the rest still counts.
         bytes: bytes(&dir, &mut HashSet::new()).unwrap_or_default(),
     };
-    plan.aur = builds(cx)?.into_iter().map(sized).collect();
+    let sized = builds(cx)?.into_iter().map(sized).collect();
+    plan.lock().unwrap().aur = sized;
     Ok(())
 }
 
@@ -224,11 +239,6 @@ fn bytes(path: &Path, seen: &mut HashSet<(u64, u64)>) -> Option<u64> {
     Some(if sized && first { file.len() } else { 0 })
 }
 
-/// Whether the program is there and runs.
-fn has(cx: &Cx, program: &str) -> bool {
-    cx.cmd(program, ["--version"]).mute().quiet().ok()
-}
-
 fn docker_runs(cx: &Cx) -> bool {
     let active = ["is-active", "--quiet", "docker.service"];
     cx.cmd("systemctl", active).mute().ok()
@@ -242,8 +252,8 @@ fn docker_socket(cx: &Cx) -> Result<String> {
 }
 
 /// The system's Docker, where it is installed.
-fn plan_docker(cx: &Cx, plan: &mut Plan) -> Result {
-    let installed = has(cx, "docker")
+fn plan_docker(cx: &Cx, plan: &Mutex<Plan>) -> Result {
+    let installed = which("docker").is_some()
         && cx
             .cmd("systemctl", ["cat", "docker.service"])
             .mute()
@@ -252,7 +262,8 @@ fn plan_docker(cx: &Cx, plan: &mut Plan) -> Result {
     if !installed {
         return Ok(());
     }
-    plan.docker = Some(docker(cx)?);
+    let found = docker(cx)?;
+    plan.lock().unwrap().docker = Some(found);
     Ok(())
 }
 
@@ -286,8 +297,8 @@ fn docker(cx: &Cx) -> Result<Engine> {
 }
 
 /// This user's own Podman storage, which podman reads without a daemon.
-fn plan_podman(cx: &Cx, plan: &mut Plan) -> Result {
-    if !has(cx, "podman") {
+fn plan_podman(cx: &Cx, plan: &Mutex<Plan>) -> Result {
+    if which("podman").is_none() {
         return Ok(());
     }
     let unused = [
@@ -302,10 +313,11 @@ fn plan_podman(cx: &Cx, plan: &mut Plan) -> Result {
         let usage = cx.cmd("podman", usage).out()?;
         Ok((usage, cx.cmd("podman", unused).out()?))
     };
-    plan.podman = Some(match asked() {
+    let found = match asked() {
         Ok((usage, images)) => Engine::podman(&usage, &images),
         Err(_) => Engine::Failed,
-    });
+    };
+    plan.lock().unwrap().podman = Some(found);
     Ok(())
 }
 
@@ -414,7 +426,7 @@ fn prune_docker(cx: &Cx) -> Result {
 }
 
 fn prune_podman(cx: &Cx) -> Result {
-    if !has(cx, "podman") {
+    if which("podman").is_none() {
         return Ok(());
     }
     cx.step("podman");

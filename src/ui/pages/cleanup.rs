@@ -9,11 +9,13 @@ use crate::data::cleanup::{Engine, Part, Plan};
 use crate::data::format_size;
 use crate::i18n::{t, tf, tn};
 use crate::ops;
+use crate::run::{Failure, query};
+use crate::settings::Settings;
 use crate::ui::draw::{put, wrap};
 use crate::ui::icon;
 use crate::ui::widgets::detail::loaded;
 use crate::ui::widgets::list::{List, Picked, Row};
-use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
+use crate::ui::{Ctx, Does, Flow, Fresh, Key, Loaded, Page, Tone};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Item {
@@ -35,6 +37,30 @@ impl CleanupPage {
             list,
             placed: false,
         }
+    }
+}
+
+/// The parts a read of the plan names, none for every part: every part once this page was shown,
+/// else those the settings take, which are all the start page counts. `None` where they take
+/// no part.
+fn asked(settings: &Settings, whole: bool) -> Option<Vec<&'static str>> {
+    if whole {
+        return Some(Vec::new());
+    }
+    let taken = Part::ALL.into_iter().filter(|p| settings.cleans(*p));
+    let taken: Vec<&str> = taken.map(Part::id).collect();
+    (!taken.is_empty()).then_some(taken)
+}
+
+/// What reads the plan, and whether of every part.
+pub fn reader(ctx: &Ctx) -> impl FnOnce() -> Result<(Plan, bool), Failure> + Send + use<> {
+    let (whole, asked) = (ctx.whole_plan, asked(&ctx.settings, ctx.whole_plan));
+    move || {
+        let plan = match asked {
+            Some(parts) => query(ops::cleanup::PLAN, &parts)?,
+            None => Plan::default(),
+        };
+        Ok((plan, whole))
     }
 }
 
@@ -147,7 +173,14 @@ impl Page for CleanupPage {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        let Some(plan) = loaded(&ctx.shared.cleanup, area, buf, ctx).cloned() else {
+        ctx.whole_plan = true;
+        // A plan of the parts taken says nothing of the others, so it is read anew.
+        if let Loaded::Ready((_, false)) = ctx.shared.cleanup {
+            ctx.shared.cleanup = Loaded::Loading;
+            let read = reader(ctx);
+            ctx.fresh(ops::cleanup::PLAN.op, move || Fresh::Cleanup(read()));
+        }
+        let Some((plan, _)) = loaded(&ctx.shared.cleanup, area, buf, ctx).cloned() else {
             return;
         };
         let parts = parts(&plan, ctx);
@@ -228,7 +261,7 @@ impl Page for CleanupPage {
                 Flow::Stay
             }
             Picked::Open(Item::Remove) => {
-                let Some(plan) = ctx.shared.cleanup.ready() else {
+                let Some((plan, _)) = ctx.shared.cleanup.ready() else {
                     return Flow::Stay;
                 };
                 let removes = removes(plan, ctx);
@@ -270,5 +303,28 @@ pub fn total(plan: &Plan, ctx: &Ctx) -> String {
     match plan.frees(|p| removes.contains(&p)) {
         0 if removes.iter().any(|p| plan.bytes(*p).is_none()) => UNKNOWN.into(),
         frees => format_size(frees),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plan_is_read_of_the_parts_taken_until_this_page_shows_every_part() {
+        let mut settings = Settings::default();
+        let taken = ["orphans", "cache", "aur", "flatpak"];
+        assert_eq!(asked(&settings, false), Some(taken.to_vec()));
+        settings.set_cleans(Part::Cache, false);
+        settings.set_cleans(Part::Podman, true);
+        let taken = ["orphans", "aur", "flatpak", "podman"];
+        assert_eq!(asked(&settings, false), Some(taken.to_vec()));
+        assert_eq!(asked(&settings, true), Some(Vec::new()));
+        // No name would ask every part.
+        for part in Part::ALL {
+            settings.set_cleans(part, false);
+        }
+        assert_eq!(asked(&settings, false), None);
+        assert_eq!(asked(&settings, true), Some(Vec::new()));
     }
 }

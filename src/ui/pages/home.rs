@@ -183,7 +183,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
         ),
         Target::Cleanup => state(
             &s.cleanup,
-            |plan| (super::cleanup::total(plan, ctx), Tone::Muted),
+            |(plan, _)| (super::cleanup::total(plan, ctx), Tone::Muted),
             ctx,
         ),
         Target::Pacnew => count(

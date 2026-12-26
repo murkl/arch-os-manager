@@ -262,7 +262,7 @@ pub enum Fresh {
     Services(Result<Vec<Service>, Failure>),
     Journal(Result<Vec<Entry>, Failure>),
     Pacnew(Result<Vec<String>, Failure>),
-    Cleanup(Result<Plan, Failure>),
+    Cleanup(Result<(Plan, bool), Failure>),
     Mirrors(Result<Mirrors, Failure>),
     Firmware(Result<Vec<Firmware>, Failure>),
     /// settings.yaml written, or why not.
