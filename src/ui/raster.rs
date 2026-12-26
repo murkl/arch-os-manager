@@ -349,10 +349,10 @@ struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn fill(&mut self, x: u32, y: u32, w: u32, h: u32, color: u32) {
+        let (left, right) = (x.min(self.width), (x + w).min(self.width));
         for yy in y..(y + h).min(self.height) {
-            for xx in x..(x + w).min(self.width) {
-                self.pixels[(yy * self.width + xx) as usize] = color;
-            }
+            let row = (yy * self.width) as usize;
+            self.pixels[row + left as usize..row + right as usize].fill(color);
         }
     }
 
@@ -369,6 +369,8 @@ impl Canvas<'_> {
             channel(16) | channel(8) | channel(0);
     }
 
+    /// A glyph by its coverage, in whole numbers, which round as `mix` does: 255 is odd, so no
+    /// blend ends on a half.
     fn blend(
         &mut self,
         (x, y): (i32, i32),
@@ -376,12 +378,27 @@ impl Canvas<'_> {
         coverage: &[u8],
         (fg, bg): (u32, u32),
     ) {
-        for row in 0..h {
-            for col in 0..w {
-                let a = coverage[row * w + col];
-                if a > 0 {
-                    self.mix(x + col as i32, y + row as i32, a as f32 / 255.0, fg, bg);
-                }
+        // The part of a length that lies on the canvas.
+        let inside = |at: i32, len: usize, room: u32| {
+            (-at).max(0) as usize..len.min((room as i32 - at).max(0) as usize)
+        };
+        let (cols, rows) = (inside(x, w, self.width), inside(y, h, self.height));
+        if cols.is_empty() {
+            return;
+        }
+        let channel = |a: u32, shift: u32| {
+            let (f, b) = ((fg >> shift) & 0xff, (bg >> shift) & 0xff);
+            ((b * (255 - a) + f * a + 127) / 255) << shift
+        };
+        for row in rows {
+            let at =
+                (y + row as i32) as usize * self.width as usize + (x + cols.start as i32) as usize;
+            let alphas = &coverage[row * w + cols.start..row * w + cols.end];
+            for (pixel, &a) in self.pixels[at..at + cols.len()].iter_mut().zip(alphas) {
+                let a = u32::from(a);
+                let mixed = channel(a, 16) | channel(a, 8) | channel(a, 0);
+                // Chosen without a branch, so a row is blended several pixels at once.
+                *pixel = if a > 0 { mixed } else { *pixel };
             }
         }
     }
@@ -440,5 +457,82 @@ impl Canvas<'_> {
             _ => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A canvas after `blend`, and one after what `mix` gives in float for each pixel of the
+    /// glyph.
+    fn blended(
+        (width, height): (u32, u32),
+        (x, y): (i32, i32),
+        (w, h): (usize, usize),
+        coverage: &[u8],
+        (fg, bg): (u32, u32),
+    ) -> [Vec<u32>; 2] {
+        let mut pixels = [(); 2].map(|()| vec![0xff00_0000; (width * height) as usize]);
+        let [whole, float] = &mut pixels;
+        let canvas = |pixels| Canvas {
+            pixels,
+            width,
+            height,
+        };
+        canvas(whole).blend((x, y), (w, h), coverage, (fg, bg));
+        let mut float = canvas(float);
+        for (i, &a) in coverage.iter().enumerate().filter(|(_, a)| **a > 0) {
+            let at = (x + (i % w) as i32, y + (i / w) as i32);
+            float.mix(at.0, at.1, a as f32 / 255.0, fg, bg);
+        }
+        pixels
+    }
+
+    #[test]
+    fn a_glyph_blends_in_whole_numbers_as_in_float() {
+        let coverage: Vec<u8> = (0..=255).collect();
+        for f in 0..=255 {
+            for b in 0..=255 {
+                // Every pair of values in each channel.
+                let colors = (f << 16 | b << 8 | (255 - f), b << 16 | f << 8 | (255 - b));
+                let [whole, float] = blended((256, 1), (0, 0), (256, 1), &coverage, colors);
+                assert_eq!(whole, float, "{colors:x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_glyph_is_cut_at_every_edge() {
+        let coverage: Vec<u8> = (0..9).map(|a| a * 31).collect();
+        for size in [(1, 1), (4, 3)] {
+            for x in -4..=5 {
+                for y in -4..=4 {
+                    let at = (x, y);
+                    let [whole, float] = blended(size, at, (3, 3), &coverage, (0xd8dee9, 0x2e3440));
+                    assert_eq!(whole, float, "{size:?} at {at:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fill_is_cut_at_the_edges() {
+        let (width, height) = (4, 3);
+        for (x, y) in [(0, 0), (1, 1), (3, 2), (4, 0), (6, 1), (0, 3), (6, 5)] {
+            for (w, h) in [(0, 0), (1, 1), (2, 3), (4, 3), (9, 9)] {
+                let mut pixels = vec![0; (width * height) as usize];
+                let mut canvas = Canvas {
+                    pixels: &mut pixels,
+                    width,
+                    height,
+                };
+                canvas.fill(x, y, w, h, 1);
+                let inside =
+                    |i: u32| (x..x + w).contains(&(i % width)) && (y..y + h).contains(&(i / width));
+                let filled: Vec<u32> = (0..width * height).map(|i| inside(i).into()).collect();
+                assert_eq!(pixels, filled, "{w}x{h} at {x} {y}");
+            }
+        }
     }
 }
