@@ -270,11 +270,10 @@ impl App {
         // answer, they are probed first, and every gated reading follows the probe.
         match self.ctx.features().filter(|_| !again).cloned() {
             Some(features) => self.gated(&features, &gated),
-            None if again || !gated.is_empty() => {
+            None => {
                 let probe = || Fresh::Features(run::features());
                 self.ctx.fresh(ops::features::PROBE.op, probe);
             }
-            None => {}
         }
         let ctx = &mut self.ctx;
         for reading in asked {
@@ -599,6 +598,15 @@ mod tests {
         assert_eq!(app.ctx.started(), &gated[..3]);
         let missing = matches!(&app.ctx.shared.firmware, Loaded::Missing(p) if p == "fwupd");
         assert!(missing);
+
+        // After a failed probe the next run asks again, whatever it changed.
+        let failed = Failure::new(probe, "timeout");
+        app.fresh(Fresh::Features(Err(failed)));
+        app.ctx.changed(&[Reading::Journal]);
+        app.handle(Msg::Resize);
+        assert_eq!(app.ctx.started(), [probe, errors]);
+        app.fresh(Fresh::Features(Ok(Features::default())));
+        assert_eq!(app.ctx.started(), &gated[..3]);
 
         // A run that changes nothing counts, and reads nothing.
         let before = app.ctx.generation;
