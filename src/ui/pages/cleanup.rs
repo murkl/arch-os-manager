@@ -40,28 +40,31 @@ impl CleanupPage {
     }
 }
 
-/// The parts a read of the plan names, none for every part: every part once this page was shown,
-/// else those the settings take, which are all the start page counts. `None` where they take
-/// no part.
-fn asked(settings: &Settings, whole: bool) -> Option<Vec<&'static str>> {
-    if whole {
-        return Some(Vec::new());
-    }
-    let taken = Part::ALL.into_iter().filter(|p| settings.cleans(*p));
-    let taken: Vec<&str> = taken.map(Part::id).collect();
-    (!taken.is_empty()).then_some(taken)
+/// The parts a read of the plan asks: every part once this page was shown, else those the
+/// settings take, which are all the start page counts.
+fn asked(settings: &Settings, whole: bool) -> Vec<Part> {
+    let taken = |part: &Part| whole || settings.cleans(*part);
+    Part::ALL.into_iter().filter(taken).collect()
 }
 
-/// What reads the plan, and whether of every part.
-pub fn reader(ctx: &Ctx) -> impl FnOnce() -> Result<(Plan, bool), Failure> + Send + use<> {
-    let (whole, asked) = (ctx.whole_plan, asked(&ctx.settings, ctx.whole_plan));
+/// What reads the plan, and the parts it holds then.
+pub fn reader(ctx: &Ctx) -> impl FnOnce() -> Result<(Plan, Vec<Part>), Failure> + Send + use<> {
+    let asked = asked(&ctx.settings, ctx.whole_plan);
     move || {
-        let plan = match asked {
-            Some(parts) => query(ops::cleanup::PLAN, &parts)?,
-            None => Plan::default(),
+        let names: Vec<&str> = asked.iter().map(|part| part.id()).collect();
+        let plan = match names.is_empty() {
+            // No name would ask every part.
+            true => Plan::default(),
+            false => query(ops::cleanup::PLAN, &names)?,
         };
-        Ok((plan, whole))
+        Ok((plan, asked))
     }
+}
+
+/// Whether a marked part is still read: a run would leave it out.
+fn waits(held: &[Part], settings: &Settings) -> bool {
+    let missing = |part: Part| settings.cleans(part) && !held.contains(&part);
+    Part::ALL.into_iter().any(missing)
 }
 
 /// The parts this system has: Flatpak where the probe found it, an engine where the plan did.
@@ -174,36 +177,46 @@ impl Page for CleanupPage {
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         ctx.whole_plan = true;
-        // A plan of the parts taken says nothing of the others, so it is read anew.
-        if let Loaded::Ready((_, false)) = ctx.shared.cleanup {
-            ctx.shared.cleanup = Loaded::Loading;
+        // A plan of the parts taken says nothing of the others, which are read beside the page.
+        if let Loaded::Ready((_, held)) = &ctx.shared.cleanup
+            && held.len() < Part::ALL.len()
+            && !ctx.reads(ops::cleanup::PLAN.op)
+        {
             let read = reader(ctx);
             ctx.fresh(ops::cleanup::PLAN.op, move || Fresh::Cleanup(read()));
         }
-        let Some((plan, _)) = loaded(&ctx.shared.cleanup, area, buf, ctx).cloned() else {
+        let Some((plan, held)) = loaded(&ctx.shared.cleanup, area, buf, ctx).cloned() else {
             return;
         };
         let parts = parts(&plan, ctx);
         let removes = removes(&plan, ctx);
         let nothing = removes.is_empty();
+        let waits = waits(&held, &ctx.settings);
+        let (reading, turning, _) = ctx.loading();
         let mut rows: Vec<Row<Item>> = parts
             .iter()
             .map(|&p| {
                 let marked = ctx.settings.cleans(p);
+                let row = Row::new(Item::Part(p), label(p)).dim(!marked);
+                if !held.contains(&p) {
+                    return row.detail(reading.clone(), turning);
+                }
                 let counts = marked && plan.ready(p) && plan.any(p) == Some(true);
                 let tone = if counts { Tone::Normal } else { Tone::Muted };
-                Row::new(Item::Part(p), label(p))
-                    .detail(size(&plan, p), tone)
-                    .dim(!marked)
+                row.detail(size(&plan, p), tone)
             })
             .collect();
-        let tone = if nothing { Tone::Muted } else { Tone::Accent };
+        let (frees, tone) = match (waits, nothing) {
+            (true, _) => (reading, turning),
+            (false, true) => (total(&plan, ctx), Tone::Muted),
+            (false, false) => (total(&plan, ctx), Tone::Accent),
+        };
         rows.push(Row::heading(""));
         rows.push(
             Row::new(Item::Remove, t("Remove now"))
                 .icon(icon::CLEANUP, Tone::Normal)
-                .detail(total(&plan, ctx), tone)
-                .dim(nothing),
+                .detail(frees, tone)
+                .dim(waits || nothing),
         );
         let height = rows.len() as u16;
         self.list.set(rows);
@@ -230,6 +243,14 @@ impl Page for CleanupPage {
         let Some(item) = self.list.selected().and_then(|r| r.id) else {
             return;
         };
+        // Of a part still read, and of a run that waits for one, nothing is known to say.
+        let known = match item {
+            Item::Part(part) => held.contains(&part),
+            Item::Remove => !waits,
+        };
+        if !known {
+            return;
+        }
         let x = area.x + 3;
         let room = area.width.saturating_sub(3);
         let below = (area.y + height + 1)..area.bottom();
@@ -261,11 +282,11 @@ impl Page for CleanupPage {
                 Flow::Stay
             }
             Picked::Open(Item::Remove) => {
-                let Some((plan, _)) = ctx.shared.cleanup.ready() else {
+                let Some((plan, held)) = ctx.shared.cleanup.ready() else {
                     return Flow::Stay;
                 };
                 let removes = removes(plan, ctx);
-                if removes.is_empty() {
+                if removes.is_empty() || waits(held, &ctx.settings) {
                     return Flow::Stay;
                 }
                 let names: Vec<&str> = removes.iter().map(|p| label(*p)).collect();
@@ -309,22 +330,68 @@ pub fn total(plan: &Plan, ctx: &Ctx) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::cleanup::Removed;
+
+    /// What the row of `label` says at its end.
+    fn says(page: &mut CleanupPage, ctx: &mut Ctx, label: &str) -> String {
+        let shown: Vec<char> = ctx.shown(page).chars().collect();
+        let mut rows = shown.chunks(60).map(String::from_iter);
+        let row = rows.find(|row| row.contains(label)).unwrap();
+        row.split_once(label).unwrap().1.trim().to_string()
+    }
+
+    #[test]
+    fn the_page_shows_what_is_known_and_reads_the_rest_beside_it() {
+        let mut ctx = Ctx::detached();
+        let spinner = ctx.style.glyphs.spinner;
+        ctx.settings.set_cleans(Part::Cache, false);
+        // Shown long enough for a value on its way to turn.
+        ctx.shown.1 -= std::time::Duration::from_secs(1);
+        let sized = |bytes| {
+            let name = String::from("a");
+            vec![Removed { name, bytes }]
+        };
+        let mut plan = Plan {
+            orphans: sized(2048),
+            ..Plan::default()
+        };
+        // As the start page reads it: of the parts the settings take.
+        ctx.shared.cleanup = Loaded::Ready((plan.clone(), asked(&ctx.settings, false)));
+        let mut page = CleanupPage::new();
+        assert_eq!(says(&mut page, &mut ctx, "Unneeded packages"), "2.0 KiB");
+        let cache = says(&mut page, &mut ctx, "Package cache");
+        assert!(spinner.contains(&&*cache), "{cache}");
+        assert_eq!(says(&mut page, &mut ctx, "Remove now"), "2.0 KiB");
+        // Drawn three times, the rest is asked once.
+        assert_eq!(ctx.started(), [ops::cleanup::PLAN.op]);
+
+        // A part marked while it is still read holds the run back.
+        ctx.settings.set_cleans(Part::Cache, true);
+        let frees = says(&mut page, &mut ctx, "Remove now");
+        assert!(spinner.contains(&&*frees), "{frees}");
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Stay));
+        plan.cache = sized(1024);
+        ctx.shared.cleanup = Loaded::Ready((plan, Part::ALL.to_vec()));
+        assert_eq!(says(&mut page, &mut ctx, "Package cache"), "1.0 KiB");
+        assert_eq!(says(&mut page, &mut ctx, "Remove now"), "3.0 KiB");
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Push(_)));
+    }
 
     #[test]
     fn the_plan_is_read_of_the_parts_taken_until_this_page_shows_every_part() {
-        let mut settings = Settings::default();
-        let taken = ["orphans", "cache", "aur", "flatpak"];
-        assert_eq!(asked(&settings, false), Some(taken.to_vec()));
-        settings.set_cleans(Part::Cache, false);
-        settings.set_cleans(Part::Podman, true);
-        let taken = ["orphans", "aur", "flatpak", "podman"];
-        assert_eq!(asked(&settings, false), Some(taken.to_vec()));
-        assert_eq!(asked(&settings, true), Some(Vec::new()));
-        // No name would ask every part.
+        use Part::*;
+        let mut ctx = Ctx::detached();
+        assert_eq!(asked(&ctx.settings, false), [Orphans, Cache, Aur, Flatpak]);
+        ctx.settings.set_cleans(Cache, false);
+        ctx.settings.set_cleans(Podman, true);
+        assert_eq!(asked(&ctx.settings, false), [Orphans, Aur, Flatpak, Podman]);
+        assert_eq!(asked(&ctx.settings, true), Part::ALL);
         for part in Part::ALL {
-            settings.set_cleans(part, false);
+            ctx.settings.set_cleans(part, false);
         }
-        assert_eq!(asked(&settings, false), None);
-        assert_eq!(asked(&settings, true), Some(Vec::new()));
+        assert_eq!(asked(&ctx.settings, true), Part::ALL);
+        // No name would ask every part, so no part is asked without the operation.
+        let nothing = (Plan::default(), Vec::new());
+        assert_eq!(reader(&ctx)().ok(), Some(nothing));
     }
 }

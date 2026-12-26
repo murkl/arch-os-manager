@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::theme::{DEFAULT, Theme};
 use super::{Fresh, Msg, PageId, Style, Tone, fetch};
-use crate::data::cleanup::Plan;
+use crate::data::cleanup::{Part, Plan};
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
 use crate::data::mirrors::Mirrors;
@@ -86,8 +86,8 @@ pub struct Shared {
     pub services: Loaded<Vec<Service>>,
     pub journal: Loaded<Vec<Entry>>,
     pub pacnew: Loaded<Vec<String>>,
-    /// The plan, and whether of every part: else of those the settings take.
-    pub cleanup: Loaded<(Plan, bool)>,
+    /// The plan, and the parts it holds: those the settings took, until every part is read.
+    pub cleanup: Loaded<(Plan, Vec<Part>)>,
     pub mirrors: Loaded<Mirrors>,
     pub firmware: Loaded<Vec<Firmware>>,
 }
@@ -321,9 +321,14 @@ impl Ctx {
     /// is read anew.
     pub fn checking(&self) -> bool {
         self.checking.is_some_and(|(since, value)| {
-            let reads = |l: &Load| l.op == Some(value) || l.op == Some(ops::features::PROBE.op);
-            self.reload.is_some() || self.loads.iter().any(reads) || since.elapsed() < CHECK
+            let reads = self.reads(value) || self.reads(ops::features::PROBE.op);
+            self.reload.is_some() || reads || since.elapsed() < CHECK
         })
+    }
+
+    /// Whether a value of this operation is on its way.
+    pub fn reads(&self, op: Op) -> bool {
+        self.loads.iter().any(|l| l.op == Some(op))
     }
 
     /// Something loads in the background.

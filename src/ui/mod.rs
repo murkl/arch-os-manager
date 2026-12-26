@@ -34,7 +34,7 @@ use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::{Position, Rect, Size};
 
-use crate::data::cleanup::Plan;
+use crate::data::cleanup::{Part, Plan};
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
 use crate::data::mirrors::Mirrors;
@@ -362,7 +362,7 @@ pub enum Fresh {
     Services(Result<Vec<Service>, Failure>),
     Journal(Result<Vec<Entry>, Failure>),
     Pacnew(Result<Vec<String>, Failure>),
-    Cleanup(Result<(Plan, bool), Failure>),
+    Cleanup(Result<(Plan, Vec<Part>), Failure>),
     Mirrors(Result<Mirrors, Failure>),
     Firmware(Result<Vec<Firmware>, Failure>),
     /// settings.yaml written, or why not.
