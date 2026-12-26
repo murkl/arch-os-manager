@@ -13,6 +13,9 @@ all: build
 deps:
 	source aur/PKGBUILD && sudo pacman -S --needed --noconfirm "$${depends[@]}" "$${makedepends[@]}" shellcheck shfmt
 
+# Every crate names its file where it can panic, below cargo's folder in the home of who
+# builds. A neutral folder stands for it, after the flags the environment brings.
+build: export RUSTFLAGS += --remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo
 build:
 	cargo build --release --locked
 

@@ -43,7 +43,7 @@ build() {
     cd "${pkgname}-${pkgver}"
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
-    SM_VERSION="$pkgver" cargo build --frozen --release
+    SM_VERSION="$pkgver" CARGO_NET_OFFLINE=true make build
 }
 
 # What ships answers with the version it was built for.
