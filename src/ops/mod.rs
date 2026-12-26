@@ -76,6 +76,8 @@ pub struct Hint {
 /// What several areas end with.
 const OUTDATED: &str = "System not up to date\nUpdate first.\n";
 const BUILDING: &str = "Another package build running\nWait until it finishes.\n";
+const UNREACHABLE: &str = "AUR unreachable";
+const UNREVIEWED: &str = "AUR package not reviewed\nTry again.\n";
 const GONE: Hint = Hint {
     patterns: &["The requested URL returned error: 404"],
     text: "Package no longer on the server",
@@ -455,7 +457,7 @@ mod tests {
                 })
             };
             // Those that call it, and round by round those that call one of them.
-            let mut asking = vec![".sudo", "cmd(\"sudo\""];
+            let mut asking = vec![".sudo", "cmd(\"sudo\"", "cx.install", "cx.remove"];
             loop {
                 let known = asking.len();
                 for (name, body) in functions() {

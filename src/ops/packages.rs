@@ -5,7 +5,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, pass, tell, unknown};
-use super::{Area, BUILDING, Cx, GONE, Hint, OUTDATED, Op, Operation, Query, Result, aur, exit};
+use super::{
+    Area, BUILDING, Cx, GONE, Hint, OUTDATED, Op, Operation, Query, Result, UNREACHABLE,
+    UNREVIEWED, aur, exit,
+};
 use crate::data::aur::Package;
 use crate::data::packages::{Found, Installed, field, parse_info, parse_search};
 use crate::data::versions::{Version, Versions};
@@ -24,11 +27,11 @@ pub const NOT_FOUND: i32 = 11;
 
 pub static AREA: Area = Area {
     errors: &[
-        (10, "AUR unreachable"),
+        (10, UNREACHABLE),
         (NOT_FOUND, "Package not found\nRefresh the package list.\n"),
         (13, OUTDATED),
         (14, BUILDING),
-        (15, "AUR package not reviewed\nTry again.\n"),
+        (15, UNREVIEWED),
     ],
     hints: &[
         Hint {
@@ -398,10 +401,7 @@ fn install(cx: &mut Cx, args: &[String]) -> Result {
         return exit(13);
     }
     match source {
-        REPO => {
-            let needed = ["-S", "--needed", "--"].into_iter().chain(packages);
-            cx.sudo("pacman", needed).run()
-        }
+        REPO => cx.install(packages),
         _ => {
             if cx.building()? {
                 return exit(14);
@@ -411,11 +411,8 @@ fn install(cx: &mut Cx, args: &[String]) -> Result {
     }
 }
 
-/// With the dependencies nothing else needs and without saving the configuration.
 fn remove(cx: &mut Cx, args: &[String]) -> Result {
-    let packages = args.iter().map(String::as_str);
-    cx.sudo("pacman", ["-Rns", "--"].into_iter().chain(packages))
-        .run()
+    cx.remove(&[], args.iter().map(String::as_str))
 }
 
 /// An argument of `change`: `REPO`, `AUR` or `OUT`, and the package.
@@ -442,8 +439,7 @@ fn change(cx: &mut Cx, args: &[String]) -> Result {
         return exit(14);
     }
     if !repo.is_empty() {
-        let needed = ["-S", "--needed", "--"].into_iter().chain(repo);
-        cx.sudo("pacman", needed).run()?;
+        cx.install(repo)?;
     }
     if !from_aur.is_empty() {
         aur_install(cx, from_aur.into_iter())?;
@@ -456,8 +452,7 @@ fn change(cx: &mut Cx, args: &[String]) -> Result {
     if left.is_empty() {
         return Ok(());
     }
-    cx.sudo("pacman", ["-Rns", "--"].into_iter().chain(left))
-        .run()
+    cx.remove(&[], left)
 }
 
 fn downgrade(cx: &mut Cx, args: &[String]) -> Result {

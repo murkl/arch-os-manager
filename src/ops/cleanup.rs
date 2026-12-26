@@ -310,9 +310,7 @@ fn remove_orphans(cx: &Cx) -> Result {
         return Ok(());
     }
     cx.step("orphans");
-    let yes = cx.unasked(&["--noconfirm"]).iter().copied();
-    let args = ["-Rns"].into_iter().chain(yes).chain(["--"]);
-    cx.sudo("pacman", args.chain(found.split('\n'))).run()
+    cx.remove(cx.unasked(&["--noconfirm"]), found.split('\n'))
 }
 
 /// The plan's choice, each signature with its package.

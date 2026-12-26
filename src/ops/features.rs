@@ -9,14 +9,12 @@ use serde::{Deserialize, Serialize};
 use super::desktop::arch_update_dir;
 use super::exec::{OrFail, Scratch, arg, read, say, unknown, which};
 use super::pacnew::diff_tool_names;
-use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Query, Result, aur, exit};
+use super::{
+    Area, Cx, GONE, OUTDATED, Op, Operation, Query, Result, UNREACHABLE, UNREVIEWED, aur, exit,
+};
 
 pub static AREA: Area = Area {
-    errors: &[
-        (10, "AUR unreachable"),
-        (11, OUTDATED),
-        (12, "AUR package not reviewed\nTry again.\n"),
-    ],
+    errors: &[(10, UNREACHABLE), (11, OUTDATED), (12, UNREVIEWED)],
     hints: &[GONE],
     ..Area::new(
         "features",
@@ -434,7 +432,7 @@ fn install(cx: &mut Cx, args: &[String]) -> Result {
         }
         build(cx, package)?;
     } else {
-        cx.sudo("pacman", ["-S", "--needed", "--", package]).run()?;
+        cx.install([package])?;
     }
     if let Some(setup) = known.and_then(|known| known.setup) {
         setup(cx)?;
@@ -571,7 +569,7 @@ fn remove(cx: &mut Cx, args: &[String]) -> Result {
             &found
         }
     };
-    cx.sudo("pacman", ["-Rns", "--", package]).run()
+    cx.remove(&[], [package])
 }
 
 #[cfg(test)]
