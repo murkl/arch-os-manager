@@ -46,10 +46,15 @@ build() {
     SM_VERSION="$pkgver" CARGO_NET_OFFLINE=true make build
 }
 
-# What ships answers with the version it was built for.
+# What ships answers with the version it was built for, links what depends names alone, so no
+# display library, and names no path in the home of who built it.
 check() {
+    local linked
     cd "${pkgname}-${pkgver}"
     [ "$(target/release/system-manager --version)" = "system-manager ${pkgver}" ]
+    linked="$(readelf -d target/release/system-manager | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | xargs)"
+    [ "$linked" = 'libc.so.6 libdbus-1.so.3 libgcc_s.so.1' ]
+    [ "$(grep -cF "${HOME}/" target/release/system-manager)" = 0 ]
 }
 
 # The menu entry and the update notification are set up by the program for the user who
