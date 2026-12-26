@@ -14,13 +14,13 @@ use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 
 const NAME: &str = "System Manager";
 
-/// How long each part takes, in milliseconds: a line of the logo begins every `LINE`, the name
-/// is typed a letter every `LETTER` once the last line has begun, and the whole lasts `END` at
-/// least. A reading still under way then turns a spinner, for `WAIT` at most.
+/// How long each part takes, in milliseconds: a line of the logo begins every `LINE` and fades in
+/// for `FADE`, the name is typed a letter every `LETTER` once the last line has begun, and the
+/// version fades in behind its last letter, which ends the animation. A reading still under way
+/// then turns a spinner, for `WAIT` at most.
 const LINE: u64 = 70;
 const FADE: u64 = 260;
 const LETTER: u64 = 28;
-pub(crate) const END: u64 = 3000;
 const WAIT: u64 = 20_000;
 
 /// Rows between the logo and the name.
@@ -30,6 +30,8 @@ pub struct SplashPage {
     started: Instant,
     /// The generation before the reading it covers, which begins right after it opens.
     before: u64,
+    /// When the animation is through with the logo drawn last, none before the first draw.
+    end: Option<u64>,
 }
 
 impl SplashPage {
@@ -37,6 +39,7 @@ impl SplashPage {
         SplashPage {
             started: Instant::now(),
             before: ctx.generation,
+            end: None,
         }
     }
 
@@ -93,6 +96,10 @@ impl Page for SplashPage {
             put(buf, x, top + i as u16, line, logo_width, s.base().fg(color));
         }
         let type_at = u64::from(rows) * LINE;
+        let typed = type_at + (NAME.len() as u64 - 1) * LETTER;
+        // The fade of the version is the moment the whole name stands to be read.
+        let end = typed + FADE;
+        self.end = Some(end);
         if at >= type_at {
             let letters = (((at - type_at) / LETTER) as usize + 1).min(NAME.len());
             let shown = &NAME[..letters];
@@ -106,7 +113,7 @@ impl Page for SplashPage {
                 s.bold(Tone::Accent),
             );
             if letters == NAME.len() {
-                let since = at - type_at - (NAME.len() as u64 - 1) * LETTER;
+                let since = at - typed;
                 let version = crate::version();
                 let vx = area.x + area.width.saturating_sub(version.len() as u16) / 2;
                 let color = mix(s.background, s.muted, since as f64 / FADE as f64);
@@ -120,8 +127,8 @@ impl Page for SplashPage {
                 );
             }
         }
-        if at >= END && self.waiting(ctx) {
-            let share = (at - END) as f64 / FADE as f64;
+        if at >= end && self.waiting(ctx) {
+            let share = (at - end) as f64 / FADE as f64;
             let muted = s.base().fg(mix(s.background, s.muted, share));
             let sx = area.x + area.width.saturating_sub(1) / 2;
             let y = top + rows + GAP + 2 + GAP;
@@ -156,7 +163,7 @@ impl Page for SplashPage {
 
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
         let at = self.at();
-        if at < END {
+        if self.end.is_none_or(|end| at < end) {
             return Flow::Stay;
         }
         if !self.waiting(ctx) {
@@ -178,9 +185,49 @@ impl Page for SplashPage {
 
     /// Smooth until the spinner has faded in, then on the spinner's beat.
     fn pace(&self) -> Duration {
-        match self.at() < END + FADE {
+        match self.end.is_none_or(|end| self.at() < end + FADE) {
             true => crate::ui::FRAME,
             false => crate::ui::BEAT,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page as drawn `at` milliseconds after it opened, and whether it ends then.
+    fn ends(page: &mut SplashPage, at: u64, area: Rect, ctx: &mut Ctx) -> (String, bool) {
+        page.started = Instant::now() - Duration::from_millis(at);
+        let mut buf = Buffer::empty(area);
+        page.draw(area, &mut buf, ctx);
+        let shown = buf.content().iter().map(|cell| cell.symbol()).collect();
+        (shown, matches!(page.tick(ctx), Flow::Pop))
+    }
+
+    #[test]
+    fn it_ends_once_logo_and_name_stand_and_the_machine_is_read() {
+        let mut ctx = Ctx::detached();
+        let mut page = SplashPage::new(&ctx);
+        // The reading it covers has begun, and nothing loads.
+        ctx.generation += 1;
+        let small = Rect::new(0, 0, 60, 20);
+        // The name is still being typed.
+        let rows = ctx.style.logo(small.width, small.height).len() as u64;
+        let (shown, ended) = ends(&mut page, rows * LINE, small, &mut ctx);
+        assert!(!shown.contains(NAME) && !ended);
+        let end = page.end.unwrap();
+        let (shown, ended) = ends(&mut page, end, small, &mut ctx);
+        assert!(shown.contains(NAME) && shown.contains(crate::version()));
+        assert!(ended);
+
+        // A larger logo takes longer to draw.
+        let large = Rect::new(0, 0, 60, 60);
+        assert!(!ends(&mut page, end, large, &mut ctx).1);
+
+        // A reading still under way holds it.
+        ctx.changed(&[]);
+        assert!(!ends(&mut page, end, small, &mut ctx).1);
+        assert!(ends(&mut page, WAIT, small, &mut ctx).1);
     }
 }
