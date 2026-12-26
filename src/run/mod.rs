@@ -79,7 +79,7 @@ static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 fn runtime(named: Option<std::ffi::OsString>) -> PathBuf {
     named
         .filter(|dir| !dir.is_empty())
-        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .map_or_else(ops::exec::temporary, PathBuf::from)
 }
 
 /// The folder of this process for texts, made once and readable by this user only.
@@ -241,6 +241,17 @@ impl Failure {
 mod tests {
     use super::*;
     use crate::ops;
+
+    #[test]
+    fn the_texts_go_to_an_absolute_folder_whatever_is_set() {
+        for named in [None, Some("".into())] {
+            assert!(runtime(named).is_absolute());
+        }
+        assert_eq!(
+            runtime(Some("/run/user/1".into())),
+            Path::new("/run/user/1")
+        );
+    }
 
     #[test]
     fn classify_prefers_the_declared_error_then_hints_then_the_fail_line() {

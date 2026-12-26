@@ -47,7 +47,8 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     });
     crate::ui::end_on_signals(tx.clone(), Arc::new(|| {}));
     let mut app = App::new(tx, Arc::new(|| {}), console, start);
-    let mut terminal = ratatui::init();
+    // A start that fails halfway has taken the terminal already.
+    let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     send(EnableBracketedPaste);
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

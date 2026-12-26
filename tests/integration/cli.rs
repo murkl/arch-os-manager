@@ -92,6 +92,29 @@ fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
 }
 
 #[test]
+fn an_argument_that_is_no_text_ends_as_an_unknown_one() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = Home::new("no-text");
+    let unknown = home.command(&["nothing"]).output().unwrap();
+    assert_eq!(unknown.status.code(), Some(64));
+    let told = text(&unknown.stderr).replace("nothing", "\u{fffd}");
+    for before in [&[][..], &["op", "system", "state"], &["sudo-renew", "1"]] {
+        let mut command = home.command(before);
+        let no_text = command.arg(std::ffi::OsStr::from_bytes(b"\xff"));
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = no_text.output().unwrap();
+        assert_eq!(status.code(), Some(64), "{before:?}");
+        assert_eq!(
+            (text(&stdout), text(&stderr)),
+            (String::new(), told.clone())
+        );
+    }
+}
+
+#[test]
 fn the_log_names_the_home_as_a_tilde() {
     let home = Home::new("tilde");
     let page = format!("{}/x", home.0.display());

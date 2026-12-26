@@ -412,6 +412,9 @@ mod tests {
             declared.sort();
             declared.dedup();
             assert_eq!(used, declared, "{}", area.name);
+            // A process ends with one byte, and below 10 a code means the same everywhere.
+            let fits = |code: &i32| (10..=255).contains(code);
+            assert!(declared.iter().all(fits), "{} {declared:?}", area.name);
 
             let mut used = between(&code, ".step(\"", '"');
             used.sort();
