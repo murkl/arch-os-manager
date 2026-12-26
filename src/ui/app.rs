@@ -391,8 +391,7 @@ impl App {
                 if let Some((items, _)) = s.news.ready()
                     && self.ctx.state.news_read.is_none()
                 {
-                    // First start: only the newest counts as unread, not the whole feed.
-                    let older: Vec<String> = items.iter().skip(1).map(|i| i.link.clone()).collect();
+                    let older = data::news::seen(items);
                     self.ctx.state.news_read = Some(older.clone());
                     super::fetch::serial(move || {
                         State::update(|state| {

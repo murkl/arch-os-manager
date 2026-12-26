@@ -149,18 +149,14 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             (text, tone, false)
         }
         Target::News => match &s.news {
-            Loaded::Ready((items, offline)) => {
-                let read = ctx.state.news_read.as_deref().unwrap_or_default();
-                let unread = items.iter().filter(|i| !read.contains(&i.link)).count();
-                match (unread, offline) {
-                    (0, true) => (t("offline").into(), Tone::Muted, false),
-                    (0, false) => (String::new(), Tone::Muted, false),
-                    (n, _) => {
-                        let (text, tone) = target.attention(n);
-                        (text, tone, false)
-                    }
+            Loaded::Ready((_, offline)) => match (super::news::unread(ctx), offline) {
+                (0, true) => (t("offline").into(), Tone::Muted, false),
+                (0, false) => (String::new(), Tone::Muted, false),
+                (n, _) => {
+                    let (text, tone) = target.attention(n);
+                    (text, tone, false)
                 }
-            }
+            },
             Loaded::Loading => ctx.loading(),
             _ => (t("offline").into(), Tone::Muted, false),
         },

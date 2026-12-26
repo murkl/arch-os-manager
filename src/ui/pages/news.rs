@@ -3,7 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::data::news::{Block as Html, Item, blocks};
+use crate::data::news::{self, Block as Html, Item, blocks};
 use crate::i18n::t;
 use crate::state::State;
 use crate::ui::icon;
@@ -11,11 +11,14 @@ use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
 use crate::ui::widgets::list::{Lead, List, Picked, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
+/// The news not read yet, none while they are not loaded.
+fn new(ctx: &Ctx) -> Vec<&Item> {
+    let (loaded, read) = (ctx.shared.news.ready(), ctx.state.news_read.as_deref());
+    loaded.map_or_else(Vec::new, |(items, _)| news::unread(items, read))
+}
+
 pub fn unread(ctx: &Ctx) -> usize {
-    let read = ctx.state.news_read.as_deref().unwrap_or_default();
-    ctx.shared.news.ready().map_or(0, |(items, _)| {
-        items.iter().filter(|i| !read.contains(&i.link)).count()
-    })
+    new(ctx).len()
 }
 
 /// Remembers an item as read, or as new again, here at once and in state.yaml behind the
@@ -43,12 +46,7 @@ fn mark(ctx: &mut Ctx, link: &str, read: bool) {
 }
 
 fn is_read(ctx: &Ctx, link: &str) -> bool {
-    ctx.state
-        .news_read
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .any(|l| l == link)
+    !new(ctx).iter().any(|item| item.link == link)
 }
 
 pub struct NewsPage {
@@ -72,11 +70,11 @@ impl Page for NewsPage {
         let Some((items, offline)) = loaded(&ctx.shared.news, area, buf, ctx) else {
             return;
         };
-        let read = ctx.state.news_read.as_deref().unwrap_or_default();
+        let unread = new(ctx);
         let rows = items
             .iter()
             .map(|i| {
-                let new = !read.contains(&i.link);
+                let new = unread.iter().any(|new| new.link == i.link);
                 Row::new(i.link.clone(), i.title.clone())
                     .detail(i.date.clone(), Tone::Muted)
                     .dot(if new { Tone::Warn } else { Tone::Muted })

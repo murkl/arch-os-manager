@@ -529,6 +529,60 @@ fn a_reading_probes_only_what_it_is_given() {
 }
 
 #[test]
+fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
+    let bus = Bus::new("check", "exit 0");
+    let sandbox = &bus.sandbox;
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    let item = |name: &str| {
+        format!("<item><title>{name}</title><link>https://archlinux.org/news/{name}/</link></item>")
+    };
+    let feed = format!("<rss>{}{}{}</rss>", item("new"), item("read"), item("old"));
+    sandbox.stand_in("curl", &format!("echo '{feed}'"));
+    let read = "news-read:\n- https://archlinux.org/news/read/\n";
+    sandbox.file("home/.arch-os/state.yaml", read);
+    // One service failed, and those of the user are not told.
+    let units = r#"case "$*" in
+        --user*) exit 1 ;;
+        *list-unit-files*) echo '[]' ;;
+        *list-units*) echo '[{"unit":"a.service","load":"loaded","active":"failed"},
+            {"unit":"b.service","load":"loaded","active":"active"}]' ;;
+    esac"#;
+    sandbox.stand_in("systemctl", units);
+    sandbox.stand_in(
+        "pacdiff",
+        "printf '%s\\n' /etc/a.pacnew /etc/b.pacnew /etc/c.pacsave",
+    );
+    let devices = r#"{"Devices":[{"Name":"UEFI","Version":"1","Releases":[{"Version":"2"}]}]}"#;
+    sandbox.stand_in("fwupdmgr", &format!("echo '{devices}'"));
+    sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let (status,): (PropMap,) = bus.client().call("Check", ()).unwrap();
+    let status = status
+        .iter()
+        .map(|(key, value)| (key.clone(), plain(&value.0)));
+    let mut status: serde_json::Map<String, Value> = status.collect();
+    // A restart is asked for by the kernel of the machine the test runs on.
+    let notices = status["notices"].as_array_mut().unwrap();
+    notices.retain(|notice| notice["page"] != "reboot");
+    let notice = |page: &str, title: &str, text: &str, level: &str| json!({"page": page, "title": title, "text": text, "level": level});
+    let update = json!({
+        "source": "repo", "name": "foo", "old": "1", "new": "2", "title": "", "branch": "",
+    });
+    let expected = json!({
+        "updates": [update],
+        "failed": [],
+        "review": true,
+        "unknown": {"services list": "Listing the services failed"},
+        "notices": [
+            notice("news", "News", "2 unread", "warning"),
+            notice("services", "Services", "1 failed", "error"),
+            notice("pacnew", "Config updates", "3 open", "warning"),
+            notice("firmware", "Firmware", "1 update", "info"),
+        ],
+    });
+    assert_eq!(Value::from(status), expected);
+}
+
+#[test]
 fn a_mirror_list_is_saved_as_the_client_sent_it() {
     let kept = r#"if [ "$1" = install ]; then /usr/bin/cp -- "${@: -2:1}" "${0%/bin/*}/saved"; fi"#;
     let bus = Bus::new("mirrors", kept);
