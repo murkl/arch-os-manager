@@ -45,6 +45,17 @@ done; }"#;
 /// Who runs what refuses root, as the tests of the pipeline run as root.
 const NOBODY: u32 = 65534;
 
+/// Has root start the program as someone else, whose the sandbox is then.
+fn handed(program: &mut Command, sandbox: &Sandbox) {
+    if rustix::process::geteuid().is_root() {
+        let owner = format!("{NOBODY}:{NOBODY}");
+        let mut chown = Command::new("/usr/bin/chown");
+        chown.args(["-R", &owner]).arg(&sandbox.dir);
+        assert!(chown.status().unwrap().success());
+        program.uid(NOBODY).gid(NOBODY);
+    }
+}
+
 struct Bus {
     daemon: Child,
     address: String,
@@ -83,12 +94,7 @@ impl Bus {
         );
         let config = sandbox.file("bus.conf", &config);
         let mut daemon = Command::new("/usr/bin/dbus-daemon");
-        if rustix::process::geteuid().is_root() {
-            let owner = format!("{NOBODY}:{NOBODY}");
-            let mut chown = Command::new("/usr/bin/chown");
-            assert!(chown.args(["-R", &owner, &dir]).status().unwrap().success());
-            daemon.uid(NOBODY).gid(NOBODY);
-        }
+        handed(&mut daemon, &sandbox);
         let mut daemon = daemon
             .arg(format!("--config-file={}", config.display()))
             .args(["--nofork", "--print-address"])
@@ -441,9 +447,7 @@ impl Screen {
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(slave);
-        if rustix::process::geteuid().is_root() {
-            program.uid(NOBODY).gid(NOBODY);
-        }
+        handed(&mut program, &bus.sandbox);
         let terminal = std::fs::File::from(master);
         let cells = |n| std::num::NonZeroU16::new(n).unwrap();
         let shown = vt100::Parser::new(cells(size.ws_row), cells(size.ws_col), 0);
