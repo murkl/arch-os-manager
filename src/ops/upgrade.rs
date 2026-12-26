@@ -11,6 +11,9 @@ use super::{Area, Cx, Lock, Op, Operation, Query, Result, UNREVIEWED, aur, exit}
 use crate::data::news::{self, Item};
 use crate::data::updates::{Pending, Source, Update};
 
+/// The code of an update that left the AUR to its review, as asked.
+pub const LEFT_OUT: i32 = 18;
+
 pub static AREA: Area = Area {
     // One update at a time, waited for a moment, as a run may just end.
     lock: Lock::Exclusive(Duration::from_secs(3)),
@@ -26,7 +29,10 @@ pub static AREA: Area = Area {
         ),
         (16, UNREVIEWED),
         (17, "Another update running\nWait until it finishes.\n"),
-        (18, "AUR updates left out\nEverything else is up to date.\n"),
+        (
+            LEFT_OUT,
+            "AUR updates left out\nEverything else is up to date.\n",
+        ),
     ],
     declined: &[(11, "AUR update canceled\nEverything else is up to date.\n")],
     ..Area::new(
@@ -297,7 +303,7 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     // A review that could not ask the AUR showed nothing either, and the person may leave out
     // what it could not show.
     if helper && reviewed && names.is_empty() && left(cx)? {
-        return exit(18);
+        return exit(LEFT_OUT);
     }
     Ok(())
 }

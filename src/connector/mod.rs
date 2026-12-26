@@ -71,9 +71,14 @@ fn error(name: String, why: impl std::fmt::Display) -> MethodErr {
     (name, plain(&why.to_string())).into()
 }
 
-fn failed(f: &Failure) -> MethodErr {
+/// The headline of a failure and below it the explanation, where there is one.
+fn said(f: &Failure) -> String {
     let text = format!("{}\n{}", f.headline(), f.explanation());
-    error(format!("{NAME}.Error.Failed"), text.trim_end())
+    text.trim_end().to_string()
+}
+
+fn failed(f: &Failure) -> MethodErr {
+    error(format!("{NAME}.Error.Failed"), said(f))
 }
 
 fn busy() -> MethodErr {

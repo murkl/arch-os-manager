@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{exceeded, invalid};
+use super::{exceeded, invalid, said};
 use crate::data;
 use crate::i18n::{self, t};
 use crate::ops::features::{Features, Status};
@@ -378,7 +378,7 @@ type Answer<T> = Result<Option<T>, Failure>;
 /// What a check reads, by the optional packages there are.
 struct Sources<'a> {
     features: Option<&'a Features>,
-    /// Each operation that could not be read, with the headline of why.
+    /// Each operation that could not be read, with the reason.
     unknown: serde_json::Map<String, Value>,
 }
 
@@ -401,8 +401,8 @@ impl Sources<'_> {
     }
 
     fn fail(&mut self, failure: &Failure) {
-        let (op, why) = (failure.op.to_string(), failure.headline().into());
-        self.unknown.insert(op, why);
+        let (op, why) = (failure.op.to_string(), said(failure));
+        self.unknown.insert(op, why.into());
     }
 }
 
