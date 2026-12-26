@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_run_without_a_password_shows_its_steps_and_why_it_failed() {
-        let seen = crate::files::Scratch::new("seen");
+        let seen = crate::files::testing::TestPath::new("seen");
         let script = format!(
             "echo '{{\"Step\":\"packages\"}}' >&3
             echo '( 3/12) installing foo...'

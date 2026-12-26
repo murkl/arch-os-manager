@@ -676,7 +676,7 @@ mod tests {
     /// One test, as the log is one for the process.
     #[test]
     fn what_only_the_person_may_read_stays_out_of_the_log() {
-        let log = crate::files::Scratch::new("secret");
+        let log = crate::files::testing::TestPath::new("secret");
         crate::log::init(&log).unwrap();
         use std::sync::mpsc::RecvTimeoutError;
         let ran = |op, script: &str| {

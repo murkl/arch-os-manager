@@ -475,7 +475,7 @@ mod tests {
         ));
         assert!(taken("/etc/passwd"));
         assert!(!taken("/usr/bin/no-such-file"));
-        let own = crate::files::Scratch::new("own");
+        let own = crate::files::testing::TestPath::new("own");
         std::fs::write(&*own, "").unwrap();
         // The folder is open to everyone, whoever owns the file.
         assert!(!taken(&own.display().to_string()));

@@ -64,7 +64,7 @@ mod tests {
     /// first and keeps its change.
     #[test]
     fn two_updates_at_once_keep_each_others_change() {
-        let dir = crate::files::Scratch::new("state-lock");
+        let dir = crate::files::testing::TestPath::new("state-lock");
         let path = dir.join("state.yaml");
         let (holds, held) = std::sync::mpsc::channel();
         let slow = std::thread::spawn({

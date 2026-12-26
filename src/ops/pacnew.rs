@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_taken_only_where_snapper_keeps_the_root() {
-        let configs = crate::files::Scratch::new("snapper");
+        let configs = crate::files::testing::TestPath::new("snapper");
         std::fs::create_dir_all(&*configs).unwrap();
         assert!(!super::keeps_root(true, &configs));
         std::fs::write(configs.join("root"), "").unwrap();

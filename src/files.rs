@@ -47,49 +47,51 @@ pub fn hold(path: &Path) -> Option<File> {
     Some(file)
 }
 
-/// A path of its own for a test to put a file or a folder at, named by the test and the process
-/// as tests run at once. It goes with the test, also where an assert fails.
 #[cfg(test)]
-pub struct Scratch(std::path::PathBuf);
+pub mod testing {
+    use super::{Path, fs};
 
-#[cfg(test)]
-impl Scratch {
-    pub fn new(name: &str) -> Scratch {
-        let name = format!("sm-{name}-{}", std::process::id());
-        let scratch = Scratch(std::env::temp_dir().join(name));
-        scratch.clear();
-        scratch
+    /// A path of its own for a test to put a file or a folder at, named by the test and the
+    /// process as tests run at once. It goes with the test, also where an assert fails.
+    pub struct TestPath(std::path::PathBuf);
+
+    impl TestPath {
+        pub fn new(name: &str) -> TestPath {
+            let name = format!("sm-{name}-{}", std::process::id());
+            let path = TestPath(std::env::temp_dir().join(name));
+            path.clear();
+            path
+        }
+
+        /// A link goes as a file does, so nothing behind it is touched.
+        fn clear(&self) {
+            let _ = fs::remove_file(&self.0).or_else(|_| fs::remove_dir_all(&self.0));
+        }
     }
 
-    /// A link goes as a file does, so nothing behind it is touched.
-    fn clear(&self) {
-        let _ = fs::remove_file(&self.0).or_else(|_| fs::remove_dir_all(&self.0));
+    impl std::ops::Deref for TestPath {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
     }
-}
 
-#[cfg(test)]
-impl std::ops::Deref for Scratch {
-    type Target = Path;
-
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[cfg(test)]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        self.clear();
+    impl Drop for TestPath {
+        fn drop(&mut self) {
+            self.clear();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::testing::TestPath;
     use super::*;
 
     #[test]
     fn an_atomic_write_replaces_the_file_and_leaves_nothing_beside_it() {
-        let dir = Scratch::new("atomic");
+        let dir = TestPath::new("atomic");
         let path = dir.join("state.yaml");
         write_atomic(&path, b"one").unwrap();
         write_atomic(&path, b"two").unwrap();
@@ -103,7 +105,7 @@ mod tests {
 
     #[test]
     fn an_atomic_write_through_a_link_keeps_the_link() {
-        let dir = Scratch::new("atomic-link");
+        let dir = TestPath::new("atomic-link");
         std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
         let (real, link) = (
             dir.join("dotfiles/settings.yaml"),

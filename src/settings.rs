@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_change_keeps_what_another_window_chose() {
-        let dir = crate::files::Scratch::new("settings");
+        let dir = crate::files::testing::TestPath::new("settings");
         let path = dir.join("settings.yaml");
         Settings::update_at(&path, |s| s.theme = Some("nord".into())).unwrap();
         Settings::update_at(&path, |s| s.set_cleans(Part::Docker, true)).unwrap();
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_file_that_does_not_parse_is_never_written() {
-        let dir = crate::files::Scratch::new("settings-bad");
+        let dir = crate::files::testing::TestPath::new("settings-bad");
         let path = dir.join("settings.yaml");
         std::fs::create_dir_all(&*dir).unwrap();
         for text in [&b"theme: nord\ncolour: red\n"[..], b"theme: \xff\n"] {
@@ -308,7 +308,7 @@ mod tests {
     /// What a file of an earlier version reads as, and the file the next change leaves, which
     /// reads the same.
     fn taken_over(name: &str, old: &str) -> (Settings, String) {
-        let dir = crate::files::Scratch::new(name);
+        let dir = crate::files::testing::TestPath::new(name);
         let path = dir.join("settings.yaml");
         std::fs::create_dir_all(&*dir).unwrap();
         std::fs::write(&path, old).unwrap();
