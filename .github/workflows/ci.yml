@@ -7,6 +7,12 @@ on:
     branches: [main]
   pull_request:
 
+# A push to a pull request ends the run of the one before. A run on main shares its group
+# with none, so it is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions: {}
 
 jobs:
