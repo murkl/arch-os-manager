@@ -1227,7 +1227,7 @@ impl Page for RunPage {
             run.conclude(&format!("{lead}{headline}"), result.is_ok());
             self.outcome = Some((result, Instant::now()));
             self.cancel = None;
-            ctx.reload();
+            ctx.changed(self.job.op.operation.changes);
         }
         self.follow();
         self.prepare();
@@ -1402,6 +1402,30 @@ mod tests {
         assert!(page.wheel());
         page.outcome = Some((Ok(()), Instant::now()));
         assert!(!page.wheel());
+    }
+
+    #[test]
+    fn a_run_reloads_what_it_changes_however_it_ends() {
+        let op = ops::services::USER;
+        for code in [0, 1] {
+            let mut ctx = Ctx::detached();
+            let (tx, events) = std::sync::mpsc::channel();
+            let sink = move |event| drop(tx.send(event));
+            let mut page = RunPage::new(Job::new(op, Vec::new()));
+            page.run = Some(Run::standing_in(op, &format!("exit {code}"), sink));
+            let since = Instant::now();
+            while page.outcome.is_none() {
+                assert!(since.elapsed() < Duration::from_secs(20));
+                if let Ok(event) = events.recv_timeout(Duration::from_millis(10)) {
+                    page.run(event, &mut ctx);
+                }
+                page.tick(&mut ctx);
+            }
+            let ended = page.outcome.as_ref().map(|(result, _)| result.is_ok());
+            assert_eq!(ended, Some(code == 0));
+            assert_eq!(ctx.reload.as_deref(), Some(op.operation.changes));
+            assert_ne!(op.operation.changes, ops::Reading::ALL);
+        }
     }
 
     #[test]

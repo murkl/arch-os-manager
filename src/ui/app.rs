@@ -8,8 +8,8 @@ use ratatui::Frame;
 use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
 use crate::data;
 use crate::i18n;
-use crate::ops;
 use crate::ops::features::Features;
+use crate::ops::{self, Reading};
 use crate::run::{self, Failure, query};
 use crate::settings::Settings;
 use crate::state::State;
@@ -76,7 +76,7 @@ impl App {
     /// Reads everything, once the splash is on the screen: begun before, the processes it
     /// starts hold the first frame back.
     pub fn start(&mut self) {
-        self.reload();
+        self.reload(Reading::ALL);
     }
 
     fn push(&mut self, page: Box<dyn Page>) {
@@ -184,8 +184,8 @@ impl App {
             }
         }
         if self.ctx.due() {
-            self.ctx.reload = false;
-            self.reload();
+            let asked = self.ctx.reload.take().unwrap_or_default();
+            self.reload(&asked);
         }
     }
 
@@ -261,38 +261,68 @@ impl App {
         }
     }
 
-    /// Reads every shared value anew. What is shown stays until the new value arrives.
-    fn reload(&mut self) {
+    /// Reads the shared values named anew. What is shown stays until the new value arrives.
+    fn reload(&mut self, asked: &[Reading]) {
         self.ctx.generation += 1;
+        let again = asked.contains(&Reading::Features);
+        let gated: Vec<Reading> = GATED.into_iter().filter(|g| asked.contains(g)).collect();
+        // The optional packages decide what the gated readings run. Read anew or without an
+        // answer, they are probed first, and every gated reading follows the probe.
+        match self.ctx.features().filter(|_| !again).cloned() {
+            Some(features) => self.gated(&features, &gated),
+            None if again || !gated.is_empty() => {
+                let probe = || Fresh::Features(run::features());
+                self.ctx.fresh(ops::features::PROBE.op, probe);
+            }
+            None => {}
+        }
         let ctx = &mut self.ctx;
-        ctx.fresh(ops::features::PROBE.op, || Fresh::Features(run::features()));
-        ctx.fresh(ops::system::STATE.op, || {
-            Fresh::System(query(ops::system::STATE, &[]))
-        });
-        ctx.remote(ops::upgrade::NEWS.op, || Fresh::News(load_news()));
-        ctx.fresh(ops::packages::INSTALLED.op, || {
-            Fresh::Installed(query(ops::packages::INSTALLED, &[]))
-        });
-        ctx.fresh(ops::services::LIST.op, || Fresh::Services(load_services()));
-        ctx.fresh(ops::system::ERRORS.op, || {
-            Fresh::Journal(query(ops::system::ERRORS, &[]))
-        });
-        ctx.fresh(ops::mirrors::LIST.op, || {
-            Fresh::Mirrors(query(ops::mirrors::LIST, &[]))
-        });
+        for reading in asked {
+            match reading {
+                Reading::System => ctx.fresh(ops::system::STATE.op, || {
+                    Fresh::System(query(ops::system::STATE, &[]))
+                }),
+                Reading::News => ctx.remote(ops::upgrade::NEWS.op, || Fresh::News(load_news())),
+                Reading::Installed => ctx.fresh(ops::packages::INSTALLED.op, || {
+                    Fresh::Installed(query(ops::packages::INSTALLED, &[]))
+                }),
+                Reading::Services => {
+                    ctx.fresh(ops::services::LIST.op, || Fresh::Services(load_services()))
+                }
+                Reading::Journal => ctx.fresh(ops::system::ERRORS.op, || {
+                    Fresh::Journal(query(ops::system::ERRORS, &[]))
+                }),
+                Reading::Mirrors => ctx.fresh(ops::mirrors::LIST.op, || {
+                    Fresh::Mirrors(query(ops::mirrors::LIST, &[]))
+                }),
+                // Read above, by the probe or behind it.
+                Reading::Features
+                | Reading::Updates
+                | Reading::Pacnew
+                | Reading::Cleanup
+                | Reading::Firmware => {}
+            }
+        }
     }
 
     /// The rest waits for the optional packages: which are there decides what runs.
     fn after_features(&mut self, features: &Features) {
         run::configure(&self.ctx.settings, Some(features));
+        self.gated(features, &GATED);
+    }
+
+    /// Reads those of `asked` that need an optional package, each where its package is there.
+    fn gated(&mut self, features: &Features, asked: &[Reading]) {
         let ctx = &mut self.ctx;
         let plan = pages::cleanup::reader(ctx);
         let missing = |op| run::missing(op, features).map(str::to_string);
         macro_rules! gated {
             ($field:ident, $op:expr, $queue:ident, $variant:ident, $load:expr) => {
-                match missing($op) {
-                    Some(package) => ctx.shared.$field = Loaded::Missing(package),
-                    None => ctx.$queue($op, move || Fresh::$variant($load)),
+                if asked.contains(&Reading::$variant) {
+                    match missing($op) {
+                        Some(package) => ctx.shared.$field = Loaded::Missing(package),
+                        None => ctx.$queue($op, move || Fresh::$variant($load)),
+                    }
                 }
             };
         }
@@ -404,6 +434,14 @@ impl App {
     }
 }
 
+/// The readings that need an optional package, and so wait for the probe.
+const GATED: [Reading; 4] = [
+    Reading::Updates,
+    Reading::Pacnew,
+    Reading::Cleanup,
+    Reading::Firmware,
+];
+
 /// How often the usage is read. The processors' share is the one over this time.
 const USAGE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -484,4 +522,91 @@ fn load_services() -> Result<Vec<data::services::Service>, Failure> {
         Err(_) => crate::warn!("services of the user: panicked"),
     }
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::features::Status;
+
+    /// An app without a page, which tells nobody what it read.
+    fn app() -> App {
+        App {
+            pages: Vec::new(),
+            next: 0,
+            ctx: Ctx::detached(),
+            quit: false,
+        }
+    }
+
+    #[test]
+    fn a_reload_reads_what_it_is_asked_for() {
+        let (probe, state) = (ops::features::PROBE.op, ops::system::STATE.op);
+        let (services, errors) = (ops::services::LIST.op, ops::system::ERRORS.op);
+        let mut app = app();
+        // The start reads everything, and what needs an optional package waits for the probe.
+        app.start();
+        let free = [
+            probe,
+            state,
+            ops::upgrade::NEWS.op,
+            ops::packages::INSTALLED.op,
+            services,
+            errors,
+            ops::mirrors::LIST.op,
+        ];
+        assert_eq!(app.ctx.started(), free);
+        let fwupd = ("fwupd".to_string(), Status::Ok(String::new()));
+        let features = Features {
+            list: vec![fwupd],
+            ..Features::default()
+        };
+        app.fresh(Fresh::Features(Ok(features.clone())));
+        let gated = [
+            ops::upgrade::LIST.op,
+            ops::pacnew::LIST.op,
+            ops::cleanup::PLAN.op,
+            ops::firmware::LIST.op,
+        ];
+        assert_eq!(app.ctx.started(), gated);
+
+        // Asked twice before it is due, a reload reads each value once, and only those.
+        app.ctx.changed(&[Reading::Services, Reading::Journal]);
+        app.ctx.changed(&[Reading::Journal]);
+        assert!(app.ctx.busy());
+        let before = app.ctx.generation;
+        app.handle(Msg::Resize);
+        assert_eq!(app.ctx.started(), [services, errors]);
+        assert_eq!(app.ctx.generation, before + 1);
+        // The value shown stays until the new one is there.
+        assert_eq!(app.ctx.features(), Some(&features));
+
+        // What needs an optional package is read at once where the probe has its answer.
+        app.ctx.changed(&[Reading::Firmware, Reading::System]);
+        app.handle(Msg::Resize);
+        assert_eq!(app.ctx.started(), [ops::firmware::LIST.op, state]);
+        // Without one it waits for a probe, as it does where the run changes the packages.
+        for (asked, known) in [
+            (Reading::Cleanup, Loaded::Loading),
+            (Reading::Features, Loaded::Ready(features)),
+        ] {
+            app.ctx.shared.features = known;
+            app.ctx.changed(&[asked]);
+            app.handle(Msg::Resize);
+            assert_eq!(app.ctx.started(), [probe], "{asked:?}");
+        }
+        // A package that is not there is told, not asked.
+        app.fresh(Fresh::Features(Ok(Features::default())));
+        assert_eq!(app.ctx.started(), &gated[..3]);
+        let missing = matches!(&app.ctx.shared.firmware, Loaded::Missing(p) if p == "fwupd");
+        assert!(missing);
+
+        // A run that changes nothing counts, and reads nothing.
+        let before = app.ctx.generation;
+        app.ctx.changed(&[]);
+        app.handle(Msg::Resize);
+        assert_eq!(app.ctx.started(), []);
+        assert_eq!(app.ctx.generation, before + 1);
+        assert!(!app.ctx.busy());
+    }
 }

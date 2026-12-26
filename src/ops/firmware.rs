@@ -1,7 +1,7 @@
 //! The firmware of the device, through fwupd.
 
 use super::exec::OrFail;
-use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use super::{Area, Cx, Op, Operation, Query, Reading, Result, exit};
 use crate::data::firmware::{self, Firmware};
 
 pub static AREA: Area = Area {
@@ -21,6 +21,8 @@ pub static AREA: Area = Area {
                     ("refresh", "Loading the firmware metadata"),
                     ("update", "Installing the firmware"),
                 ],
+                // fwupd is a unit, which the update starts.
+                changes: &[Reading::Firmware, Reading::Services, Reading::Journal],
                 ..Operation::new("update", "Updating the firmware", update)
             },
         ],

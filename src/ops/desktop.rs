@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::exec::{Cmd, OrFail, arg, base, unknown};
-use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use super::{Area, Cx, Op, Operation, Query, Reading, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -38,13 +38,17 @@ pub static AREA: Area = Area {
             },
             Operation::new("close", "Closing the notification", close),
             Operation::new("open", "Opening the manager", open),
-            Operation::new(
-                "extension-install",
-                "Installing the GNOME extension",
-                extension_install,
-            ),
+            Operation {
+                changes: EXTENSION,
+                ..Operation::new(
+                    "extension-install",
+                    "Installing the GNOME extension",
+                    extension_install,
+                )
+            },
             Operation {
                 confirm: Some("Remove the extension?\nResets its settings.\n"),
+                changes: EXTENSION,
                 ..Operation::new(
                     "extension-remove",
                     "Removing the GNOME extension",
@@ -54,6 +58,10 @@ pub static AREA: Area = Area {
         ],
     )
 };
+
+/// What the extension changes as it comes or goes: it is an optional package, and GNOME Shell
+/// logs what it fails at.
+const EXTENSION: &[Reading] = &[Reading::Features, Reading::Journal];
 
 pub const APPLY: Op = AREA.op("apply");
 pub const NOTIFY: Query<Notice> = AREA.query("notify");

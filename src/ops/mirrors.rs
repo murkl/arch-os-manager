@@ -3,7 +3,7 @@
 use std::os::unix::fs::MetadataExt;
 
 use super::exec::{OrFail, arg};
-use super::{Area, Cx, Op, Operation, Query, Result, exit};
+use super::{Area, Cx, Op, Operation, Query, Reading, Result, exit};
 use crate::data::mirrors::{Mirrors, host};
 
 pub static AREA: Area = Area {
@@ -26,11 +26,19 @@ pub static AREA: Area = Area {
             Operation {
                 sudo: true,
                 needs: &["reflector"],
+                // The updates are those of the mirrors, and reflector is a unit that may fail.
+                changes: &[
+                    Reading::Mirrors,
+                    Reading::Updates,
+                    Reading::Services,
+                    Reading::Journal,
+                ],
                 ..Operation::new("rank", "Ranking the mirrors", rank)
             },
             Operation::new("read", "Reading the mirror list", read),
             Operation {
                 sudo: true,
+                changes: &[Reading::Mirrors, Reading::Updates, Reading::Journal],
                 ..Operation::new("save", "Saving the mirror list", save)
             },
         ],

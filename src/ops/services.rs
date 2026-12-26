@@ -1,7 +1,7 @@
 //! The services of systemd, the system's and this user's.
 
 use super::exec::{OrFail, arg, unknown};
-use super::{Area, Cx, Op, Operation, Query, Result};
+use super::{Area, Cx, Op, Operation, Query, Reading, Result};
 use crate::data::journal::{self, Entry};
 use crate::data::services::{self, Service};
 
@@ -10,11 +10,24 @@ pub static AREA: Area = Area::new(
     &[
         Operation::new("list", "Listing the services", list),
         Operation::new("log", "Reading the service log", log),
+        // Docker, reflector and fwupd are units other readings ask or read the work of.
         Operation {
             sudo: true,
+            changes: &[
+                Reading::Services,
+                Reading::Journal,
+                Reading::Updates,
+                Reading::Cleanup,
+                Reading::Mirrors,
+                Reading::Firmware,
+            ],
             ..Operation::new("system", "Changing the service", system)
         },
-        Operation::new("user", "Changing the service", user),
+        // A container of Podman runs as a unit of this user, and its image is in use then.
+        Operation {
+            changes: &[Reading::Services, Reading::Journal, Reading::Cleanup],
+            ..Operation::new("user", "Changing the service", user)
+        },
     ],
 );
 

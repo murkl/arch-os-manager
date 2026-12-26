@@ -18,7 +18,7 @@ use crate::data::updates::Pending;
 use crate::data::usage::Usage;
 use crate::i18n::t;
 use crate::ops::features::Features;
-use crate::ops::{self, Op};
+use crate::ops::{self, Op, Reading};
 use crate::run::{self, Failure};
 use crate::settings::Settings;
 use crate::state::State;
@@ -72,7 +72,7 @@ impl<T> Loaded<T> {
     }
 }
 
-/// What several pages show, read once at the start and after every run.
+/// What several pages show, read once at the start and after a run that changes it.
 #[derive(Default)]
 pub struct Shared {
     pub features: Loaded<Features>,
@@ -139,7 +139,8 @@ pub struct Ctx {
     pub generation: u64,
     /// The password was proven, or is not needed, this session.
     pub authorized: bool,
-    pub(super) reload: bool,
+    /// What a reload asked for reads anew, none where none is asked for.
+    pub(super) reload: Option<Vec<Reading>>,
     /// The clean-up page was shown, so the plan is read of every part.
     pub whole_plan: bool,
     /// The reads of values from outside that wait for one on its way, by operation.
@@ -187,7 +188,7 @@ impl Ctx {
             usage: None,
             generation: 0,
             authorized: false,
-            reload: false,
+            reload: None,
             whole_plan: false,
             queued: Vec::new(),
             checking: None,
@@ -291,13 +292,23 @@ impl Ctx {
     /// Reads every shared value anew once this machine is read to its end. Asked again
     /// meanwhile, it still happens once.
     pub fn reload(&mut self) {
-        self.reload = true;
+        self.changed(Reading::ALL);
+    }
+
+    /// As `reload`, for the shared values a run changed alone.
+    pub fn changed(&mut self, readings: &[Reading]) {
+        let asked = self.reload.get_or_insert_default();
+        for reading in readings {
+            if !asked.contains(reading) {
+                asked.push(*reading);
+            }
+        }
     }
 
     /// Whether a reload asked for can start: a value from outside still on its way holds none
     /// up, as `remote` reads it in turn.
     pub fn due(&self) -> bool {
-        self.reload && self.loads.iter().all(|l| l.remote)
+        self.reload.is_some() && self.loads.iter().all(|l| l.remote)
     }
 
     /// A reload the person asked for: the page shows that it checks, for `CHECK` at least.
@@ -311,13 +322,13 @@ impl Ctx {
     pub fn checking(&self) -> bool {
         self.checking.is_some_and(|(since, value)| {
             let reads = |l: &Load| l.op == Some(value) || l.op == Some(ops::features::PROBE.op);
-            self.reload || self.loads.iter().any(reads) || since.elapsed() < CHECK
+            self.reload.is_some() || self.loads.iter().any(reads) || since.elapsed() < CHECK
         })
     }
 
     /// Something loads in the background.
     pub fn busy(&self) -> bool {
-        !self.loads.is_empty() || self.reload
+        !self.loads.is_empty() || self.reload.is_some()
     }
 
     /// Whether a wait begun at `since` lasted long enough to show.
@@ -337,7 +348,7 @@ impl Ctx {
 
     /// Something of this machine still loads, which the splash waits for.
     pub fn settling(&self) -> bool {
-        self.loads.iter().any(|l| !l.remote) || self.reload
+        self.loads.iter().any(|l| !l.remote) || self.reload.is_some()
     }
 
     /// What the oldest job the splash waits for does.
@@ -398,6 +409,11 @@ impl Ctx {
         let (settings, state) = Default::default();
         let themes = super::theme::all();
         Ctx::new(tx, Arc::new(|| {}), settings, None, state, themes, false)
+    }
+
+    /// The operations whose values are on their way, oldest first, taken as arrived.
+    pub fn started(&mut self) -> Vec<Op> {
+        self.loads.drain(..).filter_map(|load| load.op).collect()
     }
 
     /// What a page shows, its rows one after the other.

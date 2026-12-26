@@ -20,6 +20,8 @@ pub static AREA: Area = Area {
             },
             Operation {
                 confirm: Some("Restart now?\nUnsaved work is lost.\n"),
+                // A restart that begins ends the session, and one that does not changed nothing.
+                changes: &[],
                 ..Operation::new("reboot", "Restarting", reboot)
             },
             Operation::new("errors", "Reading the system log", errors),

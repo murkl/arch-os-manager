@@ -27,6 +27,41 @@ use std::process::ExitCode;
 
 use exec::{OrFail, say};
 
+/// `Reading` from a name per reading.
+macro_rules! readings {
+    ($($(#[$about:meta])* $reading:ident,)*) => {
+        /// What several pages show of the system, for a run to name what it changes.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Reading {
+            $($(#[$about])* $reading,)*
+        }
+
+        impl Reading {
+            pub const ALL: &[Reading] = &[$(Reading::$reading,)*];
+        }
+    };
+}
+
+readings! {
+    /// The optional packages and the facts of the system.
+    Features,
+    /// Kernel, a pending restart, the versions of pacman and the desktop.
+    System,
+    Updates,
+    News,
+    /// The installed packages, and those of them the AUR dropped.
+    Installed,
+    Services,
+    /// The errors of this boot.
+    Journal,
+    Pacnew,
+    /// The plan of the clean-up.
+    Cleanup,
+    /// The mirror list and its timer.
+    Mirrors,
+    Firmware,
+}
+
 pub struct Operation {
     pub name: &'static str,
     /// What it does, as a gerund.
@@ -41,6 +76,9 @@ pub struct Operation {
     pub needs: &'static [&'static str],
     /// The text shown for `Cx::step` with the key.
     pub steps: &'static [(&'static str, &'static str)],
+    /// What its run changes, which the interface reads anew after it, however it ended. Every
+    /// reading unless it names fewer, so one left out costs time and shows nothing stale.
+    pub changes: &'static [Reading],
     pub run: fn(&mut Cx, &[String]) -> Result,
 }
 
@@ -58,6 +96,7 @@ impl Operation {
             private: false,
             needs: &[],
             steps: &[],
+            changes: Reading::ALL,
             run,
         }
     }
