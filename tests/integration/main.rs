@@ -173,6 +173,7 @@ impl Sandbox {
             .env("PATH", self.path("bin"))
             .env("HOME", self.path("home"))
             .env("XDG_RUNTIME_DIR", self.path("runtime"))
+            .env("XDG_DATA_DIRS", self.path("share"))
             .env("TMPDIR", self.path("tmp"))
             .env("LC_ALL", "C.UTF-8")
             .env("SUDO_PROMPT", "[sudo] password (system-manager): ")
@@ -360,10 +361,8 @@ fn systemctl(calls: &[&str]) -> Vec<String> {
 /// The folder of the update indicator among the data of the sandbox's user.
 const EXTENSION: &str = "home/.local/share/gnome-shell/extensions/arch-update@RaphaelRochet";
 
-/// Whether a package installed the update indicator on this machine.
-fn packaged() -> bool {
-    Path::new("/usr/share/gnome-shell/extensions/arch-update@RaphaelRochet/metadata.json").is_file()
-}
+/// The same where a package installs it, among the data of the sandbox's system.
+const PACKAGED: &str = "share/gnome-shell/extensions/arch-update@RaphaelRochet";
 
 /// The programs of an operation named on fd 3, without a run around it.
 const TRACED: &[(&str, &str)] = &[("terminal", "off")];

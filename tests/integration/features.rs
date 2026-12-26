@@ -98,13 +98,13 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     let found = told(&silent.out).remove(0);
     let list = found["list"].as_array().unwrap();
     assert!(list.contains(&json!(["vim", "Broken"])));
-    let extension = if packaged() {
-        json!({"Ok": ""})
-    } else {
-        json!("Missing")
-    };
-    assert!(list.contains(&json!(["gnome-arch-update", extension])));
+    assert!(list.contains(&json!(["gnome-arch-update", "Missing"])));
     assert!(found["facts"].as_array().unwrap().contains(&json!("gnome")));
+    // One a package installed for every user counts as this user's does.
+    sandbox.file(&format!("{PACKAGED}/metadata.json"), "{}");
+    let packaged = told(&sandbox.op_at_once("features probe", &[]).out).remove(0);
+    let list = packaged["list"].as_array().unwrap();
+    assert!(list.contains(&json!(["gnome-arch-update", {"Ok": ""}])));
     // DIFFTOOL names a program, by a path as one from where the program starts, as in a shell.
     sandbox.file("etc/note", "");
     sandbox.cwd = Some(sandbox.dir.join("etc"));

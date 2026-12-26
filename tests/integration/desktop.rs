@@ -377,16 +377,14 @@ fn the_update_indicator_is_pointed_at_the_program() {
     let args = [program, "off", "off", "on"];
     sandbox.stand_in("gsettings", GSETTINGS);
     sandbox.stand_in("dbus-run-session", r#"shift; exec "$@""#);
-    if !packaged() {
-        let missing = sandbox.op_of("desktop apply", &args, &[]);
-        assert_eq!(missing.out, "");
-        assert_eq!(sandbox.tree(), []);
-        assert_eq!(
-            (missing.code, &missing.events[..]),
-            (Some(1), &["fail\t1".to_string()][..])
-        );
-        assert!(missing.calls.is_empty(), "{:?}", missing.calls);
-    }
+    let missing = sandbox.op_of("desktop apply", &args, &[]);
+    assert_eq!(missing.out, "");
+    assert_eq!(sandbox.tree(), []);
+    assert_eq!(
+        (missing.code, &missing.events[..]),
+        (Some(1), &["fail\t1".to_string()][..])
+    );
+    assert!(missing.calls.is_empty(), "{:?}", missing.calls);
 
     sandbox.file(&format!("{EXTENSION}/metadata.json"), "{}");
     let schema = format!("gsettings --schemadir {dir}/{EXTENSION}/schemas");
@@ -778,13 +776,17 @@ fn the_extension_comes_and_goes_through_the_running_shell() {
     for tool in ["gsettings", "gnome-extensions"] {
         sandbox.stand_in(tool, "exit 0");
     }
-    if !packaged() {
-        let absent = sandbox.op("desktop extension-remove", &[]);
-        assert_eq!(absent.out, "");
-        assert_eq!(absent.events, NONE);
-        assert_eq!(absent.calls, NONE);
-        assert_eq!((absent.code, absent.calls.len()), (Some(0), 0));
-    }
+    let absent = sandbox.op("desktop extension-remove", &[]);
+    assert_eq!(absent.out, "");
+    assert_eq!(absent.events, NONE);
+    assert_eq!(absent.calls, NONE);
+    assert_eq!((absent.code, absent.calls.len()), (Some(0), 0));
+    // One a package installed stays, and this user's is found before it.
+    sandbox.file(&format!("{PACKAGED}/metadata.json"), "{}");
+    let kept = sandbox.op("desktop extension-remove", &traced);
+    assert_eq!((kept.code, &*kept.out), (Some(12), ""));
+    assert_eq!(kept.calls, NONE);
+    assert_eq!(kept.events, NONE);
     sandbox.file(&format!("{EXTENSION}/metadata.json"), "{}");
     let removed = sandbox.op("desktop extension-remove", &traced);
     assert_eq!(removed.out, "");

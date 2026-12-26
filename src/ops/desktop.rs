@@ -153,7 +153,17 @@ fn remove(files: &[&Path]) -> Result {
 /// The GNOME extension that shows pending updates in the top bar.
 const ARCH_UPDATE: &str = "arch-update@RaphaelRochet";
 
-/// Its folder where it is installed, this user's before the system's.
+/// The folders the system keeps data in, as the XDG base directories read `XDG_DATA_DIRS`:
+/// the default where it names none, without an entry that is no absolute path.
+fn system_data(dirs: Option<OsString>) -> Vec<OsString> {
+    let dirs = dirs.filter(|dirs| !dirs.is_empty());
+    let dirs = dirs.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let absolute = std::env::split_paths(&dirs).filter(|dir| dir.is_absolute());
+    absolute.map(PathBuf::into_os_string).collect()
+}
+
+/// Its folder where it is installed, this user's before the system's, as GNOME Shell looks
+/// for it.
 pub fn arch_update_dir() -> Option<PathBuf> {
     let own = base("XDG_DATA_HOME", "/.local/share").ok()?;
     let installed = |mut base: OsString| {
@@ -161,7 +171,8 @@ pub fn arch_update_dir() -> Option<PathBuf> {
         let dir = PathBuf::from(base);
         dir.join("metadata.json").is_file().then_some(dir)
     };
-    [own, "/usr/share".into()].into_iter().find_map(installed)
+    let system = system_data(std::env::var_os("XDG_DATA_DIRS"));
+    std::iter::once(own).chain(system).find_map(installed)
 }
 
 /// What `apply` puts in place.
@@ -488,7 +499,9 @@ fn extension_remove(cx: &mut Cx, _: &[String]) -> Result {
     let Some(dir) = arch_update_dir() else {
         return Ok(());
     };
-    if dir.starts_with("/usr") {
+    // GNOME Shell removes only what lies in its folder among this user's data.
+    let own = under(&base("XDG_DATA_HOME", "/.local/share")?, "/gnome-shell");
+    if !dir.starts_with(own) {
         return exit(12);
     }
     let schemas = dir.join("schemas");
@@ -499,4 +512,19 @@ fn extension_remove(cx: &mut Cx, _: &[String]) -> Result {
     cx.cmd("gsettings", reset).run()?;
     cx.cmd("gnome-extensions", ["disable", ARCH_UPDATE]).run()?;
     cx.cmd("gnome-extensions", ["uninstall", ARCH_UPDATE]).run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_data_of_the_system_lie_where_the_session_names_them() {
+        let named = |dirs: &str| system_data(Some(dirs.into()));
+        assert_eq!(named("/a:/b/"), ["/a", "/b/"]);
+        assert_eq!(named("/a::share:./b:/c"), ["/a", "/c"]);
+        let default = ["/usr/local/share", "/usr/share"];
+        assert_eq!(named(""), default);
+        assert_eq!(system_data(None), default);
+    }
 }
