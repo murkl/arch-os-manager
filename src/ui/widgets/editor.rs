@@ -24,6 +24,8 @@ pub struct Editor {
     changed: bool,
     /// None mutes the comments only.
     colour: Option<Colour>,
+    /// The lines as `colour` gives them, until the text changes.
+    coloured: Option<Vec<Vec<Span>>>,
 }
 
 impl Editor {
@@ -38,6 +40,7 @@ impl Editor {
             page: 1,
             changed: false,
             colour: None,
+            coloured: None,
         }
     }
 
@@ -53,6 +56,12 @@ impl Editor {
 
     pub fn changed(&self) -> bool {
         self.changed
+    }
+
+    /// What every change of the text brings along.
+    fn edited(&mut self) {
+        self.changed = true;
+        self.coloured = None;
     }
 
     fn len(&self, row: usize) -> usize {
@@ -80,7 +89,7 @@ impl Editor {
             self.col = part.chars().count();
         }
         self.lines[self.row].push_str(&rest);
-        self.changed = true;
+        self.edited();
     }
 
     fn move_to(&mut self, row: usize) {
@@ -98,24 +107,24 @@ impl Editor {
                 self.col -= 1;
                 let at = self.at();
                 self.lines[self.row].remove(at);
-                self.changed = true;
+                self.edited();
             }
             Key::Backspace if self.row > 0 => {
                 let line = self.lines.remove(self.row);
                 self.row -= 1;
                 self.col = self.len(self.row);
                 self.lines[self.row].push_str(&line);
-                self.changed = true;
+                self.edited();
             }
             Key::Delete if self.col < self.len(self.row) => {
                 let at = self.at();
                 self.lines[self.row].remove(at);
-                self.changed = true;
+                self.edited();
             }
             Key::Delete if self.row + 1 < self.lines.len() => {
                 let line = self.lines.remove(self.row + 1);
                 self.lines[self.row].push_str(&line);
-                self.changed = true;
+                self.edited();
             }
             Key::Left if self.col > 0 => self.col -= 1,
             Key::Left if self.row > 0 => {
@@ -156,10 +165,12 @@ impl Editor {
         let signs = signs(&self.lines[self.row], s.glyphs);
         let cursor: usize = signs.iter().take(self.col).map(|sign| sign.cells).sum();
         self.left = self.left.clamp(cursor.saturating_sub(cols - 1), cursor);
-        let coloured = self.colour.map(|colour| colour(&self.text()));
+        if self.coloured.is_none() {
+            self.coloured = self.colour.map(|colour| colour(&self.text()));
+        }
         for (i, line) in self.lines.iter().enumerate().skip(self.top).take(rows) {
             let y = area.y + (i - self.top) as u16;
-            let spans = match &coloured {
+            let spans = match &self.coloured {
                 Some(lines) => lines[i].clone(),
                 None if line.trim_start().starts_with('#') => {
                     vec![(line.clone(), Tone::Muted, false)]
@@ -199,4 +210,74 @@ fn right_of(text: &str, column: &mut usize, left: usize) -> String {
         *column = end;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::highlight;
+
+    enum Edit {
+        Key(Key),
+        Paste(&'static str),
+    }
+
+    fn edit(editor: &mut Editor, edits: &[Edit]) {
+        for edit in edits {
+            match edit {
+                Edit::Key(key) => assert!(editor.key(*key)),
+                Edit::Paste(text) => editor.paste(text),
+            }
+        }
+    }
+
+    fn drawn(editor: &mut Editor, ctx: &Ctx) -> Buffer {
+        let area = Rect::new(0, 0, 20, 4);
+        let mut buf = Buffer::empty(area);
+        editor.draw(area, &mut buf, ctx);
+        buf
+    }
+
+    /// Every way to change the text, each turning code into a comment or a text, or back.
+    #[test]
+    fn an_edit_shows_its_colours_at_once() {
+        let ctx = Ctx::detached();
+        let new = || Editor::new("a=1 # x\necho 'd'\n").coloured(highlight::bash);
+        let edits = [
+            Edit::Key(Key::Char('#')),
+            Edit::Key(Key::Enter),
+            Edit::Key(Key::Backspace),
+            Edit::Key(Key::Backspace),
+            Edit::Key(Key::Delete),
+            Edit::Paste("'b\r\nc"),
+            Edit::Key(Key::End),
+            Edit::Key(Key::Delete),
+        ];
+        let mut kept = new();
+        drawn(&mut kept, &ctx);
+        for n in 0..edits.len() {
+            edit(&mut kept, &edits[n..=n]);
+            let mut undrawn = new();
+            edit(&mut undrawn, &edits[..=n]);
+            assert_eq!(
+                drawn(&mut kept, &ctx),
+                drawn(&mut undrawn, &ctx),
+                "edit {n}"
+            );
+        }
+        assert_eq!(kept.text(), "'b\nc=1 # xecho 'd'\n");
+    }
+
+    #[test]
+    fn a_move_keeps_the_colours() {
+        let ctx = Ctx::detached();
+        let mut editor = Editor::new("a\nb\n").coloured(highlight::bash);
+        drawn(&mut editor, &ctx);
+        // Only lines that are not coloured anew carry the mark.
+        editor.coloured = Some(vec![vec![("kept".into(), Tone::Normal, false)]; 2]);
+        edit(&mut editor, &[Edit::Key(Key::Down), Edit::Key(Key::End)]);
+        let shown = drawn(&mut editor, &ctx);
+        let text: String = shown.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("kept"), "{text}");
+    }
 }
