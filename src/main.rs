@@ -76,7 +76,15 @@ mod tests {
     fn a_module_names_what_the_table_says() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         // Every module but the command line has its row, and this file is none.
-        assert_eq!(std::fs::read_dir(&src).unwrap().count(), NAMES.len() + 2);
+        for entry in std::fs::read_dir(&src).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() || path.extension().is_some_and(|end| end == "rs") {
+                let module = path.file_stem().unwrap().to_str().unwrap();
+                let rows = NAMES.iter().map(|(name, _)| *name);
+                let known = rows.chain(["cli", "main"]).any(|name| name == module);
+                assert!(known, "{module} has no row");
+            }
+        }
         for (module, table) in NAMES {
             let file = src.join(format!("{module}.rs"));
             let folder = src.join(module);
