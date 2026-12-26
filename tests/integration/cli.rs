@@ -53,6 +53,27 @@ fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).into_owned()
 }
 
+/// The loader of glibc. Only a build without optimisation names it, as it asks the loader for
+/// the values of a thread.
+const LOADER: &str = "ld-linux-x86-64.so.2";
+
+/// What `depends` of the package brings and nothing more, so no display library.
+#[test]
+fn the_binary_links_glibc_libgcc_and_dbus_alone() {
+    let read = Command::new("readelf")
+        .args(["--dynamic", "--wide", PROGRAM])
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{}", text(&read.stderr));
+    let dynamic = text(&read.stdout);
+    let needed = dynamic.lines().filter(|line| line.contains("(NEEDED)"));
+    let named = needed.map(|line| line.split(['[', ']']).nth(1).unwrap_or(line));
+    let mut linked: Vec<&str> = named.filter(|library| *library != LOADER).collect();
+    linked.sort_unstable();
+    assert_eq!(linked, ["libc.so.6", "libdbus-1.so.3", "libgcc_s.so.1"]);
+}
+
 #[test]
 fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
     let home = Home::new("report");
