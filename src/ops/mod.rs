@@ -5,7 +5,7 @@
 pub mod aur;
 pub mod cleanup;
 pub mod desktop;
-pub mod exec;
+mod exec;
 pub mod features;
 pub mod firmware;
 pub mod link;
@@ -19,13 +19,48 @@ pub mod system;
 pub mod upgrade;
 
 pub use aur::makepkg;
-pub use exec::{Cx, Fail, Lock, Result, exit, lock_path};
+pub use exec::{Cx, Fail, Lock, Result, exit, lock_path, temporary};
 pub use link::{Event, Failed, Given};
 
 use std::marker::PhantomData;
 use std::process::ExitCode;
 
 use exec::{OrFail, say};
+
+/// `Reading` from a name per reading.
+macro_rules! readings {
+    ($($(#[$about:meta])* $reading:ident,)*) => {
+        /// What several pages show of the system, for a run to name what it changes.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Reading {
+            $($(#[$about])* $reading,)*
+        }
+
+        impl Reading {
+            pub const ALL: &[Reading] = &[$(Reading::$reading,)*];
+        }
+    };
+}
+
+readings! {
+    /// The optional packages and the facts of the system.
+    Features,
+    /// Kernel, a pending restart, the versions of pacman and the desktop.
+    System,
+    Updates,
+    News,
+    /// The installed packages, and those of them the AUR dropped.
+    Installed,
+    Services,
+    /// The errors of this boot.
+    Journal,
+    Pacnew,
+    /// The plan of the clean-up.
+    Cleanup,
+    /// The mirror list and its timer.
+    Mirrors,
+    Firmware,
+}
 
 pub struct Operation {
     pub name: &'static str,
@@ -41,6 +76,9 @@ pub struct Operation {
     pub needs: &'static [&'static str],
     /// The text shown for `Cx::step` with the key.
     pub steps: &'static [(&'static str, &'static str)],
+    /// What its run changes, which the interface reads anew after it, however it ended. Every
+    /// reading unless it names fewer, so one left out costs time and shows nothing stale.
+    pub changes: &'static [Reading],
     pub run: fn(&mut Cx, &[String]) -> Result,
 }
 
@@ -58,6 +96,7 @@ impl Operation {
             private: false,
             needs: &[],
             steps: &[],
+            changes: Reading::ALL,
             run,
         }
     }
@@ -76,6 +115,8 @@ pub struct Hint {
 /// What several areas end with.
 const OUTDATED: &str = "System not up to date\nUpdate first.\n";
 const BUILDING: &str = "Another package build running\nWait until it finishes.\n";
+const UNREACHABLE: &str = "AUR unreachable";
+const UNREVIEWED: &str = "AUR package not reviewed\nTry again.\n";
 const GONE: Hint = Hint {
     patterns: &["The requested URL returned error: 404"],
     text: "Package no longer on the server",
@@ -358,6 +399,7 @@ pub fn main(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::read::{READS, SOURCED};
 
     #[test]
     fn an_operation_is_the_same_wherever_it_is_named() {
@@ -388,6 +430,56 @@ mod tests {
         rest.map(|rest| rest.split(close).next().unwrap()).collect()
     }
 
+    /// The names given, and round by round the functions that call one of them.
+    fn calling<'a>(code: &'a str, names: &[&'a str]) -> Vec<&'a str> {
+        let functions = || {
+            // A table of functions counts as one that calls them.
+            let starts = code
+                .split("\nfn ")
+                .flat_map(|part| part.split("\nconst "))
+                .skip(1);
+            starts.map(|text| {
+                let text = text.strip_prefix("fn ").unwrap_or(text);
+                let name = text.split(['(', '<', ':']).next().unwrap();
+                (name, text.split("\n}\n").next().unwrap())
+            })
+        };
+        let calls = |body: &str, name: &str| {
+            let own = |c: char| c == '_' || c.is_alphanumeric();
+            let other = |c: char| own(c) || c == '.' || c == '"';
+            let mut named = body.match_indices(name);
+            named.any(|(at, _)| {
+                let apart =
+                    name.starts_with('.') || name.ends_with('"') || !body[..at].ends_with(other);
+                apart && !body[at + name.len()..].starts_with(own)
+            })
+        };
+        let mut calling = names.to_vec();
+        loop {
+            let known = calling.len();
+            for (name, body) in functions() {
+                let body = &body[name.len()..];
+                if !calling.contains(&name) && calling.iter().any(|called| calls(body, called)) {
+                    calling.push(name);
+                }
+            }
+            if calling.len() == known {
+                return calling;
+            }
+        }
+    }
+
+    /// The function an operation is declared with.
+    fn function<'a>(code: &'a str, operation: &Operation) -> &'a str {
+        let entries = between(code, "Operation::new(", ')');
+        let quoted = format!("\"{}\"", operation.name);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.trim().starts_with(&quoted));
+        let function = entry.unwrap().trim_end_matches([',', ' ', '\n']);
+        function.rsplit([',', ' ', '\n']).next().unwrap()
+    }
+
     #[test]
     fn an_area_ends_with_the_codes_it_declares_and_names_the_steps_it_declares() {
         for area in AREAS {
@@ -412,6 +504,9 @@ mod tests {
             declared.sort();
             declared.dedup();
             assert_eq!(used, declared, "{}", area.name);
+            // A process ends with one byte, and below 10 a code means the same everywhere.
+            let fits = |code: &i32| (10..=255).contains(code);
+            assert!(declared.iter().all(fits), "{} {declared:?}", area.name);
 
             let mut used = between(&code, ".step(\"", '"');
             used.sort();
@@ -429,50 +524,10 @@ mod tests {
         for area in AREAS {
             let code = source(area);
             let code = code.replace("cmd(\n", "cmd(");
-            let functions = || {
-                // A table of functions counts as one that calls them.
-                let starts = code
-                    .split("\nfn ")
-                    .flat_map(|part| part.split("\nconst "))
-                    .skip(1);
-                starts.map(|text| {
-                    let name = text.split(['(', '<', ':']).next().unwrap();
-                    (name, text.split("\n}\n").next().unwrap())
-                })
-            };
-            let calls = |body: &str, name: &str| {
-                let own = |c: char| c == '_' || c.is_alphanumeric();
-                let other = |c: char| own(c) || c == '.' || c == '"';
-                let mut named = body.match_indices(name);
-                named.any(|(at, _)| {
-                    let apart = name.starts_with('.')
-                        || name.ends_with('"')
-                        || !body[..at].ends_with(other);
-                    apart && !body[at + name.len()..].starts_with(own)
-                })
-            };
-            // Those that call it, and round by round those that call one of them.
-            let mut asking = vec![".sudo", "cmd(\"sudo\""];
-            loop {
-                let known = asking.len();
-                for (name, body) in functions() {
-                    let body = &body[name.len()..];
-                    if !asking.contains(&name) && asking.iter().any(|asks| calls(body, asks)) {
-                        asking.push(name);
-                    }
-                }
-                if asking.len() == known {
-                    break;
-                }
-            }
+            let asking = [".sudo", "cmd(\"sudo\"", "cx.install", "cx.remove"];
+            let asking = calling(&code, &asking);
             for operation in area.ops {
-                let entries = between(&code, "Operation::new(", ')');
-                let quoted = format!("\"{}\"", operation.name);
-                let entry = entries
-                    .iter()
-                    .find(|entry| entry.trim().starts_with(&quoted));
-                let function = entry.unwrap().trim_end_matches([',', ' ', '\n']);
-                let function = function.rsplit([',', ' ', '\n']).next().unwrap();
+                let function = function(&code, operation);
                 assert_eq!(
                     operation.sudo,
                     asking.contains(&function),
@@ -480,6 +535,21 @@ mod tests {
                     area.name,
                     operation.name
                 );
+            }
+        }
+    }
+
+    /// The connector tells the helper and Flatpak to `SOURCED` alone. The answer of another
+    /// reading would silently lack them.
+    #[test]
+    fn a_reading_that_takes_the_helper_or_flatpak_is_given_them_by_the_connector() {
+        for area in AREAS {
+            let code = source(area);
+            let taking = calling(&code, &[".given.aur", ".given.flatpak", "aur::sync"]);
+            let reads = |op: &Op| READS.iter().any(|(read, _)| read == op);
+            for op in all().filter(|op| op.area.name == area.name).filter(reads) {
+                let takes = taking.contains(&function(&code, op.operation));
+                assert_eq!(SOURCED.contains(&op), takes, "{op}");
             }
         }
     }

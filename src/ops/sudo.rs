@@ -33,7 +33,7 @@ impl Cx {
             self.event(&Event::Settled);
             let spawned = Command::new("/proc/self/exe")
                 .arg0("system-manager")
-                .args(["sudo-renew", &std::process::id().to_string(), "60"])
+                .args(["sudo-renew", &std::process::id().to_string()])
                 .env_remove(Given::NAME)
                 .stdin(renewal)
                 .stdout(Stdio::null())

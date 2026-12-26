@@ -16,7 +16,7 @@ use ratatui::style::Modifier;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key as Named, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, WindowId};
@@ -69,13 +69,36 @@ pub fn run(start: Option<Target>) -> io::Result<()> {
     win.error.map_or(Ok(()), Err)
 }
 
-/// The cell grid ratatui draws into.
+/// The cell grid ratatui draws into. The window shows it once it changed, so a frame that looks
+/// as the one before costs nothing more.
 struct Grid {
     buffer: Buffer,
     /// Where ratatui put the cursor of a text box, none while no box is typed into.
     cursor: Option<Position>,
-    /// A cell changed since the window last showed the grid.
+    /// A cell, the cursor or the size changed since the grid was last shown.
     changed: bool,
+}
+
+impl Grid {
+    /// A grid to draw into, which nothing has shown yet.
+    fn terminal() -> Terminal<Grid> {
+        Terminal::new(Grid {
+            buffer: Buffer::empty(Rect::new(0, 0, 80, 24)),
+            cursor: None,
+            changed: true,
+        })
+        .expect("an in-memory grid")
+    }
+
+    /// Takes the size of `area`, and returns whether it had another.
+    fn fit(&mut self, area: Rect) -> bool {
+        let other = self.buffer.area != area;
+        if other {
+            self.buffer = Buffer::empty(area);
+            self.changed = true;
+        }
+        other
+    }
 }
 
 impl Backend for Grid {
@@ -200,6 +223,14 @@ impl Selection {
     }
 }
 
+/// The desktop's clipboard with the display it reads. A paste that still waits for its text
+/// holds both past the window.
+struct Clipboard {
+    board: smithay_clipboard::Clipboard,
+    /// Dropped after the clipboard, in the order of the fields.
+    _display: OwnedDisplayHandle,
+}
+
 struct Win {
     app: App,
     rx: Receiver<Msg>,
@@ -227,7 +258,7 @@ struct Win {
     /// The cells of a frame that dropped out of `shown`, kept for the next one.
     spare: Option<Buffer>,
     /// The desktop's clipboard. None where the display hands none out.
-    clipboard: Option<Arc<Mutex<smithay_clipboard::Clipboard>>>,
+    clipboard: Option<Arc<Mutex<Clipboard>>>,
     /// Until when this turn of the loop takes messages, so a flood of them still gets drawn.
     due: Instant,
     /// Messages were left when the turn's time ran out, with no wake-up of their own to come.
@@ -236,18 +267,12 @@ struct Win {
 
 impl Win {
     fn new(app: App, rx: Receiver<Msg>, faces: Faces) -> Win {
-        let terminal = Terminal::new(Grid {
-            buffer: Buffer::empty(Rect::new(0, 0, 80, 24)),
-            cursor: None,
-            changed: true,
-        })
-        .expect("an in-memory grid");
         Win {
             app,
             rx,
             window: None,
             surface: None,
-            terminal,
+            terminal: Grid::terminal(),
             fonts: Fonts::new(faces),
             modifiers: ModifiersState::empty(),
             pointer: PhysicalPosition::new(0.0, 0.0),
@@ -295,7 +320,7 @@ impl Win {
             let Some(clipboard) = unlocked(&clipboard) else {
                 return;
             };
-            match clipboard.load() {
+            match clipboard.board.load() {
                 Ok(text) => send(Msg::Paste(text)),
                 Err(e) => crate::info!("nothing to paste: {e}"),
             }
@@ -309,7 +334,7 @@ impl Win {
             return;
         };
         match unlocked(&clipboard) {
-            Some(clipboard) => clipboard.store(text),
+            Some(clipboard) => clipboard.board.store(text),
             None => {
                 crate::warn!("not copied: a paste still waits for its text");
                 return;
@@ -363,9 +388,7 @@ impl Win {
         };
         let size = window.inner_size();
         let (_, _, area) = layout(size.width, size.height, &self.fonts, window.scale_factor());
-        if self.terminal.backend().buffer.area != area {
-            self.terminal.backend_mut().buffer = Buffer::empty(area);
-            self.terminal.backend_mut().changed = true;
+        if self.terminal.backend_mut().fit(area) {
             self.selection = None;
         }
         // While text is being marked the grid stands still, so it does not move away.
@@ -513,11 +536,17 @@ impl ApplicationHandler<()> for Win {
             Ok((w, surface)) => {
                 self.fonts.rescale(w.scale_factor());
                 w.set_min_inner_size(Some(least(&self.fonts, w.scale_factor())));
-                // SAFETY: the display outlives the clipboard, which `exiting` drops first.
-                self.clipboard = match w.display_handle().map(|h| h.as_raw()) {
-                    Ok(RawDisplayHandle::Wayland(display)) => {
-                        let clipboard =
-                            unsafe { smithay_clipboard::Clipboard::new(display.display.as_ptr()) };
+                let display = event_loop.owned_display_handle();
+                self.clipboard = match display.display_handle().map(|h| h.as_raw()) {
+                    Ok(RawDisplayHandle::Wayland(raw)) => {
+                        // SAFETY: the pointer is the display `display` holds open, and
+                        // `Clipboard` drops it after the clipboard.
+                        let board =
+                            unsafe { smithay_clipboard::Clipboard::new(raw.display.as_ptr()) };
+                        let clipboard = Clipboard {
+                            board,
+                            _display: display,
+                        };
                         Some(Arc::new(Mutex::new(clipboard)))
                     }
                     _ => None,
@@ -550,8 +579,11 @@ impl ApplicationHandler<()> for Win {
         self.drain(event_loop);
     }
 
-    // The clipboard reads the display, which goes with the loop.
+    // A window kept stays on the screen with nothing answering the desktop: the loop has ended,
+    // and a run the interface left may still be waited for.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.surface = None;
+        self.window = None;
         self.clipboard = None;
     }
 
@@ -733,9 +765,7 @@ fn letter(key: &Named, physical: PhysicalKey) -> Option<char> {
 }
 
 /// The clipboard, none while another thread reads it.
-fn unlocked(
-    clipboard: &Mutex<smithay_clipboard::Clipboard>,
-) -> Option<MutexGuard<'_, smithay_clipboard::Clipboard>> {
+fn unlocked(clipboard: &Mutex<Clipboard>) -> Option<MutexGuard<'_, Clipboard>> {
     match clipboard.try_lock() {
         Ok(clipboard) => Some(clipboard),
         Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
@@ -812,6 +842,8 @@ fn keys(
 
 #[cfg(test)]
 mod tests {
+    use ratatui::style::Style;
+
     use super::*;
 
     fn marked(from: (u16, u16), to: (u16, u16)) -> Selection {
@@ -858,6 +890,30 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_changes_only_with_what_it_shows() {
+        let mut grid = Grid::terminal();
+        let mut frame = |text: &str, cursor: Option<(u16, u16)>, width| {
+            grid.backend_mut().fit(Rect::new(0, 0, width, 1));
+            let draw = |frame: &mut ratatui::Frame| {
+                frame.buffer_mut().set_string(0, 0, text, Style::default());
+                if let Some(at) = cursor {
+                    frame.set_cursor_position(at);
+                }
+            };
+            grid.draw(draw).unwrap();
+            std::mem::take(&mut grid.backend_mut().changed)
+        };
+        assert!(frame("one", None, 4));
+        assert!(!frame("one", None, 4));
+        assert!(frame("two", None, 4));
+        assert!(frame("two", Some((1, 0)), 4));
+        assert!(!frame("two", Some((1, 0)), 4));
+        assert!(frame("two", None, 4));
+        assert!(frame("two", None, 5));
+        assert!(!frame("two", None, 5));
+    }
+
+    #[test]
     fn a_symbol_covers_the_cells_the_buffer_gives_it() {
         let grid = Grid {
             buffer: Buffer::empty(Rect::new(0, 0, 4, 1)),
@@ -866,9 +922,8 @@ mod tests {
         };
         let mut terminal = Terminal::new(grid).unwrap();
         for text in ["XXXX", "ｶﾞ"] {
-            let plain = ratatui::style::Style::default();
             let draw = |frame: &mut ratatui::Frame| {
-                frame.buffer_mut().set_string(0, 0, text, plain);
+                frame.buffer_mut().set_string(0, 0, text, Style::default());
             };
             terminal.draw(draw).unwrap();
         }
@@ -895,7 +950,7 @@ mod tests {
             let draw = |frame: &mut ratatui::Frame| {
                 let buf = frame.buffer_mut();
                 for (y, text) in ["aaaa", "a日aa", "ｶﾞaa"].into_iter().enumerate() {
-                    buf.set_string(0, y as u16, text, ratatui::style::Style::default());
+                    buf.set_string(0, y as u16, text, Style::default());
                 }
                 if asked {
                     crate::ui::card(area, buf, 3, &ctx);

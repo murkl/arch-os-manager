@@ -255,6 +255,26 @@ impl Cx {
         self.cmd("curl", BOUND.into_iter().map(OsString::from).chain(args))
     }
 
+    /// Installs packages of the repositories as root. One that is up to date stays.
+    #[track_caller]
+    pub fn install<'a>(&self, packages: impl IntoIterator<Item = &'a str>) -> Result {
+        let needed = ["-S", "--needed", "--"].into_iter().chain(packages);
+        self.sudo("pacman", needed).run()
+    }
+
+    /// Removes packages as root, with the dependencies nothing else needs and without saving
+    /// the configuration. `flags` are pacman's own, before the names.
+    #[track_caller]
+    pub fn remove<'a>(
+        &self,
+        flags: &[&'a str],
+        packages: impl IntoIterator<Item = &'a str>,
+    ) -> Result {
+        let args = ["-Rns"].into_iter().chain(flags.iter().copied());
+        self.sudo("pacman", args.chain(["--"]).chain(packages))
+            .run()
+    }
+
     /// The folders pacman's configuration names for `key`, each without a slash at its end: it
     /// prints them as written.
     #[track_caller]
@@ -351,6 +371,7 @@ impl Cx {
 }
 
 /// A program about to start.
+#[must_use = "starts nothing until it is run"]
 pub struct Cmd<'a> {
     cx: &'a Cx,
     inner: Command,

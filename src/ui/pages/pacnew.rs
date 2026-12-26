@@ -9,7 +9,7 @@ use crate::ops;
 use crate::run::query_bytes;
 use crate::ui::fetch::Fetch;
 use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, loaded, recheck, show};
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct PacnewPage {
@@ -70,11 +70,9 @@ impl Page for PacnewPage {
         if self.empty(ctx) {
             return self.none.key(key, ctx);
         }
-        match self.list.key(key) {
-            Picked::Open(file) => Flow::Push(Box::new(FilePage::new(file))),
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.list
+            .key(key)
+            .flow(|file| Flow::Push(Box::new(FilePage::new(file))))
     }
 
     fn typing(&self) -> bool {

@@ -180,12 +180,10 @@ impl Page for ConfirmPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.answer.key(key) {
-            Picked::Open(true) => (self.yes)(ctx),
-            Picked::Open(false) => Flow::Pop,
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.answer.key(key).flow(|yes| match yes {
+            true => (self.yes)(ctx),
+            false => Flow::Pop,
+        })
     }
 }
 
@@ -446,8 +444,9 @@ impl Page for PasswordPage {
         true
     }
 
+    /// A program it waits for turns the spinner, and `tick` reads its end.
     fn animating(&self, _: &Ctx) -> bool {
-        true
+        self.probe.is_some() || self.auth.is_some()
     }
 }
 
@@ -1227,7 +1226,7 @@ impl Page for RunPage {
             run.conclude(&format!("{lead}{headline}"), result.is_ok());
             self.outcome = Some((result, Instant::now()));
             self.cancel = None;
-            ctx.reload();
+            ctx.changed(self.job.op.operation.changes);
         }
         self.follow();
         self.prepare();
@@ -1322,7 +1321,7 @@ fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
         step(Target::Services, Target::Services.attention(n));
     }
     if done != ops::cleanup::RUN
-        && let Some(plan) = s.cleanup.ready()
+        && let Some((plan, _)) = s.cleanup.ready()
         && let frees = super::cleanup::frees(plan, ctx)
         && (frees >= CLEANUP_WORTH
             || ctx.settings.cleans(Part::Orphans) && !plan.orphans.is_empty())
@@ -1405,7 +1404,44 @@ mod tests {
     }
 
     #[test]
+    fn the_password_page_moves_only_while_a_program_checks() {
+        let ctx = Ctx::detached();
+        let op = ops::system::VALIDATE;
+        let mut page = PasswordPage::new(Job::new(op, Vec::new()));
+        // The question stands and waits for the person.
+        page.needed = true;
+        assert!(!page.animating(&ctx));
+        page.auth = Some(Run::standing_in(op, "exit 0", |_| {}));
+        assert!(page.animating(&ctx));
+    }
+
+    #[test]
+    fn a_run_reloads_what_it_changes_however_it_ends() {
+        let op = ops::services::USER;
+        for code in [0, 1] {
+            let mut ctx = Ctx::detached();
+            let (tx, events) = std::sync::mpsc::channel();
+            let sink = move |event| drop(tx.send(event));
+            let mut page = RunPage::new(Job::new(op, Vec::new()));
+            page.run = Some(Run::standing_in(op, &format!("exit {code}"), sink));
+            let since = Instant::now();
+            while page.outcome.is_none() {
+                assert!(since.elapsed() < Duration::from_secs(20));
+                if let Ok(event) = events.recv_timeout(Duration::from_millis(10)) {
+                    page.run(event, &mut ctx);
+                }
+                page.tick(&mut ctx);
+            }
+            let ended = page.outcome.as_ref().map(|(result, _)| result.is_ok());
+            assert_eq!(ended, Some(code == 0));
+            assert_eq!(ctx.reload.as_deref(), Some(op.operation.changes));
+            assert_ne!(op.operation.changes, ops::Reading::ALL);
+        }
+    }
+
+    #[test]
     fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {
+        let _alone = run::sudo::alone();
         let mut ctx = Ctx::detached();
         let (run, events) = Run::asked_again();
         let mut page = RunPage::new(Job::new(ops::system::VALIDATE, Vec::new()));

@@ -3,11 +3,12 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::DetailPage;
 use crate::data::journal::Entry;
 use crate::i18n::{t, tf};
 use crate::ui::icon;
 use crate::ui::widgets::detail::{Act, Block, Detail, done, loaded, show};
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 fn hide(message: &str, ctx: &mut Ctx) {
@@ -143,15 +144,13 @@ impl Page for LogPage {
             }
             return Flow::Stay;
         }
-        match self.list.key(key) {
-            Picked::Open(Pick::Entry(i)) => match self.entry(ctx, i) {
-                Some(e) => Flow::Push(Box::new(EntryPage::new(e))),
+        self.list.key(key).flow(|pick| match pick {
+            Pick::Entry(i) => match self.entry(ctx, i) {
+                Some(e) => Flow::Push(Box::new(entry_page(e))),
                 None => Flow::Stay,
             },
-            Picked::Open(Pick::Hidden) => Flow::Push(Box::new(HiddenPage::new())),
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+            Pick::Hidden => Flow::Push(Box::new(HiddenPage::new())),
+        })
     }
 
     fn typing(&self) -> bool {
@@ -163,48 +162,24 @@ impl Page for LogPage {
     }
 }
 
-struct EntryPage {
-    detail: Detail,
-}
-
-impl EntryPage {
-    fn new(e: Entry) -> EntryPage {
-        let body = vec![
-            Block::Field(t("Time").into(), e.clock(), Tone::Normal),
-            Block::Field(t("From").into(), e.ident.clone(), Tone::Normal),
-            Block::Blank,
-            Block::Text(e.message.clone(), Tone::Normal),
-        ];
-        let message = e.message.clone();
-        let acts = vec![
-            Act::new(t("Hide messages like this"), move |ctx: &mut Ctx| {
-                hide(&message, ctx);
-                Flow::Pop
-            })
-            .icon(crate::ui::icon::HIDDEN)
-            .does(Does::Hide),
-        ];
-        let mut detail = Detail::default();
-        detail.set(body, acts);
-        // The time and the source stay while the message scrolls.
-        detail.pin_head();
-        EntryPage { detail }
-    }
-}
-
-impl Page for EntryPage {
-    fn title(&self) -> String {
-        t("Entry").into()
-    }
-    fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        self.detail.draw(area, buf, ctx);
-    }
-    fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        self.detail.hints()
-    }
-    fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        self.detail.key(key, ctx)
-    }
+fn entry_page(e: Entry) -> DetailPage {
+    let body = vec![
+        Block::Field(t("Time").into(), e.clock(), Tone::Normal),
+        Block::Field(t("From").into(), e.ident.clone(), Tone::Normal),
+        Block::Blank,
+        Block::Text(e.message.clone(), Tone::Normal),
+    ];
+    let message = e.message.clone();
+    let acts = vec![
+        Act::new(t("Hide messages like this"), move |ctx: &mut Ctx| {
+            hide(&message, ctx);
+            Flow::Pop
+        })
+        .icon(crate::ui::icon::HIDDEN)
+        .does(Does::Hide),
+    ];
+    // The time and the source stay while the message scrolls.
+    DetailPage::new(t("Entry"), body, acts).pin_head()
 }
 
 /// The hidden messages, to show again.
@@ -252,14 +227,10 @@ impl Page for HiddenPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.list.key(key) {
-            Picked::Open(id) => {
-                ctx.set(move |s| s.hidden_log.retain(|h| *h != id));
-                Flow::Stay
-            }
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.list.key(key).flow(|id| {
+            ctx.set(move |s| s.hidden_log.retain(|h| *h != id));
+            Flow::Stay
+        })
     }
 
     fn typing(&self) -> bool {

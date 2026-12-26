@@ -39,6 +39,14 @@ pub fn forget() {
     }
 }
 
+/// The password belongs to the whole process, so a test that holds, reads or forgets one runs
+/// alone.
+#[cfg(test)]
+pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// From here on no core dump holds the memory of this process, and no other process of the user
 /// reads it, as ssh-agent does.
 pub fn guard() {
@@ -104,11 +112,13 @@ pub fn hand(write: &mut UnixStream, password: &str) -> std::io::Result<()> {
 
 /// How often the renewal looks whether the operation that started it still lives.
 const TICK: Duration = Duration::from_secs(1);
+/// How often sudo takes the password again.
+const EVERY: Duration = Duration::from_secs(60);
 
 /// Keeps sudo's time stamp of a run fresh while `parent`, which started this, lives: sudo takes
-/// the password every `every`, read once from stdin, where the last line is the one sudo took.
+/// the password every `EVERY`, read once from stdin, where the last line is the one sudo took.
 /// The first refusal ends it, as each counts towards the lock of pam_faillock.
-pub fn renew(parent: i32, every: Duration) -> ExitCode {
+pub fn renew(parent: i32) -> ExitCode {
     // An interrupt is for the program in the foreground, and the operation may go on after it.
     // SAFETY: sets the disposition of two signals before any thread starts.
     unsafe {
@@ -125,8 +135,8 @@ pub fn renew(parent: i32, every: Duration) -> ExitCode {
     }
     let (started, mut since) = (Pid::from_raw(parent), Instant::now());
     while getppid() == started {
-        std::thread::sleep(TICK.min(every));
-        if since.elapsed() >= every {
+        std::thread::sleep(TICK);
+        if since.elapsed() >= EVERY {
             since = Instant::now();
             if !renewed(held.rsplit('\n').next().unwrap_or_default()) {
                 break;
@@ -156,6 +166,7 @@ fn renewed(password: &str) -> bool {
 mod tests {
     #[test]
     fn an_empty_password_is_never_held() {
+        let _alone = super::alone();
         super::set(String::new());
         assert_eq!(super::get(), None);
     }

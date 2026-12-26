@@ -504,6 +504,95 @@ fn checks_at_once_see_no_run_in_each_other() {
 }
 
 #[test]
+fn a_reading_probes_only_what_it_is_given() {
+    let bus = Bus::new("probe", "exit 0");
+    bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
+    bus.sandbox.stand_in("vim", "exit 0");
+    helper(
+        &bus.sandbox,
+        "paru",
+        "exit 9",
+        "exit 0",
+        "echo 'bar 1 -> 2'",
+    );
+    bus.sandbox.stand_in("checkupdates", "exit 2");
+    let client = bus.client();
+    client.read("system state", &[]).unwrap();
+    assert!(!bus.called("timeout"), "{:?}", bus.calls());
+    let pending = client.read("upgrade list", &[]).unwrap();
+    assert_eq!(pending["updates"][0]["name"], "bar");
+    assert!(bus.called("timeout 10 paru --version"));
+    assert!(!bus.called("timeout 10 vim"), "{:?}", bus.calls());
+    let (status,): (PropMap,) = client.call("Check", ()).unwrap();
+    assert!(status.contains_key("updates"), "{status:?}");
+    assert!(bus.called("timeout 10 vim --version"));
+}
+
+#[test]
+fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
+    let bus = Bus::new("check", "exit 0");
+    let sandbox = &bus.sandbox;
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    // Four of the sources end only once each of them has started.
+    let met = r#"meet() {
+        : >"${0%/bin/*}/met-$1"
+        for _ in {1..150}; do
+            met=("${0%/bin/*}"/met-*)
+            if [ "${#met[@]}" -ge 4 ]; then return; fi
+            /usr/bin/sleep 0.02
+        done
+        exit 1
+    }"#;
+    let item = |name: &str| {
+        format!("<item><title>{name}</title><link>https://archlinux.org/news/{name}/</link></item>")
+    };
+    let feed = format!("<rss>{}{}{}</rss>", item("new"), item("read"), item("old"));
+    sandbox.stand_in("curl", &format!("{met}\nmeet news; echo '{feed}'"));
+    let read = "news-read:\n- https://archlinux.org/news/read/\n";
+    sandbox.file("home/.arch-os/state.yaml", read);
+    // One service failed, and those of the user are not told.
+    let units = r#"case "$*" in
+        --user*) exit 1 ;;
+        *list-unit-files*) echo '[]' ;;
+        *list-units*) meet services
+            echo '[{"unit":"a.service","load":"loaded","active":"failed"},
+            {"unit":"b.service","load":"loaded","active":"active"}]' ;;
+    esac"#;
+    sandbox.stand_in("systemctl", &format!("{met}\n{units}"));
+    let files = "printf '%s\\n' /etc/a.pacnew /etc/b.pacnew /etc/c.pacsave";
+    sandbox.stand_in("pacdiff", &format!("{met}\nmeet pacnew; {files}"));
+    let devices = r#"{"Devices":[{"Name":"UEFI","Version":"1","Releases":[{"Version":"2"}]}]}"#;
+    let listed = r#"if [ "$1" = get-updates ]; then meet firmware; fi"#;
+    sandbox.stand_in("fwupdmgr", &format!("{met}\n{listed}; echo '{devices}'"));
+    sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let (status,): (PropMap,) = bus.client().call("Check", ()).unwrap();
+    let status = status
+        .iter()
+        .map(|(key, value)| (key.clone(), plain(&value.0)));
+    let mut status: serde_json::Map<String, Value> = status.collect();
+    // A restart is asked for by the kernel of the machine the test runs on.
+    let notices = status["notices"].as_array_mut().unwrap();
+    notices.retain(|notice| notice["page"] != "reboot");
+    let notice = |page: &str, title: &str, text: &str, level: &str| json!({"page": page, "title": title, "text": text, "level": level});
+    let update = json!({
+        "source": "repo", "name": "foo", "old": "1", "new": "2", "title": "", "branch": "",
+    });
+    let expected = json!({
+        "updates": [update],
+        "failed": [],
+        "review": true,
+        "unknown": {"services list": "Listing the services failed"},
+        "notices": [
+            notice("news", "News", "2 unread", "warning"),
+            notice("services", "Services", "1 failed", "error"),
+            notice("pacnew", "Config updates", "3 open", "warning"),
+            notice("firmware", "Firmware", "1 update", "info"),
+        ],
+    });
+    assert_eq!(Value::from(status), expected);
+}
+
+#[test]
 fn a_mirror_list_is_saved_as_the_client_sent_it() {
     let kept = r#"if [ "$1" = install ]; then /usr/bin/cp -- "${@: -2:1}" "${0%/bin/*}/saved"; fi"#;
     let bus = Bus::new("mirrors", kept);

@@ -176,19 +176,24 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let asked = sandbox.op_of("packages aur-info", &names, &[]);
     assert_eq!(asked.events, NONE);
+    let info = "-G --data-urlencode v=5 --data-urlencode type=info --data-urlencode";
+    // The request of one answer, for the names it holds.
+    let asks = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|name| format!("arg[]={name}")).collect();
+        format!("{FETCH} {info} {} {rpc}", names.join(" --data-urlencode "))
+    };
     assert_eq!(
         asked.calls,
         [
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p0 --data-urlencode arg[]=p1 --data-urlencode arg[]=p2 --data-urlencode arg[]=p3 --data-urlencode arg[]=p4 --data-urlencode arg[]=p5 --data-urlencode arg[]=p6 --data-urlencode arg[]=p7 --data-urlencode arg[]=p8 --data-urlencode arg[]=p9 --data-urlencode arg[]=p10 --data-urlencode arg[]=p11 --data-urlencode arg[]=p12 --data-urlencode arg[]=p13 --data-urlencode arg[]=p14 --data-urlencode arg[]=p15 --data-urlencode arg[]=p16 --data-urlencode arg[]=p17 --data-urlencode arg[]=p18 --data-urlencode arg[]=p19 --data-urlencode arg[]=p20 --data-urlencode arg[]=p21 --data-urlencode arg[]=p22 --data-urlencode arg[]=p23 --data-urlencode arg[]=p24 --data-urlencode arg[]=p25 --data-urlencode arg[]=p26 --data-urlencode arg[]=p27 --data-urlencode arg[]=p28 --data-urlencode arg[]=p29 --data-urlencode arg[]=p30 --data-urlencode arg[]=p31 --data-urlencode arg[]=p32 --data-urlencode arg[]=p33 --data-urlencode arg[]=p34 --data-urlencode arg[]=p35 --data-urlencode arg[]=p36 --data-urlencode arg[]=p37 --data-urlencode arg[]=p38 --data-urlencode arg[]=p39 --data-urlencode arg[]=p40 --data-urlencode arg[]=p41 --data-urlencode arg[]=p42 --data-urlencode arg[]=p43 --data-urlencode arg[]=p44 --data-urlencode arg[]=p45 --data-urlencode arg[]=p46 --data-urlencode arg[]=p47 --data-urlencode arg[]=p48 --data-urlencode arg[]=p49 --data-urlencode arg[]=p50 --data-urlencode arg[]=p51 --data-urlencode arg[]=p52 --data-urlencode arg[]=p53 --data-urlencode arg[]=p54 --data-urlencode arg[]=p55 --data-urlencode arg[]=p56 --data-urlencode arg[]=p57 --data-urlencode arg[]=p58 --data-urlencode arg[]=p59 --data-urlencode arg[]=p60 --data-urlencode arg[]=p61 --data-urlencode arg[]=p62 --data-urlencode arg[]=p63 --data-urlencode arg[]=p64 --data-urlencode arg[]=p65 --data-urlencode arg[]=p66 --data-urlencode arg[]=p67 --data-urlencode arg[]=p68 --data-urlencode arg[]=p69 --data-urlencode arg[]=p70 --data-urlencode arg[]=p71 --data-urlencode arg[]=p72 --data-urlencode arg[]=p73 --data-urlencode arg[]=p74 --data-urlencode arg[]=p75 --data-urlencode arg[]=p76 --data-urlencode arg[]=p77 --data-urlencode arg[]=p78 --data-urlencode arg[]=p79 --data-urlencode arg[]=p80 --data-urlencode arg[]=p81 --data-urlencode arg[]=p82 --data-urlencode arg[]=p83 --data-urlencode arg[]=p84 --data-urlencode arg[]=p85 --data-urlencode arg[]=p86 --data-urlencode arg[]=p87 --data-urlencode arg[]=p88 --data-urlencode arg[]=p89 --data-urlencode arg[]=p90 --data-urlencode arg[]=p91 --data-urlencode arg[]=p92 --data-urlencode arg[]=p93 --data-urlencode arg[]=p94 --data-urlencode arg[]=p95 --data-urlencode arg[]=p96 --data-urlencode arg[]=p97 --data-urlencode arg[]=p98 --data-urlencode arg[]=p99 https://aur.archlinux.org/rpc/",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p100 --data-urlencode arg[]=p101 --data-urlencode arg[]=p102 --data-urlencode arg[]=p103 --data-urlencode arg[]=p104 --data-urlencode arg[]=p105 --data-urlencode arg[]=p106 --data-urlencode arg[]=p107 --data-urlencode arg[]=p108 --data-urlencode arg[]=p109 --data-urlencode arg[]=p110 --data-urlencode arg[]=p111 --data-urlencode arg[]=p112 --data-urlencode arg[]=p113 --data-urlencode arg[]=p114 --data-urlencode arg[]=p115 --data-urlencode arg[]=p116 --data-urlencode arg[]=p117 --data-urlencode arg[]=p118 --data-urlencode arg[]=p119 --data-urlencode arg[]=p120 --data-urlencode arg[]=p121 --data-urlencode arg[]=p122 --data-urlencode arg[]=p123 --data-urlencode arg[]=p124 --data-urlencode arg[]=p125 --data-urlencode arg[]=p126 --data-urlencode arg[]=p127 --data-urlencode arg[]=p128 --data-urlencode arg[]=p129 --data-urlencode arg[]=p130 --data-urlencode arg[]=p131 --data-urlencode arg[]=p132 --data-urlencode arg[]=p133 --data-urlencode arg[]=p134 --data-urlencode arg[]=p135 --data-urlencode arg[]=p136 --data-urlencode arg[]=p137 --data-urlencode arg[]=p138 --data-urlencode arg[]=p139 --data-urlencode arg[]=p140 --data-urlencode arg[]=p141 --data-urlencode arg[]=p142 --data-urlencode arg[]=p143 --data-urlencode arg[]=p144 --data-urlencode arg[]=p145 --data-urlencode arg[]=p146 --data-urlencode arg[]=p147 --data-urlencode arg[]=p148 --data-urlencode arg[]=p149 --data-urlencode arg[]=p150 --data-urlencode arg[]=p151 --data-urlencode arg[]=p152 --data-urlencode arg[]=p153 --data-urlencode arg[]=p154 --data-urlencode arg[]=p155 --data-urlencode arg[]=p156 --data-urlencode arg[]=p157 --data-urlencode arg[]=p158 --data-urlencode arg[]=p159 --data-urlencode arg[]=p160 --data-urlencode arg[]=p161 --data-urlencode arg[]=p162 --data-urlencode arg[]=p163 --data-urlencode arg[]=p164 --data-urlencode arg[]=p165 --data-urlencode arg[]=p166 --data-urlencode arg[]=p167 --data-urlencode arg[]=p168 --data-urlencode arg[]=p169 --data-urlencode arg[]=p170 --data-urlencode arg[]=p171 --data-urlencode arg[]=p172 --data-urlencode arg[]=p173 --data-urlencode arg[]=p174 --data-urlencode arg[]=p175 --data-urlencode arg[]=p176 --data-urlencode arg[]=p177 --data-urlencode arg[]=p178 --data-urlencode arg[]=p179 --data-urlencode arg[]=p180 --data-urlencode arg[]=p181 --data-urlencode arg[]=p182 --data-urlencode arg[]=p183 --data-urlencode arg[]=p184 --data-urlencode arg[]=p185 --data-urlencode arg[]=p186 --data-urlencode arg[]=p187 --data-urlencode arg[]=p188 --data-urlencode arg[]=p189 --data-urlencode arg[]=p190 --data-urlencode arg[]=p191 --data-urlencode arg[]=p192 --data-urlencode arg[]=p193 --data-urlencode arg[]=p194 --data-urlencode arg[]=p195 --data-urlencode arg[]=p196 --data-urlencode arg[]=p197 --data-urlencode arg[]=p198 --data-urlencode arg[]=p199 https://aur.archlinux.org/rpc/",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p200 https://aur.archlinux.org/rpc/"
+            asks(&names[..100]),
+            asks(&names[100..200]),
+            asks(&names[200..]),
         ]
     );
     assert_eq!(sandbox.tree(), []);
     // The packages of every answer, in the order asked.
     let each = json!([package("p99"), package("p199"), package("p200")]);
     assert_eq!((asked.code, told(&asked.out)), (Some(0), vec![each]));
-    let info = "-G --data-urlencode v=5 --data-urlencode type=info --data-urlencode";
     let names_in = |call: &String| call.matches(" --data-urlencode arg[]=").count();
     assert_eq!(
         asked.calls.iter().map(names_in).collect::<Vec<_>>(),
@@ -212,12 +217,7 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
         (one.code, told(&one.out)),
         (Some(0), vec![json!([package("a b")])])
     );
-    assert_eq!(
-        one.calls,
-        [
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=a b https://aur.archlinux.org/rpc/"
-        ]
-    );
+    assert_eq!(one.calls, [asks(&["a b"])]);
     assert_eq!(sandbox.tree(), []);
     assert_eq!(
         one.events,
@@ -251,13 +251,7 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
     sandbox.stand_in("curl", refused);
     let broken = sandbox.op_of("packages aur-info", &names, &[]);
     assert_eq!(broken.events, NONE);
-    assert_eq!(
-        broken.calls,
-        [
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p0 --data-urlencode arg[]=p1 --data-urlencode arg[]=p2 --data-urlencode arg[]=p3 --data-urlencode arg[]=p4 --data-urlencode arg[]=p5 --data-urlencode arg[]=p6 --data-urlencode arg[]=p7 --data-urlencode arg[]=p8 --data-urlencode arg[]=p9 --data-urlencode arg[]=p10 --data-urlencode arg[]=p11 --data-urlencode arg[]=p12 --data-urlencode arg[]=p13 --data-urlencode arg[]=p14 --data-urlencode arg[]=p15 --data-urlencode arg[]=p16 --data-urlencode arg[]=p17 --data-urlencode arg[]=p18 --data-urlencode arg[]=p19 --data-urlencode arg[]=p20 --data-urlencode arg[]=p21 --data-urlencode arg[]=p22 --data-urlencode arg[]=p23 --data-urlencode arg[]=p24 --data-urlencode arg[]=p25 --data-urlencode arg[]=p26 --data-urlencode arg[]=p27 --data-urlencode arg[]=p28 --data-urlencode arg[]=p29 --data-urlencode arg[]=p30 --data-urlencode arg[]=p31 --data-urlencode arg[]=p32 --data-urlencode arg[]=p33 --data-urlencode arg[]=p34 --data-urlencode arg[]=p35 --data-urlencode arg[]=p36 --data-urlencode arg[]=p37 --data-urlencode arg[]=p38 --data-urlencode arg[]=p39 --data-urlencode arg[]=p40 --data-urlencode arg[]=p41 --data-urlencode arg[]=p42 --data-urlencode arg[]=p43 --data-urlencode arg[]=p44 --data-urlencode arg[]=p45 --data-urlencode arg[]=p46 --data-urlencode arg[]=p47 --data-urlencode arg[]=p48 --data-urlencode arg[]=p49 --data-urlencode arg[]=p50 --data-urlencode arg[]=p51 --data-urlencode arg[]=p52 --data-urlencode arg[]=p53 --data-urlencode arg[]=p54 --data-urlencode arg[]=p55 --data-urlencode arg[]=p56 --data-urlencode arg[]=p57 --data-urlencode arg[]=p58 --data-urlencode arg[]=p59 --data-urlencode arg[]=p60 --data-urlencode arg[]=p61 --data-urlencode arg[]=p62 --data-urlencode arg[]=p63 --data-urlencode arg[]=p64 --data-urlencode arg[]=p65 --data-urlencode arg[]=p66 --data-urlencode arg[]=p67 --data-urlencode arg[]=p68 --data-urlencode arg[]=p69 --data-urlencode arg[]=p70 --data-urlencode arg[]=p71 --data-urlencode arg[]=p72 --data-urlencode arg[]=p73 --data-urlencode arg[]=p74 --data-urlencode arg[]=p75 --data-urlencode arg[]=p76 --data-urlencode arg[]=p77 --data-urlencode arg[]=p78 --data-urlencode arg[]=p79 --data-urlencode arg[]=p80 --data-urlencode arg[]=p81 --data-urlencode arg[]=p82 --data-urlencode arg[]=p83 --data-urlencode arg[]=p84 --data-urlencode arg[]=p85 --data-urlencode arg[]=p86 --data-urlencode arg[]=p87 --data-urlencode arg[]=p88 --data-urlencode arg[]=p89 --data-urlencode arg[]=p90 --data-urlencode arg[]=p91 --data-urlencode arg[]=p92 --data-urlencode arg[]=p93 --data-urlencode arg[]=p94 --data-urlencode arg[]=p95 --data-urlencode arg[]=p96 --data-urlencode arg[]=p97 --data-urlencode arg[]=p98 --data-urlencode arg[]=p99 https://aur.archlinux.org/rpc/",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=info --data-urlencode arg[]=p100 --data-urlencode arg[]=p101 --data-urlencode arg[]=p102 --data-urlencode arg[]=p103 --data-urlencode arg[]=p104 --data-urlencode arg[]=p105 --data-urlencode arg[]=p106 --data-urlencode arg[]=p107 --data-urlencode arg[]=p108 --data-urlencode arg[]=p109 --data-urlencode arg[]=p110 --data-urlencode arg[]=p111 --data-urlencode arg[]=p112 --data-urlencode arg[]=p113 --data-urlencode arg[]=p114 --data-urlencode arg[]=p115 --data-urlencode arg[]=p116 --data-urlencode arg[]=p117 --data-urlencode arg[]=p118 --data-urlencode arg[]=p119 --data-urlencode arg[]=p120 --data-urlencode arg[]=p121 --data-urlencode arg[]=p122 --data-urlencode arg[]=p123 --data-urlencode arg[]=p124 --data-urlencode arg[]=p125 --data-urlencode arg[]=p126 --data-urlencode arg[]=p127 --data-urlencode arg[]=p128 --data-urlencode arg[]=p129 --data-urlencode arg[]=p130 --data-urlencode arg[]=p131 --data-urlencode arg[]=p132 --data-urlencode arg[]=p133 --data-urlencode arg[]=p134 --data-urlencode arg[]=p135 --data-urlencode arg[]=p136 --data-urlencode arg[]=p137 --data-urlencode arg[]=p138 --data-urlencode arg[]=p139 --data-urlencode arg[]=p140 --data-urlencode arg[]=p141 --data-urlencode arg[]=p142 --data-urlencode arg[]=p143 --data-urlencode arg[]=p144 --data-urlencode arg[]=p145 --data-urlencode arg[]=p146 --data-urlencode arg[]=p147 --data-urlencode arg[]=p148 --data-urlencode arg[]=p149 --data-urlencode arg[]=p150 --data-urlencode arg[]=p151 --data-urlencode arg[]=p152 --data-urlencode arg[]=p153 --data-urlencode arg[]=p154 --data-urlencode arg[]=p155 --data-urlencode arg[]=p156 --data-urlencode arg[]=p157 --data-urlencode arg[]=p158 --data-urlencode arg[]=p159 --data-urlencode arg[]=p160 --data-urlencode arg[]=p161 --data-urlencode arg[]=p162 --data-urlencode arg[]=p163 --data-urlencode arg[]=p164 --data-urlencode arg[]=p165 --data-urlencode arg[]=p166 --data-urlencode arg[]=p167 --data-urlencode arg[]=p168 --data-urlencode arg[]=p169 --data-urlencode arg[]=p170 --data-urlencode arg[]=p171 --data-urlencode arg[]=p172 --data-urlencode arg[]=p173 --data-urlencode arg[]=p174 --data-urlencode arg[]=p175 --data-urlencode arg[]=p176 --data-urlencode arg[]=p177 --data-urlencode arg[]=p178 --data-urlencode arg[]=p179 --data-urlencode arg[]=p180 --data-urlencode arg[]=p181 --data-urlencode arg[]=p182 --data-urlencode arg[]=p183 --data-urlencode arg[]=p184 --data-urlencode arg[]=p185 --data-urlencode arg[]=p186 --data-urlencode arg[]=p187 --data-urlencode arg[]=p188 --data-urlencode arg[]=p189 --data-urlencode arg[]=p190 --data-urlencode arg[]=p191 --data-urlencode arg[]=p192 --data-urlencode arg[]=p193 --data-urlencode arg[]=p194 --data-urlencode arg[]=p195 --data-urlencode arg[]=p196 --data-urlencode arg[]=p197 --data-urlencode arg[]=p198 --data-urlencode arg[]=p199 https://aur.archlinux.org/rpc/"
-        ]
-    );
+    assert_eq!(broken.calls, [asks(&names[..100]), asks(&names[100..200]),]);
     assert_eq!(sandbox.tree(), []);
     assert_eq!(
         (broken.code, &*broken.out, broken.calls.len()),
@@ -269,9 +263,7 @@ fn the_aur_is_asked_a_hundred_names_at_a_time() {
     assert_eq!(unreachable.events, NONE);
     assert_eq!(
         unreachable.calls,
-        [
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 -G --data-urlencode v=5 --data-urlencode type=search --data-urlencode by=name-desc --data-urlencode arg=foo https://aur.archlinux.org/rpc/"
-        ]
+        [format!("{FETCH} {search} arg=foo {rpc}")]
     );
     assert_eq!((unreachable.code, &*unreachable.out), (Some(10), ""));
 }
@@ -281,11 +273,10 @@ fn the_details_of_a_package_are_of_that_package_only() {
     let sandbox = Sandbox::new("packages-info");
     let answers = r#"case "$1 $3" in
         "-Si core/foo") echo 'Repository      : core' ;;
-        "-Qq foo") echo foo ;;
-        "-Qq sh") echo bash ;;
-        "-Qq half") echo half ;;
         "-Qi foo") printf '%s\n' 'Name            : foo' 'Depends On      : glibc' \
             '                  bash' 'Licenses        : None' ;;
+        "-Qi sh") printf '%s\n' 'Name            : bash' 'Provides        : sh' ;;
+        "-Qi half") echo 'Version         : 1-1' ;;
         *) echo "error: package '$3' was not found" >&2; exit 1 ;;
     esac"#;
     sandbox.stand_in("pacman", answers);
@@ -310,22 +301,22 @@ fn the_details_of_a_package_are_of_that_package_only() {
         ["Licenses", "None"]
     ]);
     assert_eq!((local.code, told(&local.out)), (Some(0), vec![details]));
-    assert_eq!(local.calls, ["pacman -Qq -- foo", "pacman -Qi -- foo"]);
+    assert_eq!(local.calls, ["pacman -Qi -- foo"]);
     // A package that provides the name is another.
     let provided = sandbox.op("packages info local sh", &[]);
     assert_eq!(provided.events, NONE);
     assert_eq!((provided.code, &*provided.out), (Some(11), ""));
-    assert_eq!(provided.calls, ["pacman -Qq -- sh"]);
+    assert_eq!(provided.calls, ["pacman -Qi -- sh"]);
     let missing = sandbox.op("packages info local gone", &[]);
     assert_eq!(missing.out, "");
     assert_eq!(missing.events, NONE);
-    assert_eq!(missing.calls, ["pacman -Qq -- gone"]);
+    assert_eq!(missing.calls, ["pacman -Qi -- gone"]);
     assert_eq!((missing.code, &*missing.err), (Some(11), ""));
     let unread = sandbox.op("packages info local half", &[]);
     assert_eq!(unread.out, "");
     assert_eq!(unread.events, NONE);
     assert_eq!(unread.code, Some(11));
-    assert_eq!(unread.calls, ["pacman -Qq -- half", "pacman -Qi -- half"]);
+    assert_eq!(unread.calls, ["pacman -Qi -- half"]);
 }
 
 /// pacsort as it is called, in an order that does not depend on the one of its input.
@@ -382,13 +373,10 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
              1.0-1\tcache\t{dir}/pkg/foo-1.0-1-any.pkg.tar.xz\n"
         ))
     );
+    let fetched = format!("{FETCH} --write-out \\n%{{http_code}} {archive}");
     assert_eq!(
         both.calls,
-        [
-            "pacman-conf CacheDir".to_string(),
-            format!("{FETCH} --write-out \\n%{{http_code}} {archive}"),
-            "pacsort --reverse".to_string(),
-        ]
+        ["pacman-conf CacheDir", &*fetched, "pacsort --reverse"]
     );
     assert_eq!(
         both.events,
@@ -405,12 +393,7 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     assert_eq!(never.events, NONE);
     assert_eq!(
         never.calls,
-        [
-            "pacman-conf CacheDir",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 --write-out \\n\
-     %{http_code} https://archive.archlinux.org/packages/f/foo/",
-            "pacsort --reverse"
-        ]
+        ["pacman-conf CacheDir", &*fetched, "pacsort --reverse"]
     );
     assert_eq!((never.code, told(&never.out)), (Some(0), versions(&cached)));
     for (status, code) in [("500", "22"), ("000", "6"), ("404", "7")] {
@@ -419,12 +402,7 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
         assert_eq!(unreachable.events, NONE);
         assert_eq!(
             unreachable.calls,
-            [
-                "pacman-conf CacheDir",
-                "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 --write-out \\n\
-     %{http_code} https://archive.archlinux.org/packages/f/foo/",
-                "pacsort --reverse"
-            ]
+            ["pacman-conf CacheDir", &*fetched, "pacsort --reverse"]
         );
         assert_eq!(unreachable.code, Some(0), "{status}");
         assert_eq!(
@@ -438,11 +416,7 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     let unknown = sandbox.op("packages versions fo", &[]);
     assert_eq!(
         unknown.calls,
-        [
-            "pacman-conf CacheDir",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 --write-out \\n\
-     %{http_code} https://archive.archlinux.org/packages/f/fo/"
-        ]
+        ["pacman-conf CacheDir", &*fetched.replace("/foo/", "/fo/")]
     );
     assert_eq!(unknown.events, NONE);
     assert_eq!((unknown.code, told(&unknown.out)), (Some(0), versions("")));
@@ -452,12 +426,7 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     let unsorted = sandbox.op("packages versions foo", &[]);
     assert_eq!(
         unsorted.calls,
-        [
-            "pacman-conf CacheDir",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 --write-out \\n\
-     %{http_code} https://archive.archlinux.org/packages/f/foo/",
-            "pacsort --reverse"
-        ]
+        ["pacman-conf CacheDir", &*fetched, "pacsort --reverse"]
     );
     assert_eq!(
         (unsorted.code, &*unsorted.out, &unsorted.events[..]),
@@ -477,14 +446,25 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     assert_eq!(remote.events, NONE);
     assert_eq!(
         remote.calls,
-        [
-            "pacman-conf CacheDir",
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 --write-out \\n\
-     %{http_code} https://archive.archlinux.org/packages/f/foo/",
-            "pacsort --reverse"
-        ]
+        ["pacman-conf CacheDir", &*fetched, "pacsort --reverse"]
     );
     assert_eq!((remote.code, remote.events.len()), (Some(0), 0));
+}
+
+#[test]
+fn what_is_no_package_name_reaches_neither_the_cache_nor_the_archive() {
+    let sandbox = Sandbox::new("packages-versions-refused");
+    sandbox.configured().stand_in("curl", "printf '\\n200'");
+    for name in ["a[1-3]", "../x", "a/b", "-a", ".a", "a b", "a?b", ""] {
+        let refused = sandbox.op_of("packages versions", &[name], &[]);
+        assert_eq!(refused.calls, NONE, "{name}");
+        assert_eq!(
+            (refused.code, &*refused.out, &refused.events[..]),
+            (Some(1), "", &["fail\t1".to_string()][..]),
+            "{name}"
+        );
+        assert_eq!(refused.err, format!("{name}: not offered\n"), "{name}");
+    }
 }
 
 #[test]
@@ -611,18 +591,14 @@ fn a_review_shows_every_file_as_it_is_built() {
         unknown.calls,
         [
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/bar.git {dir}/tmp/tmp.*/bar"
-            )
+            &*cloned(&work, EMPTY_TREE).replace("foo", "bar")
         ]
     );
     assert_eq!(
         unknown.events,
         [
             &*format!("cmd\tgit -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "cmd\ttimeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/bar.git {dir}/tmp/tmp.*/bar"
-            )
+            &*format!("cmd\t{}", cloned(&work, EMPTY_TREE).replace("foo", "bar"))
         ]
     );
     assert_eq!((unknown.code, &*unknown.out), (Some(10), ""));
@@ -648,9 +624,7 @@ fn a_clone_without_an_answer_ends_at_its_limit() {
         ended.calls,
         [
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/foo.git {dir}/tmp/tmp.*/foo"
-            ),
+            &*cloned(&work, "4b825dc"),
             "/dev/null"
         ]
     );
@@ -675,9 +649,7 @@ fn a_clone_without_an_answer_ends_at_its_limit() {
         absent.calls,
         [
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/foo.git {dir}/tmp/tmp.*/foo"
-            )
+            &*cloned(&work, "4b825dc")
         ]
     );
     assert_eq!(sandbox.tree(), []);
@@ -693,9 +665,7 @@ fn a_clone_without_an_answer_ends_at_its_limit() {
         empty.calls,
         [
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/foo.git {dir}/tmp/tmp.*/foo"
-            ),
+            &*cloned(&work, "4b825dc"),
             "git rev-parse HEAD"
         ]
     );

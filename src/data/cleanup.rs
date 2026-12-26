@@ -2,46 +2,48 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What the clean-up can remove, in the order it removes it. `cleanup run` takes each by its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Part {
-    Orphans,
-    Cache,
-    Aur,
-    Flatpak,
-    Docker,
-    Podman,
+/// `Part` from a row per part.
+macro_rules! parts {
+    ($($part:ident => ($id:literal, $default:literal),)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Part {
+            $($part,)*
+        }
+
+        impl Part {
+            pub const ALL: [Part; [$($id,)*].len()] = [$(Part::$part,)*];
+
+            pub const fn id(self) -> &'static str {
+                match self {
+                    $(Part::$part => $id,)*
+                }
+            }
+
+            pub fn default(self) -> bool {
+                match self {
+                    $(Part::$part => $default,)*
+                }
+            }
+        }
+    };
+}
+
+// What the clean-up can remove, in the order it removes it, each part with the id `cleanup run`
+// takes it by and whether it is taken unless chosen otherwise: what the system no longer needs.
+// Images are pulled or built on purpose, as packages are installed, so no engine is taken by
+// default.
+parts! {
+    Orphans => ("orphans", true),
+    Cache => ("cache", true),
+    Aur => ("aur", true),
+    Flatpak => ("flatpak", true),
+    Docker => ("docker", false),
+    Podman => ("podman", false),
 }
 
 impl Part {
-    pub const ALL: [Part; 6] = [
-        Part::Orphans,
-        Part::Cache,
-        Part::Aur,
-        Part::Flatpak,
-        Part::Docker,
-        Part::Podman,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Part::Orphans => "orphans",
-            Part::Cache => "cache",
-            Part::Aur => "aur",
-            Part::Flatpak => "flatpak",
-            Part::Docker => "docker",
-            Part::Podman => "podman",
-        }
-    }
-
     pub fn from_id(id: &str) -> Option<Part> {
         Part::ALL.into_iter().find(|p| p.id() == id)
-    }
-
-    /// Taken unless chosen otherwise: what the system no longer needs. Images are pulled or built
-    /// on purpose, as packages are installed, so no engine is taken by default.
-    pub fn default(self) -> bool {
-        !matches!(self, Part::Docker | Part::Podman)
     }
 }
 
@@ -167,50 +169,56 @@ impl Engine {
     }
 }
 
+/// What the plan holds of a part.
+enum Holds<'a> {
+    Removed(&'a [Removed]),
+    /// None where it is not installed.
+    Engine(Option<&'a Engine>),
+    /// Only the removal itself tells.
+    Unknown,
+}
+
 impl Plan {
+    fn holds(&self, part: Part) -> Holds<'_> {
+        match part {
+            Part::Orphans => Holds::Removed(&self.orphans),
+            Part::Cache => Holds::Removed(&self.cache),
+            Part::Aur => Holds::Removed(&self.aur),
+            Part::Flatpak => Holds::Unknown,
+            Part::Docker => Holds::Engine(self.docker.as_ref()),
+            Part::Podman => Holds::Engine(self.podman.as_ref()),
+        }
+    }
+
     /// The space a part frees, `None` where only the removal itself tells.
     pub fn bytes(&self, part: Part) -> Option<u64> {
-        let sum = |v: &[Removed]| v.iter().map(|removed| removed.bytes).sum();
-        match part {
-            Part::Orphans => Some(sum(&self.orphans)),
-            Part::Cache => Some(sum(&self.cache)),
-            Part::Aur => Some(sum(&self.aur)),
-            Part::Flatpak => None,
-            Part::Docker | Part::Podman => match self.engine(part)? {
-                Engine::Ready { bytes, .. } => *bytes,
-                _ => None,
-            },
+        match self.holds(part) {
+            Holds::Removed(list) => Some(list.iter().map(|removed| removed.bytes).sum()),
+            Holds::Engine(Some(Engine::Ready { bytes, .. })) => *bytes,
+            _ => None,
         }
     }
 
     /// Whether a part has something to remove, none where only removing tells. A package or a
     /// folder of no size counts.
     pub fn any(&self, part: Part) -> Option<bool> {
-        match part {
-            Part::Orphans => Some(!self.orphans.is_empty()),
-            Part::Cache => Some(!self.cache.is_empty()),
-            Part::Aur => Some(!self.aur.is_empty()),
+        match self.holds(part) {
+            Holds::Removed(list) => Some(!list.is_empty()),
             _ => self.bytes(part).map(|b| b > 0),
         }
     }
 
     pub fn engine(&self, part: Part) -> Option<&Engine> {
-        match part {
-            Part::Docker => self.docker.as_ref(),
-            Part::Podman => self.podman.as_ref(),
+        match self.holds(part) {
+            Holds::Engine(engine) => engine,
             _ => None,
         }
     }
 
     /// Whether a part can be cleaned up now: an engine that runs, asked or not.
     pub fn ready(&self, part: Part) -> bool {
-        match part {
-            Part::Docker | Part::Podman => {
-                matches!(
-                    self.engine(part),
-                    Some(Engine::Ready { .. } | Engine::Denied)
-                )
-            }
+        match self.holds(part) {
+            Holds::Engine(engine) => matches!(engine, Some(Engine::Ready { .. } | Engine::Denied)),
             _ => true,
         }
     }
@@ -274,4 +282,66 @@ fn decimal_size(s: &str) -> Option<u64> {
         .iter()
         .position(|u| *u == &s[at..])?;
     Some((value * 1000f64.powi(power as i32)).round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_tells_of_each_part_what_it_frees_and_whether_it_can_go() {
+        let sized = |bytes| {
+            let name = String::from("a");
+            vec![Removed { name, bytes }]
+        };
+        let ready = |bytes| {
+            let unused = Vec::new();
+            Some(Engine::Ready { unused, bytes })
+        };
+        let told = |plan: &Plan| Part::ALL.map(|p| (plan.bytes(p), plan.any(p), plan.ready(p)));
+        let plan = Plan {
+            orphans: sized(0),
+            cache: sized(5),
+            aur: Vec::new(),
+            docker: ready(Some(7)),
+            podman: Some(Engine::Denied),
+        };
+        assert_eq!(
+            told(&plan),
+            [
+                (Some(0), Some(true), true),
+                (Some(5), Some(true), true),
+                (Some(0), Some(false), true),
+                (None, None, true),
+                (Some(7), Some(true), true),
+                (None, None, true),
+            ]
+        );
+        assert_eq!(plan.frees(|_| true), 12);
+        assert_eq!(plan.frees(|part| part != Part::Docker), 5);
+        let engines = |plan: &Plan| Part::ALL.map(|p| plan.engine(p).cloned());
+        let (docker, podman) = (plan.docker.clone(), plan.podman.clone());
+        assert_eq!(engines(&plan), [None, None, None, None, docker, podman]);
+
+        let plan = Plan {
+            docker: Some(Engine::Stopped),
+            podman: ready(None),
+            ..Plan::default()
+        };
+        assert_eq!(told(&plan)[4..], [(None, None, false), (None, None, true)]);
+        let plan = Plan {
+            docker: ready(Some(0)),
+            podman: Some(Engine::Failed),
+            ..Plan::default()
+        };
+        assert_eq!(
+            told(&plan)[4..],
+            [(Some(0), Some(false), true), (None, None, false)]
+        );
+        // An engine that is not installed is none to clean up.
+        assert_eq!(
+            told(&Plan::default())[4..],
+            [(None, None, false), (None, None, false)]
+        );
+    }
 }

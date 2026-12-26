@@ -20,6 +20,8 @@ pub static AREA: Area = Area {
             },
             Operation {
                 confirm: Some("Restart now?\nUnsaved work is lost.\n"),
+                // A restart that begins ends the session, and one that does not changed nothing.
+                changes: &[],
                 ..Operation::new("reboot", "Restarting", reboot)
             },
             Operation::new("errors", "Reading the system log", errors),
@@ -96,16 +98,9 @@ fn reboot(cx: &mut Cx, _: &[String]) -> Result {
     cx.cmd("systemctl", ["reboot"]).run()
 }
 
-/// The errors of this boot, newest last, the system journal readable for wheel. Without --all
-/// a message over 4 KiB, such as a stack trace, comes as null.
+/// The errors of this boot, newest last, the system journal readable for wheel.
 fn errors(cx: &mut Cx, _: &[String]) -> Result {
-    let args = [
-        "--boot",
-        "--priority=3",
-        "--lines=500",
-        "--output=json",
-        "--all",
-        "--no-pager",
-    ];
+    let args = ["--boot", "--priority=3", "--lines=500"];
+    let args = args.iter().chain(&journal::FORMAT);
     ERRORS.tell(&journal::parse(&cx.cmd("journalctl", args).out()?))
 }

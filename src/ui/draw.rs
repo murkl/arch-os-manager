@@ -20,17 +20,6 @@ pub fn width(s: &str) -> usize {
     symbols(s).map(|(_, columns)| columns).sum()
 }
 
-/// `width` on a text itself.
-trait Columns {
-    fn width(&self) -> usize;
-}
-
-impl Columns for str {
-    fn width(&self) -> usize {
-        width(self)
-    }
-}
-
 /// The bytes of the symbols that fit in `room` columns, one after the other.
 fn fitting<'a>(symbols: impl Iterator<Item = (&'a str, usize)>, room: usize) -> usize {
     let mut used = 0;
@@ -46,27 +35,27 @@ fn fitting<'a>(symbols: impl Iterator<Item = (&'a str, usize)>, room: usize) -> 
 
 /// Cut to `max` columns at the end, marked.
 pub fn cut(s: &str, max: usize, mark: &str) -> String {
-    if s.width() <= max {
+    if width(s) <= max {
         return s.to_string();
     }
-    let kept = fitting(symbols(s), max.saturating_sub(mark.width()));
-    s[..kept].to_string() + if max >= mark.width() { mark } else { "" }
+    let kept = fitting(symbols(s), max.saturating_sub(width(mark)));
+    s[..kept].to_string() + if max >= width(mark) { mark } else { "" }
 }
 
 /// Cut at the front, where a path says least.
 pub fn cut_front(s: &str, max: usize, mark: &str) -> String {
-    if s.width() <= max {
+    if width(s) <= max {
         return s.to_string();
     }
-    let kept = fitting(symbols(s).rev(), max.saturating_sub(mark.width()));
-    let mark = if max >= mark.width() { mark } else { "" };
+    let kept = fitting(symbols(s).rev(), max.saturating_sub(width(mark)));
+    let mark = if max >= width(mark) { mark } else { "" };
     mark.to_string() + &s[s.len() - kept..]
 }
 
 /// As many whole `pieces` as fit in `max` columns, joined by `sep`, those left out as `mark`.
 pub fn fit(pieces: &[String], sep: &str, max: usize, mark: &str) -> String {
     let all = pieces.join(sep);
-    if all.width() <= max {
+    if width(&all) <= max {
         return all;
     }
     let mut kept = String::new();
@@ -75,7 +64,7 @@ pub fn fit(pieces: &[String], sep: &str, max: usize, mark: &str) -> String {
             true => piece.clone(),
             false => format!("{kept}{sep}{piece}"),
         };
-        if next.width() + sep.width() + mark.width() > max {
+        if width(&next) + width(sep) + width(mark) > max {
             break;
         }
         kept = next;
@@ -105,15 +94,15 @@ pub fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, max: u16, style: Cell) -> 
 
 /// Word wrap. A word wider than the line is broken after its last `/` that fits, else its last
 /// `-`, as paths and links read.
-pub fn wrap(s: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
+pub fn wrap(s: &str, room: usize) -> Vec<String> {
+    let room = room.max(1);
     let mut lines = Vec::new();
     for para in s.split('\n') {
         let mut line = String::new();
         for word in para.split_whitespace() {
             let mut word = word.to_string();
-            while word.width() > width {
-                let mut head: String = cut(&word, width, "");
+            while width(&word) > room {
+                let mut head: String = cut(&word, room, "");
                 let at = head.rfind('/').or_else(|| head.rfind('-'));
                 if let Some(at) = at.filter(|&at| at > 0) {
                     head.truncate(at + 1);
@@ -129,7 +118,7 @@ pub fn wrap(s: &str, width: usize) -> Vec<String> {
             }
             if line.is_empty() {
                 line = word;
-            } else if line.width() + 1 + word.width() <= width {
+            } else if width(&line) + 1 + width(&word) <= room {
                 line.push(' ');
                 line.push_str(&word);
             } else {
@@ -168,7 +157,7 @@ pub(super) fn geometry(area: Rect) -> Option<(u16, u16, u16, u16)> {
 pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
     let s = &ctx.style;
     buf.set_style(area, s.base());
-    let Some((x, width, top, bottom)) = geometry(area) else {
+    let Some((x, w, top, bottom)) = geometry(area) else {
         return area;
     };
 
@@ -199,24 +188,21 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
             },
         ));
     }
-    let full: usize = parts.iter().map(|(t, _)| t.width()).sum();
+    let full: usize = parts.iter().map(|(t, _)| width(t)).sum();
     let right = |host: &str| {
         [busy, host]
             .iter()
             .filter(|t| !t.is_empty())
-            .map(|t| t.width() + 1)
+            .map(|t| width(t) + 1)
             .sum::<usize>()
             + 2
     };
     // Short of room the machine's name goes first: it says less than where we are.
-    if full + right(&host) > width as usize {
+    if full + right(&host) > w as usize {
         host.clear();
     }
-    let room = (width as usize).saturating_sub(right(&host));
-    let fixed: usize = parts[..parts.len() - 1]
-        .iter()
-        .map(|(t, _)| t.width())
-        .sum();
+    let room = (w as usize).saturating_sub(right(&host));
+    let fixed: usize = parts[..parts.len() - 1].iter().map(|(t, _)| width(t)).sum();
     if full > room && fixed + 4 <= room {
         // A long title, such as a news item's, is cut at its end: its start says what it is.
         let last = parts.len() - 1;
@@ -224,11 +210,11 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
     } else if full > room {
         // Narrower still, whole parts go from the front, where the path says least.
         let mark = (format!("{}{sep}", s.glyphs.ellipsis), s.tone(Tone::Muted));
-        let width_of = |p: &[(String, Cell)]| p.iter().map(|(t, _)| t.width()).sum::<usize>();
+        let width_of = |p: &[(String, Cell)]| p.iter().map(|(t, _)| width(t)).sum::<usize>();
         let last = parts.len() - 1;
         let from = (2..last)
             .step_by(2)
-            .find(|&i| mark.0.width() + width_of(&parts[i..]) <= room)
+            .find(|&i| width(&mark.0) + width_of(&parts[i..]) <= room)
             .unwrap_or(last);
         let mut kept = vec![mark];
         kept.extend(parts.split_off(from));
@@ -239,38 +225,31 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
     }
     let mut cx = x;
     for (text, style) in &parts {
-        cx = put(buf, cx, top, text, (x + width).saturating_sub(cx), *style);
+        cx = put(buf, cx, top, text, (x + w).saturating_sub(cx), *style);
     }
-    let mut rx = x + width;
+    let mut rx = x + w;
     if !host.is_empty() {
-        rx -= host.width() as u16;
+        rx -= width(&host) as u16;
         put(
             buf,
             rx,
             top,
             &host,
-            host.width() as u16,
+            width(&host) as u16,
             s.tone(Tone::Muted),
         );
         rx -= 1;
     }
     if !busy.is_empty() {
-        rx -= busy.width() as u16;
-        put(
-            buf,
-            rx,
-            top,
-            busy,
-            busy.width() as u16,
-            s.tone(Tone::Accent),
-        );
+        rx -= width(busy) as u16;
+        put(buf, rx, top, busy, width(busy) as u16, s.tone(Tone::Accent));
     }
     put(
         buf,
         x,
         top + 1,
-        &s.glyphs.rule.repeat(width as usize),
-        width,
+        &s.glyphs.rule.repeat(w as usize),
+        w,
         s.tone(Tone::Muted),
     );
 
@@ -279,7 +258,7 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
     Rect::new(
         x,
         content_top,
-        width,
+        w,
         content_bottom.saturating_sub(content_top),
     )
 }
@@ -288,7 +267,7 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
 /// was copied. Drawn after the page, which knows its keys only once it has drawn.
 pub fn footer(area: Rect, buf: &mut Buffer, ctx: &Ctx, hints: &[(&'static str, Does)]) {
     let s = &ctx.style;
-    let Some((x, width, _, bottom)) = geometry(area) else {
+    let Some((x, w, _, bottom)) = geometry(area) else {
         return;
     };
     let copied = ctx.copied();
@@ -314,15 +293,15 @@ pub fn footer(area: Rect, buf: &mut Buffer, ctx: &Ctx, hints: &[(&'static str, D
         })
         .collect();
     let sep = format!(" {} ", s.glyphs.separator);
-    let room = (width as usize).saturating_sub(side.width() + 3);
+    let room = (w as usize).saturating_sub(width(&side) + 3);
     // Short of room the version goes first, then whole keys from the end.
-    let beside = copied || keys.join(&sep).width() <= room;
-    let max = if beside { room } else { width as usize };
+    let beside = copied || width(&keys.join(&sep)) <= room;
+    let max = if beside { room } else { w as usize };
     let shown = fit(&keys, &sep, max, s.glyphs.ellipsis);
-    put(buf, x, bottom, &shown, width, s.tone(Tone::Muted));
+    put(buf, x, bottom, &shown, w, s.tone(Tone::Muted));
     if beside {
-        let columns = side.width() as u16;
-        let from = (x + width).saturating_sub(columns);
+        let columns = width(&side) as u16;
+        let from = (x + w).saturating_sub(columns);
         put(buf, from, bottom, &side, columns, style);
     }
 }
@@ -421,7 +400,7 @@ pub fn card(area: Rect, buf: &mut Buffer, h: u16, ctx: &Ctx) -> Rect {
 /// Writes centred text, cut to the width.
 pub fn center(buf: &mut Buffer, area: Rect, y: u16, text: &str, style: Cell, mark: &str) {
     let text = cut(text, area.width as usize, mark);
-    let x = area.x + (area.width.saturating_sub(text.width() as u16)) / 2;
+    let x = area.x + (area.width.saturating_sub(width(&text) as u16)) / 2;
     put(buf, x, y, &text, area.width, style);
 }
 

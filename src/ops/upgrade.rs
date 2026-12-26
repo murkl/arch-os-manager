@@ -7,7 +7,7 @@ use std::thread::ScopedJoinHandle;
 use std::time::Duration;
 
 use super::exec::{OrFail, Scratch, arg, held, lock_path, say, temporary};
-use super::{Area, Cx, Lock, Op, Operation, Query, Result, aur, exit};
+use super::{Area, Cx, Lock, Op, Operation, Query, Result, UNREVIEWED, aur, exit};
 use crate::data::news::{self, Item};
 use crate::data::updates::{Pending, Source, Update};
 
@@ -24,7 +24,7 @@ pub static AREA: Area = Area {
             15,
             "Another package build running\nEverything else is up to date.\n",
         ),
-        (16, "AUR package not reviewed\nTry again.\n"),
+        (16, UNREVIEWED),
         (17, "Another update running\nWait until it finishes.\n"),
         (18, "AUR updates left out\nEverything else is up to date.\n"),
     ],

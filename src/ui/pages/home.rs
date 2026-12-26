@@ -3,11 +3,12 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::data::{ago, journal};
+use super::ago;
+use crate::data::journal;
 use crate::i18n::{t, tf, tn};
 use crate::target::{HOME, Target, all};
 use crate::ui::widgets::gauge;
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
 pub struct HomePage {
@@ -149,18 +150,14 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             (text, tone, false)
         }
         Target::News => match &s.news {
-            Loaded::Ready((items, offline)) => {
-                let read = ctx.state.news_read.as_deref().unwrap_or_default();
-                let unread = items.iter().filter(|i| !read.contains(&i.link)).count();
-                match (unread, offline) {
-                    (0, true) => (t("offline").into(), Tone::Muted, false),
-                    (0, false) => (String::new(), Tone::Muted, false),
-                    (n, _) => {
-                        let (text, tone) = target.attention(n);
-                        (text, tone, false)
-                    }
+            Loaded::Ready((_, offline)) => match (super::news::unread(ctx), offline) {
+                (0, true) => (t("offline").into(), Tone::Muted, false),
+                (0, false) => (String::new(), Tone::Muted, false),
+                (n, _) => {
+                    let (text, tone) = target.attention(n);
+                    (text, tone, false)
                 }
-            }
+            },
             Loaded::Loading => ctx.loading(),
             _ => (t("offline").into(), Tone::Muted, false),
         },
@@ -183,7 +180,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
         ),
         Target::Cleanup => state(
             &s.cleanup,
-            |plan| (super::cleanup::total(plan, ctx), Tone::Muted),
+            |(plan, _)| (super::cleanup::total(plan, ctx), Tone::Muted),
             ctx,
         ),
         Target::Pacnew => count(
@@ -260,11 +257,7 @@ impl Page for HomePage {
             let rows = self.rows(ctx);
             self.list.set(rows);
         }
-        match picked {
-            Picked::Open(target) => Flow::PushAll(target.open(ctx)),
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        picked.flow(|target| Flow::PushAll(target.open(ctx)))
     }
 
     fn typing(&self) -> bool {

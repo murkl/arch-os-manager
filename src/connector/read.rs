@@ -13,8 +13,8 @@ use super::{exceeded, invalid};
 use crate::data;
 use crate::i18n::{self, t};
 use crate::ops::features::{Features, Status};
-use crate::ops::{self, Op};
-use crate::run::{self, Failure, query_bytes};
+use crate::ops::{self, Op, Query};
+use crate::run::{self, Failure, query_bytes_up_to};
 use crate::settings::Settings;
 use crate::state::State;
 use crate::target::Target;
@@ -68,6 +68,9 @@ const BUILDS: &[Op] = &[
     ops::packages::INSTALL,
     ops::upgrade::RUN,
 ];
+
+/// The readings that are given the AUR helper and Flatpak.
+pub const SOURCED: &[Op] = &[ops::upgrade::AUR.op, ops::upgrade::LIST.op];
 
 /// The bytes all arguments may take, each with the one that ends it. The log names them, and Linux starts no program with one
 /// longer than this.
@@ -253,22 +256,29 @@ pub fn compact(settings: Settings) -> Settings {
 }
 
 /// The settings and the optional packages, for every operation from here on.
-pub fn setup() -> (Settings, Result<Features, Failure>) {
+fn setup() -> (Settings, Result<Features, Failure>) {
     let settings = settings();
     let features = run::features();
     run::configure(&settings, features.as_ref().ok());
     (settings, features)
 }
 
-pub fn read(op: Op, args: &[String]) -> Result<Value, Failure> {
+/// A reading a client asks for, with the settings as they are. Only one of `SOURCED` waits for
+/// a probe.
+pub fn asked(op: Op, args: &[String]) -> Result<Value, Failure> {
+    let settings = settings();
+    match SOURCED.contains(&op) {
+        true => run::configure_sources(&settings)?,
+        false => run::configure(&settings, None),
+    }
+    read(op, args)
+}
+
+fn read(op: Op, args: &[String]) -> Result<Value, Failure> {
     let shape = shape(op).ok_or_else(|| Failure::new(op, "not a reading"))?;
     let given: Vec<&str> = args.iter().map(String::as_str).collect();
-    let answer = query_bytes(op, &given)?;
-    let answer = match answer.len() > LARGEST {
-        true => Err(format!("more than {LARGEST} bytes")),
-        false => shape(&answer),
-    };
-    answer.map_err(|e| {
+    let answer = query_bytes_up_to(op, &given, LARGEST)?;
+    shape(&answer).map_err(|e| {
         crate::error!("{op}: {e}");
         Failure::new(op, e)
     })
@@ -305,29 +315,35 @@ pub fn elsewhere() -> Option<&'static str> {
 /// here. What could not be read is named instead of a guess.
 pub fn check(own: Option<&'static str>) -> Value {
     let (settings, features) = setup();
-    let mut unknown = serde_json::Map::new();
-    if let Err(f) = &features {
-        unknown.insert(f.op.to_string(), f.headline().into());
-    }
-    let mut read = |op: Op, args: &[&str]| {
-        if let Ok(features) = &features
-            && run::missing(op, features).is_some()
-        {
-            return Value::Null;
-        }
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        self::read(op, &args).unwrap_or_else(|f| {
-            unknown.insert(op.to_string(), f.headline().into());
-            Value::Null
-        })
+    let mut sources = Sources {
+        features: features.as_ref().ok(),
+        unknown: Default::default(),
     };
-    let reboot = read(ops::system::STATE.op, &[])["reboot"] == true;
-    let news = unread(&read(ops::upgrade::NEWS.op, &[]), State::load().news_read);
-    let services = ["system", "user"].map(|scope| read(ops::services::LIST.op, &[scope]));
-    let failed = services.iter().flat_map(|all| all.as_array());
-    let failed = failed.flatten().filter(|s| s["active"] == "failed").count();
-    let files = count(&read(ops::pacnew::LIST.op, &[]));
-    let firmware = count(&read(ops::firmware::LIST.op, &[]));
+    if let Err(f) = &features {
+        sources.fail(f);
+    }
+    let (mut state, mut news, mut files, mut firmware) = (Ok(None), Ok(None), Ok(None), Ok(None));
+    let mut services = [Ok(None), Ok(None)];
+    // A source may take its 120 s, so the check waits for the slowest of them alone. Their
+    // threads end with this one, which stays the one reading the engine counts.
+    std::thread::scope(|at_once| {
+        let sources = &sources;
+        at_once.spawn(|| state = sources.read(ops::system::STATE, &[]));
+        at_once.spawn(|| news = sources.read(ops::upgrade::NEWS, &[]));
+        for (scope, services) in ["system", "user"].into_iter().zip(&mut services) {
+            at_once.spawn(move || *services = sources.read(ops::services::LIST, &[scope]));
+        }
+        at_once.spawn(|| files = sources.read(ops::pacnew::LIST, &[]));
+        firmware = sources.read(ops::firmware::LIST, &[]);
+    });
+    let reboot = sources.known(state).is_some_and(|state| state.reboot);
+    let news = sources.known(news).unwrap_or_default();
+    let news = data::news::unread(&news, State::load().news_read.as_deref()).len();
+    let services = services.map(|read| sources.known(read));
+    let failed = services.iter().flatten().flatten();
+    let failed = failed.filter(|service| service.failed()).count();
+    let files = sources.known(files).map_or(0, |all| all.len());
+    let firmware = sources.known(firmware).map_or(0, |all| all.len());
     let notices: Vec<Value> = [
         (Target::Reboot, usize::from(reboot)),
         (Target::News, news),
@@ -343,31 +359,51 @@ pub fn check(own: Option<&'static str>) -> Value {
     // During an update the list is half of the truth, and without the optional packages known the
     // AUR and Flatpak would be missing from it.
     let updates = match running.is_none() && features.is_ok() {
-        true => read(ops::upgrade::LIST.op, &[]),
-        false => Value::Null,
+        true => sources.known(sources.read(ops::upgrade::LIST, &[])),
+        false => None,
     };
     json!({
-        "updates": updates["updates"],
-        "failed": updates["failed"],
+        "updates": updates.as_ref().map(|pending| &pending.updates),
+        "failed": updates.as_ref().map(|pending| &pending.failed),
         "running": running,
         "review": settings.aur_review.unwrap_or(true),
-        "unknown": unknown,
+        "unknown": sources.unknown,
         "notices": notices,
     })
 }
 
-fn count(list: &Value) -> usize {
-    list.as_array().map_or(0, Vec::len)
+/// What a source of the check answered: none where an optional package it needs is missing.
+type Answer<T> = Result<Option<T>, Failure>;
+
+/// What a check reads, by the optional packages there are.
+struct Sources<'a> {
+    features: Option<&'a Features>,
+    /// Each operation that could not be read, with the headline of why.
+    unknown: serde_json::Map<String, Value>,
 }
 
-/// The news not among those `read`. Before the first start only the newest counts, as in the
-/// interface.
-fn unread(news: &Value, read: Option<Vec<String>>) -> usize {
-    let Some(read) = read else {
-        return count(news).min(1);
-    };
-    let new = |item: &&Value| !read.iter().any(|link| item["link"] == link.as_str());
-    news.as_array().into_iter().flatten().filter(new).count()
+impl Sources<'_> {
+    fn read<T: DeserializeOwned>(&self, query: Query<T>, args: &[&str]) -> Answer<T> {
+        let missing = |features| run::missing(query.op, features).is_some();
+        if self.features.is_some_and(missing) {
+            return Ok(None);
+        }
+        run::query(query, args).map(Some)
+    }
+
+    /// The answer of a source, none also where it failed, which `unknown` then names. Taken in
+    /// the order of the sources, the later of two failures of one operation is the one named.
+    fn known<T>(&mut self, answer: Answer<T>) -> Option<T> {
+        answer.unwrap_or_else(|failure| {
+            self.fail(&failure);
+            None
+        })
+    }
+
+    fn fail(&mut self, failure: &Failure) {
+        let (op, why) = (failure.op.to_string(), failure.headline().into());
+        self.unknown.insert(op, why);
+    }
 }
 
 fn notice(target: Target, n: usize) -> Value {
@@ -378,7 +414,6 @@ fn notice(target: Target, n: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::Query;
 
     #[test]
     fn every_operation_is_a_reading_a_run_or_refused() {
@@ -440,11 +475,11 @@ mod tests {
         ));
         assert!(taken("/etc/passwd"));
         assert!(!taken("/usr/bin/no-such-file"));
-        let own = std::env::temp_dir().join(format!("sm-own-{}", std::process::id()));
-        std::fs::write(&own, "").unwrap();
+        let own = crate::files::testing::TestPath::new("own");
+        std::fs::write(&*own, "").unwrap();
         // The folder is open to everyone, whoever owns the file.
         assert!(!taken(&own.display().to_string()));
-        std::fs::remove_file(&own).unwrap();
+        std::fs::remove_file(&*own).unwrap();
         // So is the one with the link on the way to it, also where another link leads there.
         let moved = |path: &Path| match path.to_str()? {
             "/cache" => Some((0, 0o777, Some("home/u/pkgs".into()))),
@@ -455,9 +490,8 @@ mod tests {
         assert!(!only_root("/cache/foo".as_ref(), 8, &moved));
         let round = |_: &Path| Some((0, 0o777, Some("/a".into())));
         assert!(!only_root("/a".as_ref(), 8, &round));
-        std::os::unix::fs::symlink("/etc", &own).unwrap();
+        std::os::unix::fs::symlink("/etc", &*own).unwrap();
         assert!(!taken(&own.join("passwd").display().to_string()));
-        std::fs::remove_file(own).unwrap();
     }
 
     /// The answer to a reading, through the type its operation answers with.
@@ -604,13 +638,5 @@ mod tests {
         run::configure(&compact(chosen), None);
         assert!(!run::terminal());
         run::configure(&Settings::default(), None);
-    }
-
-    #[test]
-    fn unread_news_are_those_not_seen_and_one_before_the_first_start() {
-        let news = json!([{"link": "a"}, {"link": "b"}, {"link": "c"}]);
-        assert_eq!(unread(&news, Some(vec!["b".into()])), 2);
-        assert_eq!(unread(&news, None), 1);
-        assert_eq!(unread(&Value::Null, None), 0);
     }
 }

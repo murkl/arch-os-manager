@@ -60,7 +60,7 @@ fn an_interrupt_leaves_the_end_to_the_program_that_runs() {
 #[test]
 fn an_interrupt_leaves_the_renewal_of_the_time_stamp_running() {
     let mut renewal = std::process::Command::new(env!("CARGO_BIN_EXE_system-manager"))
-        .args(["sudo-renew", &std::process::id().to_string(), "60"])
+        .args(["sudo-renew", &std::process::id().to_string()])
         .stdin(std::process::Stdio::null())
         .spawn()
         .unwrap();

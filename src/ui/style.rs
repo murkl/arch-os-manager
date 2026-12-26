@@ -191,16 +191,4 @@ impl Style {
         let turns = super::beats(std::time::Instant::now(), super::BEAT) / 3;
         frames[turns as usize % frames.len()]
     }
-
-    /// The Arch Linux mark in the largest step that takes at most a third of `height` and fits
-    /// `width`, its blocks as `#` where the font has none.
-    pub fn logo(&self, width: u16, height: u16) -> Vec<String> {
-        super::logo::step(width, height)
-            .iter()
-            .map(|l| match self.glyphs.blocks {
-                true => l.to_string(),
-                false => l.replace(['▄', '█', '▀'], "#"),
-            })
-            .collect()
-    }
 }

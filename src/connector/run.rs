@@ -11,7 +11,7 @@ use dbus::arg::AppendAll;
 use dbus_crossroads::{Context, MethodErr};
 use serde_json::{Value, json};
 
-use super::read::{elsewhere, pins, runnable, setup};
+use super::read::{elsewhere, pins, runnable, settings};
 use super::{busy, disabled, error, exceeded, failed, invalid, stale};
 use crate::i18n::tf;
 use crate::ops::{self, Op};
@@ -577,8 +577,8 @@ fn ready(op: Op, mut args: Vec<String>) -> Result<Vec<String>, MethodErr> {
     if elsewhere().is_some() {
         return Err(busy());
     }
-    let (settings, features) = setup();
-    features.map_err(|f| failed(&f))?;
+    let settings = settings();
+    crate::run::configure_sources(&settings).map_err(|f| failed(&f))?;
     if op == ops::upgrade::RUN && args.is_empty() && settings.aur_review.unwrap_or(true) {
         args.push("--reviewed".into());
     }
@@ -738,11 +738,8 @@ fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::sync::MutexGuard;
     use std::sync::mpsc::{Receiver, sync_channel};
-    use std::sync::{Mutex, MutexGuard};
-
-    /// The password belongs to the whole process, so what holds one is tried alone.
-    static ALONE: Mutex<()> = Mutex::new(());
 
     /// An engine out of reach of the system, whose runs are scripts of the tests.
     struct Bench {
@@ -754,7 +751,7 @@ mod tests {
     /// With `check` in place of `system validate` while no password is held. Of those held only
     /// `right` is taken, and `barred` is of a user sudo turns away.
     fn bench(check: &'static str, script: &'static str) -> Bench {
-        let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let alone = sudo::alone();
         sudo::forget();
         let (tx, rx) = sync_channel(crate::run::QUEUE);
         let launch = Box::new(move |op: Op, _: &[String], sink| {
@@ -883,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_run_without_a_password_shows_its_steps_and_why_it_failed() {
-        let seen = std::env::temp_dir().join(format!("sm-seen-{}", std::process::id()));
+        let seen = crate::files::testing::TestPath::new("seen");
         let script = format!(
             "echo '{{\"Step\":\"packages\"}}' >&3
             echo '( 3/12) installing foo...'
@@ -900,9 +897,8 @@ mod tests {
         assert_eq!(view["item"], "foo");
         assert_eq!(name(b.engine.dismiss(run).unwrap_err()), "Busy");
         assert_eq!(name(b.engine.admits().unwrap_err()), "Busy");
-        std::fs::write(&seen, "").unwrap();
+        std::fs::write(&*seen, "").unwrap();
         let end = b.ends("failed");
-        std::fs::remove_file(&seen).unwrap();
         assert_eq!(end["headline"], "Another update running");
         assert_eq!(end["explanation"], "Wait until it finishes.");
         assert!(end["done"].is_null() && end["question"].is_null());

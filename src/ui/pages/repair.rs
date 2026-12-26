@@ -9,7 +9,7 @@ use crate::i18n::t;
 use crate::ops::{self, Op};
 
 use crate::ui::icon;
-use crate::ui::widgets::list::{List, Picked, Row};
+use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Page, Tone};
 
 /// A repair: its name, its icon, and when it helps and what it does.
@@ -76,13 +76,9 @@ impl Page for RepairPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.list.key(key) {
-            Picked::Open(i) => {
-                let r = &self.repairs[i];
-                Flow::Push(start(Job::new(r.op, Vec::new()).named(r.name), ctx))
-            }
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.list.key(key).flow(|i| {
+            let r = &self.repairs[i];
+            Flow::Push(start(Job::new(r.op, Vec::new()).named(r.name), ctx))
+        })
     }
 }

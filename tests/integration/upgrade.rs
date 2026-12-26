@@ -325,12 +325,7 @@ fn the_news_come_from_the_feed() {
     sandbox.stand_in("curl", "echo partial; exit 22");
     let offline = sandbox.op("upgrade news", &[]);
     assert_eq!(offline.events, NONE);
-    assert_eq!(
-        offline.calls,
-        [
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 https://archlinux.org/feeds/news/"
-        ]
-    );
+    assert_eq!(offline.calls, [&*fetched]);
     assert_eq!((offline.code, &*offline.out), (Some(14), ""));
     assert_eq!(offline.events.len(), 0, "{:?}", offline.events);
     // An answer that is no feed, as a captive portal gives, is none.
@@ -446,7 +441,7 @@ fn a_second_update_ends_before_pacman() {
     assert_eq!(
         query.calls,
         [
-            "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60 https://archlinux.org/feeds/news/",
+            &*format!("{FETCH} https://archlinux.org/feeds/news/"),
             "no update runs"
         ]
     );

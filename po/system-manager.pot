@@ -23,16 +23,6 @@ msgstr ""
 msgid "No answer within {n} minutes"
 msgstr ""
 
-msgid "today"
-msgstr ""
-
-msgid "yesterday"
-msgstr ""
-
-#, python-brace-format
-msgid "{n} days ago"
-msgstr ""
-
 #, python-brace-format
 msgid "{n} update available."
 msgid_plural "{n} updates available."
@@ -512,6 +502,16 @@ msgid "Discard changes?"
 msgstr ""
 
 msgid "Save"
+msgstr ""
+
+msgid "today"
+msgstr ""
+
+msgid "yesterday"
+msgstr ""
+
+#, python-brace-format
+msgid "{n} days ago"
 msgstr ""
 
 msgid "Offline. Showing the cache."

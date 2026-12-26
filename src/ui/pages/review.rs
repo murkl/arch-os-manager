@@ -1,5 +1,7 @@
 //! The files an AUR build runs, in full and in colour, and yes or no to building them.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -94,11 +96,15 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
         unmet.extend(found.iter().cloned());
         Ok(found)
     })?;
+    let named = bases_of(&found);
+    let read = |(name, version): &(String, String)| {
+        let out = query_bytes(ops::packages::PKGBUILD, &[name])?;
+        base(name.clone(), version.clone(), &out)
+    };
     let mut bases = Vec::new();
     let mut unreadable = Vec::new();
-    for (name, version) in bases_of(&found) {
-        let out = query_bytes(ops::packages::PKGBUILD, &[&name])?;
-        match base(name.clone(), version, &out)? {
+    for (read, (name, _)) in fetched(&named, read)?.into_iter().zip(named) {
+        match read {
             Ok(base) => bases.push(base),
             Err(file) => unreadable.push((name, file)),
         }
@@ -110,6 +116,42 @@ fn plan(builds: &Builds) -> Result<Plan, Failure> {
         left_out: Vec::new(),
     };
     reviewable(all, builds, &found, &unmet, &unreadable)
+}
+
+/// How many bases are read at once, each a clone the AUR serves.
+const AT_ONCE: usize = 4;
+
+/// What `fetch` reads of each of `named`, in their order, `AT_ONCE` at a time. After a failure
+/// no further one starts, and the failure told is the first in their order.
+fn fetched<T: Sync, R: Send>(
+    named: &[T],
+    fetch: impl Fn(&T) -> Result<R, Failure> + Sync,
+) -> Result<Vec<R>, Failure> {
+    let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let read = || {
+        let mut read = Vec::new();
+        while !failed.load(Ordering::SeqCst) {
+            let at = next.fetch_add(1, Ordering::SeqCst);
+            let Some(one) = named.get(at) else {
+                break;
+            };
+            let fetched = fetch(one);
+            failed.fetch_or(fetched.is_err(), Ordering::SeqCst);
+            read.push((at, fetched));
+        }
+        read
+    };
+    let mut read: Vec<(usize, Result<R, Failure>)> = std::thread::scope(|at_once| {
+        let readers = (0..AT_ONCE.min(named.len())).map(|_| at_once.spawn(read));
+        let readers: Vec<_> = readers.collect();
+        let read = readers.into_iter().flat_map(|reader| {
+            let read = reader.join();
+            read.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        read.collect()
+    });
+    read.sort_by_key(|(at, _)| *at);
+    read.into_iter().map(|(_, fetched)| fetched).collect()
 }
 
 /// The plan without what cannot be shown. An update leaves out such a package and those that need
@@ -624,9 +666,60 @@ mod tests {
     use crate::settings::Settings;
     use crate::state::State;
     use crate::ui::Msg;
+    use std::sync::atomic::Ordering::SeqCst;
     use std::sync::mpsc::{SyncSender, sync_channel};
+    use std::time::{Duration, Instant};
 
     const AREA: Rect = Rect::new(0, 0, 40, 20);
+
+    /// Waits until `met`, for as long as anything may take on a machine under load.
+    fn wait(met: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !met() && since.elapsed() < Duration::from_secs(20) {
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn bases_are_read_four_at_a_time_and_told_in_their_order() {
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let named: Vec<usize> = (0..10).collect();
+        let double = |at: &usize| {
+            most.fetch_max(running.fetch_add(1, SeqCst) + 1, SeqCst);
+            // The first ones end only once as many run as may.
+            wait(|| *at >= AT_ONCE || most.load(SeqCst) >= AT_ONCE);
+            running.fetch_sub(1, SeqCst);
+            Ok(at * 2)
+        };
+        let doubled: Vec<usize> = named.iter().map(|at| at * 2).collect();
+        assert_eq!(fetched(&named, double).unwrap(), doubled);
+        assert_eq!(most.load(SeqCst), AT_ONCE);
+        assert_eq!(fetched(&named[..0], double).unwrap(), [0; 0]);
+        assert_eq!(fetched(&named[..1], double).unwrap(), [0]);
+    }
+
+    #[test]
+    fn the_first_base_that_fails_is_told_and_no_further_one_is_read() {
+        let (started, ended) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let named: Vec<usize> = (0..200).collect();
+        let fails = |at: &usize| {
+            started.fetch_add(1, SeqCst);
+            // The second fails last of those that start together, the fourth first.
+            match at {
+                1 => wait(|| ended.load(SeqCst) >= AT_ONCE - 1),
+                0 | 2 => wait(|| ended.load(SeqCst) > 0),
+                3 => {}
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+            ended.fetch_add(1, SeqCst);
+            match at {
+                1 | 3 => Err(Failure::new(ops::packages::PKGBUILD, at.to_string())),
+                _ => Ok(()),
+            }
+        };
+        assert_eq!(fetched(&named, fails).unwrap_err().detail, "1");
+        assert!(started.load(SeqCst) < named.len());
+    }
 
     fn context(tx: SyncSender<Msg>, reloads: u64) -> Ctx {
         let (settings, state) = (Settings::default(), State::default());

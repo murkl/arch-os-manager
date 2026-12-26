@@ -5,6 +5,8 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use super::{PROGRAM, Sandbox, helper};
+
 /// The user `nobody` on Arch Linux.
 const NOBODY: u32 = 65534;
 
@@ -51,6 +53,27 @@ fn text(output: &[u8]) -> String {
     String::from_utf8_lossy(output).into_owned()
 }
 
+/// The loader of glibc. Only a build without optimisation names it, as it asks the loader for
+/// the values of a thread.
+const LOADER: &str = "ld-linux-x86-64.so.2";
+
+/// What `depends` of the package brings and nothing more, so no display library.
+#[test]
+fn the_binary_links_glibc_libgcc_and_dbus_alone() {
+    let read = Command::new("readelf")
+        .args(["--dynamic", "--wide", PROGRAM])
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap();
+    assert!(read.status.success(), "{}", text(&read.stderr));
+    let dynamic = text(&read.stdout);
+    let needed = dynamic.lines().filter(|line| line.contains("(NEEDED)"));
+    let named = needed.map(|line| line.split(['[', ']']).nth(1).unwrap_or(line));
+    let mut linked: Vec<&str> = named.filter(|library| *library != LOADER).collect();
+    linked.sort_unstable();
+    assert_eq!(linked, ["libc.so.6", "libdbus-1.so.3", "libgcc_s.so.1"]);
+}
+
 #[test]
 fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
     let home = Home::new("report");
@@ -89,6 +112,61 @@ fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
         assert!(report.contains(part), "{part}");
     }
     assert!(!report.contains("private words"));
+}
+
+#[test]
+fn a_check_probes_only_the_sources_of_updates() {
+    let sandbox = Sandbox::new("cli-check");
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    for there in ["flatpak", "fwupdmgr", "notify-send", "reflector", "vim"] {
+        sandbox.stand_in(there, "exit 0");
+    }
+    helper(&sandbox, "paru", "exit 9", "exit 0", "echo 'bar 1 -> 2'");
+    sandbox.stand_in("pacman", r#"echo "$3 1-1""#);
+    sandbox.stand_in("checkupdates", "echo 'linux 6.1 -> 6.2'");
+    let mut checked = sandbox.run(&[PROGRAM.to_string(), "check".to_string()], &[], "");
+    assert_eq!(
+        (checked.code, &*checked.out, &*checked.err),
+        (Some(0), "linux 6.1 -> 6.2\naur/bar 1 -> 2\n", "")
+    );
+    checked.calls.sort();
+    assert_eq!(
+        checked.calls,
+        [
+            "checkupdates ",
+            "flatpak --version",
+            "flatpak list --columns=application,arch,branch,active,name,version",
+            "flatpak remote-ls --updates --columns=application,arch,branch,commit,version",
+            "pacman -Q -- flatpak paru",
+            "paru --version",
+            "paru -Qua",
+            "timeout 10 flatpak --version",
+            "timeout 10 paru --version",
+        ]
+    );
+}
+
+#[test]
+fn an_argument_that_is_no_text_ends_as_an_unknown_one() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = Home::new("no-text");
+    let unknown = home.command(&["nothing"]).output().unwrap();
+    assert_eq!(unknown.status.code(), Some(64));
+    let told = text(&unknown.stderr).replace("nothing", "\u{fffd}");
+    for before in [&[][..], &["op", "system", "state"], &["sudo-renew"]] {
+        let mut command = home.command(before);
+        let no_text = command.arg(std::ffi::OsStr::from_bytes(b"\xff"));
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = no_text.output().unwrap();
+        assert_eq!(status.code(), Some(64), "{before:?}");
+        assert_eq!(
+            (text(&stdout), text(&stderr)),
+            (String::new(), told.clone())
+        );
+    }
 }
 
 #[test]

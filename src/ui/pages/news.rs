@@ -3,19 +3,23 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::data::news::{Block as Html, Item, blocks};
+use super::DetailPage;
+use crate::data::news::{self, Block as Html, Item, blocks};
 use crate::i18n::t;
 use crate::state::State;
 use crate::ui::icon;
-use crate::ui::widgets::detail::{Act, Block, Detail, loaded};
-use crate::ui::widgets::list::{Lead, List, Picked, Row};
+use crate::ui::widgets::detail::{Act, Block, loaded};
+use crate::ui::widgets::list::{Lead, List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
+/// The news not read yet, none while they are not loaded.
+fn new(ctx: &Ctx) -> Vec<&Item> {
+    let (loaded, read) = (ctx.shared.news.ready(), ctx.state.news_read.as_deref());
+    loaded.map_or_else(Vec::new, |(items, _)| news::unread(items, read))
+}
+
 pub fn unread(ctx: &Ctx) -> usize {
-    let read = ctx.state.news_read.as_deref().unwrap_or_default();
-    ctx.shared.news.ready().map_or(0, |(items, _)| {
-        items.iter().filter(|i| !read.contains(&i.link)).count()
-    })
+    new(ctx).len()
 }
 
 /// Remembers an item as read, or as new again, here at once and in state.yaml behind the
@@ -43,12 +47,7 @@ fn mark(ctx: &mut Ctx, link: &str, read: bool) {
 }
 
 fn is_read(ctx: &Ctx, link: &str) -> bool {
-    ctx.state
-        .news_read
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .any(|l| l == link)
+    !new(ctx).iter().any(|item| item.link == link)
 }
 
 pub struct NewsPage {
@@ -72,11 +71,11 @@ impl Page for NewsPage {
         let Some((items, offline)) = loaded(&ctx.shared.news, area, buf, ctx) else {
             return;
         };
-        let read = ctx.state.news_read.as_deref().unwrap_or_default();
+        let unread = new(ctx);
         let rows = items
             .iter()
             .map(|i| {
-                let new = !read.contains(&i.link);
+                let new = unread.iter().any(|new| new.link == i.link);
                 Row::new(i.link.clone(), i.title.clone())
                     .detail(i.date.clone(), Tone::Muted)
                     .dot(if new { Tone::Warn } else { Tone::Muted })
@@ -128,20 +127,16 @@ impl Page for NewsPage {
             }
             return Flow::Stay;
         }
-        match self.list.key(key) {
-            Picked::Open(link) => {
-                let Some((items, _)) = ctx.shared.news.ready() else {
-                    return Flow::Stay;
-                };
-                let Some(item) = items.iter().find(|i| i.link == link).cloned() else {
-                    return Flow::Stay;
-                };
-                let read = is_read(ctx, &link);
-                Flow::Push(Box::new(ArticlePage::new(item, read)))
-            }
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.list.key(key).flow(|link| {
+            let Some((items, _)) = ctx.shared.news.ready() else {
+                return Flow::Stay;
+            };
+            let Some(item) = items.iter().find(|i| i.link == link).cloned() else {
+                return Flow::Stay;
+            };
+            let read = is_read(ctx, &link);
+            Flow::Push(Box::new(article_page(item, read)))
+        })
     }
 
     fn typing(&self) -> bool {
@@ -153,75 +148,48 @@ impl Page for NewsPage {
     }
 }
 
-pub struct ArticlePage {
-    detail: Detail,
-}
-
-impl ArticlePage {
-    /// Reading changes nothing. The one action marks the item the other way and goes back.
-    pub fn new(item: Item, read: bool) -> ArticlePage {
-        let mut body = vec![
-            Block::Heading(item.title.clone()),
-            Block::Text(item.date.clone(), Tone::Muted),
-        ];
-        // The items of a list stand together. Everything else has a line around it.
-        let mut listing = false;
-        for b in blocks(&item.html) {
-            let listed = matches!(b, Html::Item(_));
-            if !(listed && listing) {
-                body.push(Block::Blank);
-            }
-            listing = listed;
-            match b {
-                Html::Para(text) => body.push(Block::Text(text, Tone::Normal)),
-                Html::Item(text) => body.push(Block::Note(Lead::Bullet, text, Tone::Normal)),
-                Html::Code(lines) => body.extend(lines.into_iter().enumerate().map(|(n, l)| {
-                    let lead = match n {
-                        0 => Lead::Icon(icon::COMMAND, Tone::Muted),
-                        _ => Lead::None,
-                    };
-                    Block::Note(lead, l, Tone::Accent)
-                })),
-            }
+/// Reading changes nothing. The one action marks the item the other way and goes back.
+fn article_page(item: Item, read: bool) -> DetailPage {
+    let mut body = vec![
+        Block::Heading(item.title.clone()),
+        Block::Text(item.date.clone(), Tone::Muted),
+    ];
+    // The items of a list stand together. Everything else has a line around it.
+    let mut listing = false;
+    for b in blocks(&item.html) {
+        let listed = matches!(b, Html::Item(_));
+        if !(listed && listing) {
+            body.push(Block::Blank);
         }
-        body.push(Block::Blank);
-        body.push(Block::Text(item.link.clone(), Tone::Muted));
-        let link = item.link;
-        let label = if read {
-            t("Mark as unread")
-        } else {
-            t("Mark as read")
-        };
-        let acts = vec![
-            Act::new(label, move |ctx: &mut Ctx| {
-                mark(ctx, &link, !read);
-                Flow::Pop
-            })
-            .icon(icon::NEWS)
-            .does(if read { Does::Unread } else { Does::Read }),
-        ];
-        let mut detail = Detail::default();
-        detail.set(body, acts);
-        // The title and the date stay while the text scrolls.
-        detail.pin_head();
-        ArticlePage { detail }
+        listing = listed;
+        match b {
+            Html::Para(text) => body.push(Block::Text(text, Tone::Normal)),
+            Html::Item(text) => body.push(Block::Note(Lead::Bullet, text, Tone::Normal)),
+            Html::Code(lines) => body.extend(lines.into_iter().enumerate().map(|(n, l)| {
+                let lead = match n {
+                    0 => Lead::Icon(icon::COMMAND, Tone::Muted),
+                    _ => Lead::None,
+                };
+                Block::Note(lead, l, Tone::Accent)
+            })),
+        }
     }
-}
-
-impl Page for ArticlePage {
-    fn title(&self) -> String {
-        t("Article").into()
-    }
-
-    fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        self.detail.draw(area, buf, ctx);
-    }
-
-    fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        self.detail.hints()
-    }
-
-    fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        self.detail.key(key, ctx)
-    }
+    body.push(Block::Blank);
+    body.push(Block::Text(item.link.clone(), Tone::Muted));
+    let link = item.link;
+    let label = if read {
+        t("Mark as unread")
+    } else {
+        t("Mark as read")
+    };
+    let acts = vec![
+        Act::new(label, move |ctx: &mut Ctx| {
+            mark(ctx, &link, !read);
+            Flow::Pop
+        })
+        .icon(icon::NEWS)
+        .does(if read { Does::Unread } else { Does::Read }),
+    ];
+    // The title and the date stay while the text scrolls.
+    DetailPage::new(t("Article"), body, acts).pin_head()
 }

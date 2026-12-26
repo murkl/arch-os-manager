@@ -1,6 +1,7 @@
 //! The command line: the interface, or a command for installers, scripts, timers, bug reports and
 //! other programs.
 
+use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -8,7 +9,6 @@ use std::time::Duration;
 use crate::data::updates::{self, Pending, Source};
 use crate::i18n;
 use crate::ops;
-use crate::ops::features::Features;
 use crate::run::{self, Failure, query, query_bytes_within};
 use crate::settings::Settings;
 use crate::target::{PAGES, Target, commands};
@@ -36,20 +36,30 @@ fn say(answer: &str, code: ExitCode) -> ExitCode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Command {
+    Init,
+    Connector,
+    Check,
+    Notify,
+    Report,
+}
+
 #[derive(Debug, PartialEq)]
 enum Ask {
     Help,
     Version,
+    /// Without a command the interface.
     Start {
         window: bool,
         target: Option<Target>,
-        command: Option<&'static str>,
+        command: Option<Command>,
         only_new: bool,
     },
 }
 
 /// The arguments after the program's name, or why they ask for nothing it does.
-fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
+fn parse(args: &[String]) -> Result<Ask, String> {
     let (mut window, mut target, mut command, mut only_new) = (false, None, None, false);
     for arg in args {
         match arg.as_str() {
@@ -57,18 +67,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
             "-V" | "--version" => return Ok(Ask::Version),
             "-w" | "--window" => window = true,
             "--new" => only_new = true,
-            "init" => command = Some("init"),
-            "connector" => command = Some("connector"),
-            "check" => command = Some("check"),
-            "notify" => command = Some("notify"),
-            "report" => command = Some("report"),
+            "init" => command = Some(Command::Init),
+            "connector" => command = Some(Command::Connector),
+            "check" => command = Some(Command::Check),
+            "notify" => command = Some(Command::Notify),
+            "report" => command = Some(Command::Report),
             page => match PAGES.into_iter().find(|known| known.id() == page) {
                 Some(known) => target = Some(known),
                 None => return Err(format!("unknown argument {page}")),
             },
         }
     }
-    if only_new && command != Some("notify") {
+    if only_new && command != Some(Command::Notify) {
         return Err("--new goes with notify".into());
     }
     Ok(Ask::Start {
@@ -79,6 +89,12 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Ask, String> {
     })
 }
 
+/// Says why the arguments ask for nothing the program does, and what it does.
+fn refuse(why: &str) -> ExitCode {
+    eprint!("system-manager: {why}\n\n{}", help());
+    ExitCode::from(64)
+}
+
 pub fn main() -> ExitCode {
     // An AUR helper runs the program under this name in place of makepkg, where a review came
     // with the build.
@@ -87,7 +103,13 @@ pub fn main() -> ExitCode {
     if std::path::Path::new(&name).file_name() == Some("makepkg".as_ref()) {
         return crate::ops::makepkg(&words.collect::<Vec<_>>());
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = match words
+        .map(OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(args) => args,
+        Err(word) => return refuse(&format!("unknown argument {}", word.display())),
+    };
     // What the program starts itself, never a person's command: an operation, and the renewal
     // an operation starts for a run.
     if let [command, operation @ ..] = args.as_slice()
@@ -95,13 +117,13 @@ pub fn main() -> ExitCode {
     {
         return crate::ops::main(operation);
     }
-    if let [command, parent, every] = args.as_slice()
+    if let [command, parent] = args.as_slice()
         && command == "sudo-renew"
-        && let (Ok(parent), Ok(every)) = (parent.parse(), every.parse())
+        && let Ok(parent) = parent.parse()
     {
-        return run::sudo::renew(parent, Duration::from_secs(every));
+        return run::sudo::renew(parent);
     }
-    let (window, target, command, only_new) = match parse(args) {
+    let (window, target, command, only_new) = match parse(&args) {
         Ok(Ask::Help) => return say(&help(), ExitCode::SUCCESS),
         Ok(Ask::Version) => {
             let version = format!("system-manager {}\n", crate::version());
@@ -113,10 +135,7 @@ pub fn main() -> ExitCode {
             command,
             only_new,
         }) => (window, target, command, only_new),
-        Err(why) => {
-            eprint!("system-manager: {why}\n\n{}", help());
-            return ExitCode::from(64);
-        }
+        Err(why) => return refuse(&why),
     };
     if rustix::process::geteuid().is_root() && refuses_root(command) {
         eprintln!("system-manager: runs as the user and asks for the password itself");
@@ -142,23 +161,19 @@ pub fn main() -> ExitCode {
     if let Err(e) = crate::paths::program() {
         crate::warn!("no path of this program: {e}");
     }
-    crate::info!(
-        "start {} {:?}",
-        crate::version(),
-        std::env::args().skip(1).collect::<Vec<_>>()
-    );
+    crate::info!("start {} {args:?}", crate::version());
     crate::info!("{}", environment());
     // The connector sees its run to the end first.
-    if command.is_some_and(|command| command != "connector") {
+    if command.is_some_and(|command| command != Command::Connector) {
         end_on_signals();
     }
     let code = match command {
-        Some("init") => init(),
-        Some("connector") => crate::connector::run(),
-        Some("check") => check(),
-        Some("notify") => notify(only_new),
-        Some("report") => report(),
-        _ => {
+        Some(Command::Init) => init(),
+        Some(Command::Connector) => crate::connector::run(),
+        Some(Command::Check) => check(),
+        Some(Command::Notify) => notify(only_new),
+        Some(Command::Report) => report(),
+        None => {
             let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let result = if window || !terminal {
                 crate::ui::window::run(target)
@@ -192,8 +207,8 @@ pub fn main() -> ExitCode {
     code
 }
 
-/// Ends a command as the signal does, once the texts it wrote out are gone. All but the
-/// interrupt end the interface too.
+/// Ends a command as the signal does, once the texts it wrote out are gone. The interface ends
+/// in order on each of them.
 fn end_on_signals() {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_else(|e| {
@@ -220,17 +235,15 @@ const WRITES: Duration = Duration::from_secs(10);
 
 /// Whether a command refuses root: makepkg does, and the files it writes would be root's in the
 /// user's home. Only reading the updates is the same for root.
-fn refuses_root(command: Option<&str>) -> bool {
-    command != Some("check")
+fn refuses_root(command: Option<Command>) -> bool {
+    command != Some(Command::Check)
 }
 
-/// The settings in force and the optional packages there, as a start of the interface reads them.
-fn setup() -> Result<(Settings, Features), Failure> {
+/// The settings in force, in their language, as a start of the interface reads them.
+fn settings() -> Settings {
     let (settings, _) = Settings::load();
     i18n::set(settings.language());
-    let features = run::features()?;
-    run::configure(&settings, Some(&features));
-    Ok((settings, features))
+    settings
 }
 
 /// What a bug may depend on besides the version, a line each for the system and the settings.
@@ -280,8 +293,11 @@ fn report() -> ExitCode {
 }
 
 fn init() -> ExitCode {
-    let applied =
-        setup().and_then(|(settings, features)| crate::integration::apply(&settings, &features));
+    let settings = settings();
+    let applied = run::features().and_then(|features| {
+        run::configure(&settings, Some(&features));
+        crate::integration::apply(&settings, &features)
+    });
     match applied {
         Ok(a) => {
             let on = |b: bool| if b { "on" } else { "off" };
@@ -305,10 +321,8 @@ const UPGRADE: Duration = Duration::from_secs(60 * 60);
 
 /// The pending updates, with the AUR helper the settings choose, once an upgrade of this user has
 /// ended.
-fn pending(features: &Features) -> Result<Pending, Failure> {
-    if let Some(p) = run::missing(ops::upgrade::LIST.op, features) {
-        return Err(Failure::new(ops::upgrade::LIST.op, format!("needs {p}")));
-    }
+fn pending(settings: &Settings) -> Result<Pending, Failure> {
+    run::configure_sources(settings)?;
     // The query outlasts the operation's own wait, which says why it gave up.
     let wait = UPGRADE.as_secs().to_string();
     query_bytes_within(
@@ -320,7 +334,7 @@ fn pending(features: &Features) -> Result<Pending, Failure> {
 }
 
 fn check() -> ExitCode {
-    match setup().and_then(|(_, features)| pending(&features)) {
+    match pending(&settings()) {
         Ok(p) => {
             let code = match (p.updates.is_empty(), p.failed.is_empty()) {
                 (false, _) => ExitCode::SUCCESS,
@@ -346,11 +360,11 @@ fn check() -> ExitCode {
 }
 
 fn notify(only_new: bool) -> ExitCode {
-    let read = setup().and_then(|(settings, features)| Ok((settings, pending(&features)?)));
+    let settings = settings();
+    let read = pending(&settings);
     let page = crate::ui::window::can_open().then(|| Target::Upgrade.id());
-    let shown = read.and_then(|(settings, pending)| {
-        crate::integration::notify(&settings, pending, only_new, page)
-    });
+    let shown =
+        read.and_then(|pending| crate::integration::notify(&settings, pending, only_new, page));
     match shown {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {

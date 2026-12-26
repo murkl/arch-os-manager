@@ -1,19 +1,24 @@
 //! The interface in the terminal it was started from.
 
+use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use ratatui::Terminal;
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
+use ratatui::buffer::Cell;
 use ratatui::crossterm::Command;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
+use ratatui::layout::{Position, Size};
 
 use crate::target::Target;
 use crate::ui::{App, FRAME, Key, Msg};
 
-pub fn run(start: Option<Target>) -> std::io::Result<()> {
+pub fn run(start: Option<Target>) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(crate::run::QUEUE);
     let console = std::env::var("TERM").is_ok_and(|t| t == "linux");
     let keys = tx.clone();
@@ -47,7 +52,10 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     });
     crate::ui::end_on_signals(tx.clone(), Arc::new(|| {}));
     let mut app = App::new(tx, Arc::new(|| {}), console, start);
-    let mut terminal = ratatui::init();
+    // A start that fails halfway has taken the terminal already.
+    let mut terminal = ratatui::try_init()
+        .and_then(|_| Terminal::new(Screen::new(CrosstermBackend::new(io::stdout()))))
+        .inspect_err(|_| ratatui::restore())?;
     send(EnableBracketedPaste);
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -99,7 +107,7 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     // A terminal that is gone fails every message to it, and an `eprintln!` that fails ends the
     // program before it has tidied up.
     if matches!(
-        rustix::termios::tcgetattr(std::io::stderr()),
+        rustix::termios::tcgetattr(io::stderr()),
         Err(rustix::io::Errno::IO)
     ) && let Ok(null) = std::fs::File::options().write(true).open("/dev/null")
     {
@@ -111,6 +119,79 @@ pub fn run(start: Option<Target>) -> std::io::Result<()> {
     result
 }
 
+/// The terminal ratatui draws into, spared what changes nothing: after an empty diff crossterm
+/// still resets the colours, and ratatui sets the cursor again with every frame.
+struct Screen<B> {
+    inner: B,
+    /// Whether the cursor shows, none before the first frame.
+    shown: Option<bool>,
+    /// Where the cursor stands, none once cells were written.
+    cursor: Option<Position>,
+}
+
+impl<B> Screen<B> {
+    fn new(inner: B) -> Screen<B> {
+        Screen {
+            inner,
+            shown: None,
+            cursor: None,
+        }
+    }
+}
+
+impl<B: Backend> Backend for Screen<B> {
+    type Error = B::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> Result<(), B::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let mut content = content.peekable();
+        if content.peek().is_none() {
+            return Ok(());
+        }
+        self.cursor = None;
+        self.inner.draw(content)
+    }
+    fn hide_cursor(&mut self) -> Result<(), B::Error> {
+        if self.shown.replace(false) == Some(false) {
+            return Ok(());
+        }
+        self.inner.hide_cursor()
+    }
+    fn show_cursor(&mut self) -> Result<(), B::Error> {
+        if self.shown.replace(true) == Some(true) {
+            return Ok(());
+        }
+        self.inner.show_cursor()
+    }
+    fn get_cursor_position(&mut self) -> Result<Position, B::Error> {
+        self.inner.get_cursor_position()
+    }
+    fn set_cursor_position<P: Into<Position>>(&mut self, at: P) -> Result<(), B::Error> {
+        let at = at.into();
+        if self.cursor.replace(at) == Some(at) {
+            return Ok(());
+        }
+        self.inner.set_cursor_position(at)
+    }
+    fn clear(&mut self) -> Result<(), B::Error> {
+        self.clear_region(ClearType::All)
+    }
+    fn clear_region(&mut self, region: ClearType) -> Result<(), B::Error> {
+        self.inner.clear_region(region)
+    }
+    fn size(&self) -> Result<Size, B::Error> {
+        self.inner.size()
+    }
+    fn window_size(&mut self) -> Result<WindowSize, B::Error> {
+        self.inner.window_size()
+    }
+    fn flush(&mut self) -> Result<(), B::Error> {
+        self.inner.flush()
+    }
+}
+
 /// Gives the terminal back what the interface took of it.
 fn release() {
     send(DisableMouseCapture);
@@ -118,7 +199,7 @@ fn release() {
 }
 
 fn send(command: impl Command) {
-    if let Err(e) = ratatui::crossterm::execute!(std::io::stdout(), command) {
+    if let Err(e) = ratatui::crossterm::execute!(io::stdout(), command) {
         crate::warn!("terminal mode: {e}");
     }
 }
@@ -159,4 +240,74 @@ fn key(k: KeyEvent) -> Option<Key> {
         KeyCode::End => Key::End,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+    use ratatui::{Frame, TerminalOptions, Viewport};
+
+    use super::*;
+
+    type Shows = (&'static str, Option<(u16, u16)>);
+
+    fn show(frame: &mut Frame, (text, cursor): Shows) {
+        frame.buffer_mut().set_string(0, 0, text, Style::default());
+        if let Some(at) = cursor {
+            frame.set_cursor_position(at);
+        }
+    }
+
+    /// What a terminal receives from the start through these frames to the end.
+    fn written(frames: &[Shows]) -> String {
+        let mut out = Vec::new();
+        let viewport = Viewport::Fixed(Rect::new(0, 0, 4, 1));
+        let screen = Screen::new(CrosstermBackend::new(&mut out));
+        let mut terminal = Terminal::with_options(screen, TerminalOptions { viewport }).unwrap();
+        for shows in frames {
+            terminal.draw(|frame| show(frame, *shows)).unwrap();
+        }
+        drop(terminal);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_frame_writes_only_what_it_changes() {
+        const RESET: &str = "\x1b[39m\x1b[49m\x1b[59m\x1b[0m";
+        const HIDE: &str = "\x1b[?25l";
+        const SHOW: &str = "\x1b[?25h";
+        let one = format!("\x1b[1;1Hone{RESET}{HIDE}");
+        // The end shows a cursor that is hidden.
+        assert_eq!(written(&[("one", None)]), format!("{one}{SHOW}"));
+        assert_eq!(written(&[("one", None); 3]), format!("{one}{SHOW}"));
+        // The cursor appears, stands, and moves.
+        let at = |x| ("one", Some((x, 0)));
+        let typed = format!("{one}{SHOW}\x1b[1;2H");
+        assert_eq!(written(&[("one", None), at(1), at(1)]), typed);
+        let moved = format!("{typed}\x1b[1;3H");
+        assert_eq!(written(&[("one", None), at(1), at(2), at(2)]), moved);
+        // Written cells take the cursor with them, so it goes back to where it stood.
+        let beside = format!("{typed}\x1b[1;3HE{RESET}\x1b[1;2H");
+        let over = ("onE", Some((1, 0)));
+        assert_eq!(written(&[("one", None), at(1), over, over]), beside);
+        // It disappears once.
+        let gone = [("one", None), at(1), ("one", None), ("one", None)];
+        assert_eq!(written(&gone), format!("{typed}{HIDE}{SHOW}"));
+    }
+
+    #[test]
+    fn a_resized_terminal_is_drawn_anew() {
+        let mut terminal = Terminal::new(Screen::new(TestBackend::new(4, 1))).unwrap();
+        for (left, shown) in [("xxx", "日 "), ("xxxxxx", "日本  ")] {
+            // Another size leaves neither the cells nor the cursor where they were.
+            terminal.backend_mut().inner = TestBackend::with_lines([left]);
+            let shows = ("日本", Some((2, 0)));
+            terminal.draw(|frame| show(frame, shows)).unwrap();
+            let inner = &terminal.backend().inner;
+            inner.assert_buffer_lines([shown]);
+            assert_eq!(inner.cursor_position(), Position::new(2, 0));
+        }
+    }
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use super::exec::{OrFail, say, tell};
-use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Result, exit};
+use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Reading, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
@@ -32,11 +32,14 @@ pub static AREA: Area = Area {
             Operation {
                 sudo: true,
                 confirm: Some("Recreate the keyring?\nKeys imported by hand are lost.\n"),
+                // The check for updates verifies the lists of a repository that signs them.
+                changes: &[Reading::Updates, Reading::Journal],
                 ..Operation::new("keyring", "Recreating the keyring", keyring)
             },
             Operation {
                 sudo: true,
                 steps: &[("check", "Checking the files")],
+                changes: &[Reading::Journal],
                 ..Operation::new("files", "Checking the files of every package", files)
             },
             Operation {

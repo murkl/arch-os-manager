@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::DetailPage;
 use super::review;
 use super::run::{Builds, Job, start};
-use crate::data::packages::{Found, day, escape_regex, field};
-use crate::data::versions::Versions;
+use crate::data::packages::{Found, Versions, day, escape_regex, field};
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
 use crate::ops;
@@ -338,7 +338,7 @@ impl Page for PackagesPage {
             Key::Esc | Key::Ctrl('c') => return Flow::Ignored,
             // What is marked opens whatever the list shows, also no row at all.
             Key::Enter if !self.list.marked.is_empty() => {
-                return Flow::Push(Box::new(MarkedPage::new(self.list.marked.clone())));
+                return Flow::Push(Box::new(marked_page(self.list.marked.clone())));
             }
             Key::Up
             | Key::Down
@@ -690,161 +690,138 @@ fn fact(body: &mut Vec<Block>, label: &str, value: Option<String>, tone: Tone) {
 }
 
 /// The marked search results: install what is not there, remove what is.
-struct MarkedPage {
-    detail: Detail,
-}
-
-impl MarkedPage {
-    fn new(marked: BTreeSet<Pick>) -> MarkedPage {
-        let mut repo = Vec::new();
-        let mut from_aur = Vec::new();
-        let mut local = Vec::new();
-        for pick in marked {
-            match pick {
-                Pick::Repo(r, name) => repo.push(format!("{r}/{name}")),
-                Pick::Aur(name) => from_aur.push(name),
-                Pick::Local(name) => local.push(name),
-            }
+fn marked_page(marked: BTreeSet<Pick>) -> DetailPage {
+    let mut repo = Vec::new();
+    let mut from_aur = Vec::new();
+    let mut local = Vec::new();
+    for pick in marked {
+        match pick {
+            Pick::Repo(r, name) => repo.push(format!("{r}/{name}")),
+            Pick::Aur(name) => from_aur.push(name),
+            Pick::Local(name) => local.push(name),
         }
-        let mut body = Vec::new();
-        let mut acts = Vec::new();
-        for (heading, list) in [
-            (t("Install"), [repo.clone(), from_aur.clone()].concat()),
-            (t("Remove"), local.clone()),
-        ] {
-            if !list.is_empty() {
-                body.push(Block::Heading(heading.to_string()));
-                for p in list {
-                    let name = p.rsplit('/').next().unwrap_or(&p).to_string();
-                    body.push(Block::Row(
-                        Lead::Icon(icon::PACKAGE, Tone::Muted),
-                        vec![(name, Tone::Normal)],
-                        Vec::new(),
-                    ));
+    }
+    let mut body = Vec::new();
+    let mut acts = Vec::new();
+    for (heading, list) in [
+        (t("Install"), [repo.clone(), from_aur.clone()].concat()),
+        (t("Remove"), local.clone()),
+    ] {
+        if !list.is_empty() {
+            body.push(Block::Heading(heading.to_string()));
+            for p in list {
+                let name = p.rsplit('/').next().unwrap_or(&p).to_string();
+                body.push(Block::Row(
+                    Lead::Icon(icon::PACKAGE, Tone::Muted),
+                    vec![(name, Tone::Normal)],
+                    Vec::new(),
+                ));
+            }
+            body.push(Block::Blank);
+        }
+    }
+    if !local.is_empty() && (!repo.is_empty() || !from_aur.is_empty()) {
+        let installs: Vec<&str> = repo
+            .iter()
+            .map(|p| p.rsplit('/').next().unwrap_or(p))
+            .chain(from_aur.iter().map(String::as_str))
+            .collect();
+        let label = tf(
+            "Install {n} and remove {m}",
+            &[("n", &installs.len()), ("m", &local.len())],
+        );
+        let text = tf(
+            "Install {install} and remove {remove}?\nRemoves with pacman -Rns.",
+            &[
+                ("install", &installs.join(", ")),
+                ("remove", &local.join(", ")),
+            ],
+        );
+        let args: Vec<String> = repo
+            .iter()
+            .map(|p| changed(REPO, p))
+            .chain(from_aur.iter().map(|p| changed(AUR, p)))
+            .chain(local.iter().map(|p| changed(OUT, p)))
+            .collect();
+        let helper = (!from_aur.is_empty() && run::aur().is_none())
+            .then(|| t("needs paru or yay").to_string());
+        let aur_names = from_aur.clone();
+        acts.push(
+            Act::new(label, move |ctx: &mut Ctx| {
+                let mut job = Job::new(ops::packages::CHANGE, args.clone())
+                    .confirm(text.clone())
+                    .named(t("Change"));
+                if !aur_names.is_empty() {
+                    job = job.builds(Builds::Named(aur_names.clone()));
                 }
-                body.push(Block::Blank);
-            }
-        }
-        if !local.is_empty() && (!repo.is_empty() || !from_aur.is_empty()) {
-            let installs: Vec<&str> = repo
-                .iter()
-                .map(|p| p.rsplit('/').next().unwrap_or(p))
-                .chain(from_aur.iter().map(String::as_str))
-                .collect();
-            let label = tf(
-                "Install {n} and remove {m}",
-                &[("n", &installs.len()), ("m", &local.len())],
-            );
-            let text = tf(
-                "Install {install} and remove {remove}?\nRemoves with pacman -Rns.",
-                &[
-                    ("install", &installs.join(", ")),
-                    ("remove", &local.join(", ")),
-                ],
-            );
-            let args: Vec<String> = repo
-                .iter()
-                .map(|p| changed(REPO, p))
-                .chain(from_aur.iter().map(|p| changed(AUR, p)))
-                .chain(local.iter().map(|p| changed(OUT, p)))
-                .collect();
-            let helper = (!from_aur.is_empty() && run::aur().is_none())
-                .then(|| t("needs paru or yay").to_string());
-            let aur_names = from_aur.clone();
-            acts.push(
-                Act::new(label, move |ctx: &mut Ctx| {
-                    let mut job = Job::new(ops::packages::CHANGE, args.clone())
-                        .confirm(text.clone())
-                        .named(t("Change"));
-                    if !aur_names.is_empty() {
-                        job = job.builds(Builds::Named(aur_names.clone()));
-                    }
-                    Flow::Push(start(job, ctx))
-                })
-                .icon(icon::INSTALL)
-                .unless(helper),
-            );
-        }
-        if !repo.is_empty() {
-            acts.push(
-                Act::new(
-                    tf("Install {n} from the repositories", &[("n", &repo.len())]),
-                    move |ctx: &mut Ctx| {
-                        Flow::Push(start(
-                            Job::new(
-                                ops::packages::INSTALL,
-                                [vec![REPO.to_string()], repo.clone()].concat(),
-                            )
-                            .named(t("Install")),
-                            ctx,
-                        ))
-                    },
-                )
-                .icon(icon::INSTALL),
-            );
-        }
-        if !from_aur.is_empty() {
-            let helper = run::aur()
-                .is_none()
-                .then(|| t("needs paru or yay").to_string());
-            acts.push(
-                Act::new(
-                    tf("Install {n} from the AUR", &[("n", &from_aur.len())]),
-                    move |ctx: &mut Ctx| {
-                        Flow::Push(start(
-                            Job::new(
-                                ops::packages::INSTALL,
-                                [vec![AUR.to_string()], from_aur.clone()].concat(),
-                            )
-                            .named(t("Install"))
-                            .builds(Builds::Named(from_aur.clone())),
-                            ctx,
-                        ))
-                    },
-                )
-                .icon(icon::INSTALL)
-                .unless(helper),
-            );
-        }
-        if !local.is_empty() {
-            acts.push(
-                Act::new(
-                    tf("Remove {n}", &[("n", &local.len())]),
-                    move |ctx: &mut Ctx| {
-                        let text = tf(
-                            "Remove {names}?\nRemoves with pacman -Rns.",
-                            &[("names", &local.join(", "))],
-                        );
-                        Flow::Push(start(
-                            Job::new(ops::packages::REMOVE, local.clone())
-                                .confirm(text)
-                                .named(t("Remove")),
-                            ctx,
-                        ))
-                    },
-                )
-                .icon(icon::REMOVE),
-            );
-        }
-        let mut detail = Detail::default();
-        detail.set(body, acts);
-        MarkedPage { detail }
+                Flow::Push(start(job, ctx))
+            })
+            .icon(icon::INSTALL)
+            .unless(helper),
+        );
     }
-}
-
-impl Page for MarkedPage {
-    fn title(&self) -> String {
-        t("Marked").into()
+    if !repo.is_empty() {
+        acts.push(
+            Act::new(
+                tf("Install {n} from the repositories", &[("n", &repo.len())]),
+                move |ctx: &mut Ctx| {
+                    Flow::Push(start(
+                        Job::new(
+                            ops::packages::INSTALL,
+                            [vec![REPO.to_string()], repo.clone()].concat(),
+                        )
+                        .named(t("Install")),
+                        ctx,
+                    ))
+                },
+            )
+            .icon(icon::INSTALL),
+        );
     }
-    fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        self.detail.draw(area, buf, ctx);
+    if !from_aur.is_empty() {
+        let helper = run::aur()
+            .is_none()
+            .then(|| t("needs paru or yay").to_string());
+        acts.push(
+            Act::new(
+                tf("Install {n} from the AUR", &[("n", &from_aur.len())]),
+                move |ctx: &mut Ctx| {
+                    Flow::Push(start(
+                        Job::new(
+                            ops::packages::INSTALL,
+                            [vec![AUR.to_string()], from_aur.clone()].concat(),
+                        )
+                        .named(t("Install"))
+                        .builds(Builds::Named(from_aur.clone())),
+                        ctx,
+                    ))
+                },
+            )
+            .icon(icon::INSTALL)
+            .unless(helper),
+        );
     }
-    fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        self.detail.hints()
+    if !local.is_empty() {
+        acts.push(
+            Act::new(
+                tf("Remove {n}", &[("n", &local.len())]),
+                move |ctx: &mut Ctx| {
+                    let text = tf(
+                        "Remove {names}?\nRemoves with pacman -Rns.",
+                        &[("names", &local.join(", "))],
+                    );
+                    Flow::Push(start(
+                        Job::new(ops::packages::REMOVE, local.clone())
+                            .confirm(text)
+                            .named(t("Remove")),
+                        ctx,
+                    ))
+                },
+            )
+            .icon(icon::REMOVE),
+        );
     }
-    fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        self.detail.key(key, ctx)
-    }
+    DetailPage::new(t("Marked"), body, acts)
 }
 
 /// The versions a package can go back to, newest first.
@@ -938,25 +915,21 @@ impl Page for VersionsPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        match self.list.key(key) {
-            Picked::Open(location) => {
-                let Some(version) = self.list.selected().map(|r| r.label.clone()) else {
-                    return Flow::Stay;
-                };
-                let text = tf(
-                    "Install {name} {version}?",
-                    &[("name", &self.name), ("version", &version)],
-                );
-                Flow::Push(start(
-                    Job::new(ops::packages::DOWNGRADE, vec![location])
-                        .confirm(text)
-                        .named(t("Install")),
-                    ctx,
-                ))
-            }
-            Picked::Used => Flow::Stay,
-            Picked::Ignored => Flow::Ignored,
-        }
+        self.list.key(key).flow(|location| {
+            let Some(version) = self.list.selected().map(|r| r.label.clone()) else {
+                return Flow::Stay;
+            };
+            let text = tf(
+                "Install {name} {version}?",
+                &[("name", &self.name), ("version", &version)],
+            );
+            Flow::Push(start(
+                Job::new(ops::packages::DOWNGRADE, vec![location])
+                    .confirm(text)
+                    .named(t("Install")),
+                ctx,
+            ))
+        })
     }
 
     fn done(&mut self, _: &mut Ctx) -> Flow {

@@ -1,7 +1,7 @@
 //! The connector: what the interface reads and runs, for any program on the session bus. One loop
 //! owns the run and answers, what takes long works on a thread of its own.
 
-mod read;
+pub mod read;
 mod run;
 
 use std::process::ExitCode;
@@ -146,8 +146,7 @@ fn describe(b: &mut IfaceBuilder<Engine>) -> Told {
             &operation, &args,
         ) {
             Ok(op) => engine(cr).read(ctx, move || {
-                read::setup().1.map_err(|f| failed(&f))?;
-                let data = read::read(op, &args).map_err(|f| failed(&f))?;
+                let data = read::asked(op, &args).map_err(|f| failed(&f))?;
                 Ok((variant(data),))
             }),
             Err(e) => {

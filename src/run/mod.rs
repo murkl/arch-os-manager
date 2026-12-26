@@ -13,7 +13,7 @@ pub mod sudo;
 pub use interactive::Run;
 pub use progress::{Phase, Progress};
 pub use prompt::Prompt;
-pub use query::{query, query_bytes, query_bytes_within, query_each};
+pub use query::{query, query_bytes, query_bytes_up_to, query_bytes_within, query_each};
 pub use session::{Event, QUEUE, running, wait};
 
 use std::os::fd::OwnedFd;
@@ -44,18 +44,33 @@ pub fn missing(op: Op, features: &Features) -> Option<&'static str> {
 }
 
 /// What the settings mean for an operation, and the optional packages once they are known. The one
-/// place that says so: the start, the probe and every switch in Settings call it.
+/// place that says so: the start, the probe and every change of the settings call it.
 pub fn configure(settings: &crate::settings::Settings, features: Option<&Features>) {
     let mut given = GIVEN.lock().unwrap();
     given.verbose = settings.terminal();
     given.unreviewed = !settings.aur_review.unwrap_or(true);
     if let Some(features) = features {
-        let helper = features.aur_helper(settings.aur_helper.as_deref());
-        given.aur = helper.unwrap_or_default().to_string();
+        sources(&mut given, settings, features);
         let tool = features.diff_tool(settings.diff_tool.as_deref());
         given.diff = tool.unwrap_or_default().to_string();
-        given.flatpak = features.flatpak(settings.flatpak.unwrap_or(true));
     }
+}
+
+/// The AUR helper and Flatpak as the settings choose them, where they are there.
+fn sources(given: &mut Given, settings: &crate::settings::Settings, features: &Features) {
+    let helper = features.aur_helper(settings.aur_helper.as_deref());
+    given.aur = helper.unwrap_or_default().to_string();
+    given.flatpak = features.flatpak(settings.flatpak.unwrap_or(true));
+}
+
+/// As `configure` for operations that take the AUR helper and Flatpak at most, with a probe of
+/// these alone. Its answer stays here, as every other package is unknown in it, not missing.
+pub fn configure_sources(settings: &crate::settings::Settings) -> Result<(), Failure> {
+    configure(settings, None);
+    let names: Vec<&str> = ops::features::sources().collect();
+    let probed = query(ops::features::PROBE, &names)?;
+    sources(&mut GIVEN.lock().unwrap(), settings, &probed);
+    Ok(())
 }
 
 /// What every operation is given.
@@ -79,7 +94,7 @@ static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 fn runtime(named: Option<std::ffi::OsString>) -> PathBuf {
     named
         .filter(|dir| !dir.is_empty())
-        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .map_or_else(ops::temporary, PathBuf::from)
 }
 
 /// The folder of this process for texts, made once and readable by this user only.
@@ -241,6 +256,17 @@ impl Failure {
 mod tests {
     use super::*;
     use crate::ops;
+
+    #[test]
+    fn the_texts_go_to_an_absolute_folder_whatever_is_set() {
+        for named in [None, Some("".into())] {
+            assert!(runtime(named).is_absolute());
+        }
+        assert_eq!(
+            runtime(Some("/run/user/1".into())),
+            Path::new("/run/user/1")
+        );
+    }
 
     #[test]
     fn classify_prefers_the_declared_error_then_hints_then_the_fail_line() {

@@ -4,13 +4,14 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
 
-use super::list::{Lead, List, Picked, Row, draw_row};
+use super::list::{Lead, List, Row, draw_row};
 use crate::i18n::t;
 use crate::ops::Op;
 use crate::run::Failure;
 use crate::ui::draw::{cut, put, scrollbar, waiting, width, wrap};
 use crate::ui::icon;
 use crate::ui::signs::{Span, push, visible};
+use crate::ui::style::Glyphs;
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Style, Tone};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,9 +95,11 @@ impl Act {
 
 #[derive(Default)]
 pub struct Detail {
-    pub body: Vec<Block>,
+    body: Vec<Block>,
     /// The leading blocks that stay while the rest scrolls.
     pinned: usize,
+    /// The body as last rendered, kept while a frame asks for the same.
+    lines: Option<Lines>,
     acts: Vec<Act>,
     list: List<usize>,
     scroll: usize,
@@ -107,7 +110,10 @@ pub struct Detail {
 
 impl Detail {
     pub fn set(&mut self, body: Vec<Block>, acts: Vec<Act>) {
-        self.body = body;
+        if self.body != body {
+            self.body = body;
+            self.lines = None;
+        }
         let rows = acts
             .iter()
             .enumerate()
@@ -152,29 +158,26 @@ impl Detail {
             Some(Nav::Top) if scroll_only => self.scroll = 0,
             Some(Nav::Bottom) if scroll_only => self.scroll = usize::MAX / 2,
             _ => {
-                return match self.list.key(key) {
-                    Picked::Open(i) => {
-                        let act = &mut self.acts[i];
-                        if act.unavailable.is_some() {
-                            Flow::Stay
-                        } else {
-                            ctx.action = Some(act.label.clone());
-                            let flow = (act.go)(ctx);
-                            ctx.action = None;
-                            flow
-                        }
+                return self.list.key(key).flow(|i| {
+                    let act = &mut self.acts[i];
+                    if act.unavailable.is_some() {
+                        return Flow::Stay;
                     }
-                    Picked::Used => Flow::Stay,
-                    Picked::Ignored => Flow::Ignored,
-                };
+                    ctx.action = Some(act.label.clone());
+                    let flow = (act.go)(ctx);
+                    ctx.action = None;
+                    flow
+                });
             }
         }
         Flow::Stay
     }
 
     /// The lines the facts and the actions take at this width.
-    pub fn height(&self, width: u16, ctx: &Ctx) -> u16 {
-        render(&self.body, width as usize, ctx).len() as u16 + self.acts_height()
+    pub fn height(&mut self, width: u16, ctx: &Ctx) -> u16 {
+        let (body, glyphs) = (&self.body, ctx.style.glyphs);
+        let lines = rendered(&mut self.lines, body, self.pinned, width.into(), glyphs);
+        (lines.head.len() + lines.rest.len()) as u16 + self.acts_height()
     }
 
     /// The lines of the actions, with the blank above them.
@@ -208,11 +211,9 @@ impl Detail {
     pub fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
         let s = &ctx.style;
         let body_height = area.height.saturating_sub(self.acts_height()) as usize;
-        let pinned = self.pinned.min(self.body.len());
-        // One column for the labels of the head and the rest.
-        let labels = label_width(&self.body, area.width as usize);
-        let head = render_part(&self.body[..pinned], area.width as usize, ctx, labels);
-        let lines = render_part(&self.body[pinned..], area.width as usize, ctx, labels);
+        let (body, width) = (&self.body, area.width.into());
+        let kept = rendered(&mut self.lines, body, self.pinned, width, s.glyphs);
+        let (head, lines) = (&kept.head, &kept.rest);
         let head_height = head.len().min(body_height);
         let rest_height = body_height - head_height;
         self.page = rest_height.saturating_sub(1);
@@ -220,7 +221,7 @@ impl Detail {
         self.overflow = lines.len() > rest_height;
         let column = head
             .iter()
-            .chain(&lines)
+            .chain(lines)
             .any(|l| matches!(l, Line::Row(lead, ..) if lead.shows(s)));
         let shown = head
             .iter()
@@ -278,6 +279,39 @@ enum Line {
     Row(Lead, Vec<(String, Tone)>, Vec<(String, Tone)>),
 }
 
+/// A body as screen lines, the pinned head and the rest, with all they depend on besides it.
+struct Lines {
+    width: usize,
+    glyphs: &'static Glyphs,
+    pinned: usize,
+    head: Vec<Line>,
+    rest: Vec<Line>,
+}
+
+/// The lines of `body`, those `kept` where they are of this width, head and set of glyphs.
+fn rendered<'a>(
+    kept: &'a mut Option<Lines>,
+    body: &[Block],
+    pinned: usize,
+    width: usize,
+    glyphs: &'static Glyphs,
+) -> &'a Lines {
+    let pinned = pinned.min(body.len());
+    let same = |l: &Lines| (l.width, l.pinned) == (width, pinned) && std::ptr::eq(l.glyphs, glyphs);
+    let lines = kept.take().filter(same).unwrap_or_else(|| {
+        // One column for the labels of the head and the rest.
+        let labels = label_width(body, width);
+        Lines {
+            width,
+            glyphs,
+            pinned,
+            head: render_part(&body[..pinned], width, glyphs, labels),
+            rest: render_part(&body[pinned..], width, glyphs, labels),
+        }
+    });
+    kept.insert(lines)
+}
+
 /// The column the fields' labels take: the widest, up to a third of the width.
 fn label_width(body: &[Block], w: usize) -> usize {
     body.iter()
@@ -290,14 +324,9 @@ fn label_width(body: &[Block], w: usize) -> usize {
         .min(w / 3)
 }
 
-/// The blocks as screen lines of the given width.
-fn render(body: &[Block], w: usize, ctx: &Ctx) -> Vec<Line> {
-    render_part(body, w, ctx, label_width(body, w))
-}
-
-/// Part of a body, its labels in the column of the whole.
-fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<Line> {
-    let mark = ctx.style.glyphs.ellipsis;
+/// Part of a body as screen lines of the given width, its labels in the column of the whole.
+fn render_part(body: &[Block], w: usize, glyphs: &Glyphs, label_width: usize) -> Vec<Line> {
+    let mark = glyphs.ellipsis;
     let mut out: Vec<Line> = Vec::new();
     for block in body {
         match block {
@@ -333,7 +362,6 @@ fn render_part(body: &[Block], w: usize, ctx: &Ctx, label_width: usize) -> Vec<L
             ),
             Block::Styled(spans) => out.extend(fold(spans, w).into_iter().map(Line::Spans)),
             Block::File(lines) => {
-                let glyphs = ctx.style.glyphs;
                 let wrapped = (glyphs.wrapped.to_string(), Tone::Muted, false);
                 for (sign, line) in lines {
                     let rows = fold(&visible(line, glyphs), w.saturating_sub(2));
@@ -500,6 +528,7 @@ pub fn loaded<'a, T>(
 mod tests {
     use super::*;
     use crate::ui::style::UNICODE;
+    use crate::ui::theme::{DEFAULT, Theme};
 
     /// The cells a screen line fills on a grid wider than any page.
     fn cells(line: &[Span]) -> usize {
@@ -514,6 +543,91 @@ mod tests {
     fn texts(rows: &[Vec<Span>]) -> Vec<String> {
         let text = |row: &Vec<Span>| row.iter().map(|(text, ..)| text.as_str()).collect();
         rows.iter().map(text).collect()
+    }
+
+    /// A detail of every kind of block that reads the width or the glyphs, longer than its room.
+    fn detail(name: &str, pinned: bool) -> Detail {
+        let file = "\tmake DESTDIR=\"$pkgdir\" install ";
+        let text = &format!("{name} two three four five six seven eight nine ten eleven");
+        let body = vec![
+            Block::Field("Name".into(), name.into(), Tone::Accent),
+            Block::Blank,
+            Block::Text(text.into(), Tone::Muted),
+            Block::Code(vec![(format!("a\tline {text}"), Tone::Ok)]),
+            Block::File(vec![(
+                Span::default(),
+                vec![(file.into(), Tone::Normal, false)],
+            )]),
+            Block::Fact(Lead::Bullet, "Fact".into(), text.into()),
+            Block::Note(Lead::Icon(icon::DONE, Tone::Ok), text.into(), Tone::Normal),
+        ];
+        let mut detail = Detail::default();
+        detail.set(body, Vec::new());
+        if pinned {
+            detail.pin_head();
+        }
+        detail
+    }
+
+    /// What a detail shows in six rows, scrolled down by two.
+    fn drawn(detail: &mut Detail, width: u16, ctx: &Ctx) -> Buffer {
+        let area = Rect::new(0, 0, width, 6);
+        let mut buf = Buffer::empty(area);
+        detail.scroll = 2;
+        detail.draw(area, &mut buf, ctx);
+        buf
+    }
+
+    #[test]
+    fn kept_lines_follow_the_body_the_width_the_head_and_the_theme() {
+        let mut ctx = Ctx::detached();
+        let other = |theme: &&Theme| theme.id != DEFAULT;
+        let other = ctx.themes.iter().find(other).unwrap();
+        let colours = Style::new(&other.colors, false);
+        let console = Style::new(&other.colors, true);
+        let steps = [
+            ("one", false, 40, ctx.style),
+            ("two", false, 40, ctx.style),
+            ("two", false, 24, ctx.style),
+            ("two", true, 24, ctx.style),
+            ("two", true, 24, colours),
+            ("two", true, 24, console),
+        ];
+        let mut kept = detail("zero", false);
+        let mut before = drawn(&mut kept, 40, &ctx);
+        for (name, pinned, width, style) in steps {
+            ctx.style = style;
+            let body = detail(name, pinned).body;
+            kept.set(body, Vec::new());
+            if pinned {
+                kept.pin_head();
+            }
+            assert_eq!(
+                kept.height(width, &ctx),
+                detail(name, pinned).height(width, &ctx)
+            );
+            let shown = drawn(&mut kept, width, &ctx);
+            assert_eq!(shown, drawn(&mut detail(name, pinned), width, &ctx));
+            assert_ne!(shown, before, "{name} {pinned} {width}");
+            before = shown;
+        }
+    }
+
+    #[test]
+    fn the_same_body_keeps_its_lines() {
+        let mut ctx = Ctx::detached();
+        let mut kept = detail("one", true);
+        drawn(&mut kept, 40, &ctx);
+        // Only lines that are not rendered anew carry the mark.
+        let mark = Line::Spans(vec![("kept".into(), Tone::Normal, false)]);
+        kept.lines.as_mut().unwrap().rest = vec![mark];
+        kept.set(detail("one", true).body, Vec::new());
+        kept.pin_head();
+        kept.key(Key::PageDown, &mut ctx);
+        assert_eq!(kept.height(40, &ctx), 3);
+        let shown = drawn(&mut kept, 40, &ctx);
+        let text: String = shown.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("kept"), "{text}");
     }
 
     #[test]

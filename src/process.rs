@@ -29,6 +29,9 @@ pub fn ending(status: &str, signals: &[i32]) -> Vec<i32> {
 /// allocated.
 pub fn attach(fds: &[(RawFd, RawFd)]) -> std::io::Result<()> {
     let mut moved = [(-1, -1); 3];
+    if fds.len() > moved.len() {
+        return Err(rustix::io::Errno::INVAL.into());
+    }
     // SAFETY: the fds stay open in the parent until spawn returns, and the numbers are ours to
     // replace in the child.
     unsafe {
@@ -60,5 +63,20 @@ mod tests {
         assert!(ending("no mask").is_empty());
         let own = std::fs::read_to_string("/proc/self/status").unwrap();
         assert!(super::ending(&own, &all).contains(&SIGTERM), "{own}");
+    }
+
+    #[test]
+    fn a_descriptor_too_many_starts_nothing() {
+        use std::os::unix::process::CommandExt;
+        let started = |count: i32| {
+            let fds: Vec<(RawFd, RawFd)> = (0..count).map(|at| (0, 3 + at)).collect();
+            let mut cmd = std::process::Command::new("/usr/bin/true");
+            // SAFETY: attach is made to run between fork and exec.
+            unsafe { cmd.pre_exec(move || attach(&fds)) };
+            cmd.status().map(|status| status.success())
+        };
+        assert_eq!(started(3).ok(), Some(true));
+        let refused = started(4).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::EINVAL));
     }
 }

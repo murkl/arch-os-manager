@@ -147,7 +147,7 @@ fn the_log_and_the_restart_go_to_systemd() {
         "message": "pid 42 broke",
     });
     assert_eq!(told(&errors.out), [json!([entry])]);
-    let listed = "journalctl --boot --priority=3 --lines=500 --output=json --all --no-pager";
+    let listed = format!("journalctl --boot --priority=3 --lines=500 {JOURNAL}");
     assert_eq!(errors.calls, [listed]);
     let reboot = sandbox.op("system reboot", &[]);
     assert_eq!((reboot.code, &*reboot.out), (Some(0), ""));
