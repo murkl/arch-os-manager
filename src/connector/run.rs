@@ -880,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_run_without_a_password_shows_its_steps_and_why_it_failed() {
-        let seen = std::env::temp_dir().join(format!("sm-seen-{}", std::process::id()));
+        let seen = crate::files::Scratch::new("seen");
         let script = format!(
             "echo '{{\"Step\":\"packages\"}}' >&3
             echo '( 3/12) installing foo...'
@@ -897,9 +897,8 @@ mod tests {
         assert_eq!(view["item"], "foo");
         assert_eq!(name(b.engine.dismiss(run).unwrap_err()), "Busy");
         assert_eq!(name(b.engine.admits().unwrap_err()), "Busy");
-        std::fs::write(&seen, "").unwrap();
+        std::fs::write(&*seen, "").unwrap();
         let end = b.ends("failed");
-        std::fs::remove_file(&seen).unwrap();
         assert_eq!(end["headline"], "Another update running");
         assert_eq!(end["explanation"], "Wait until it finishes.");
         assert!(end["done"].is_null() && end["question"].is_null());

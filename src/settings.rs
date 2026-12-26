@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_change_keeps_what_another_window_chose() {
-        let dir = std::env::temp_dir().join(format!("sm-settings-{}", std::process::id()));
+        let dir = crate::files::Scratch::new("settings");
         let path = dir.join("settings.yaml");
         Settings::update_at(&path, |s| s.theme = Some("nord".into())).unwrap();
         Settings::update_at(&path, |s| s.set_cleans(Part::Docker, true)).unwrap();
@@ -291,20 +291,18 @@ mod tests {
         assert_eq!(s.theme.as_deref(), Some("nord"));
         assert_eq!(s.language.as_deref(), Some("de"));
         assert!(s.cleans(Part::Docker));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_file_that_does_not_parse_is_never_written() {
-        let dir = std::env::temp_dir().join(format!("sm-settings-bad-{}", std::process::id()));
+        let dir = crate::files::Scratch::new("settings-bad");
         let path = dir.join("settings.yaml");
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&*dir).unwrap();
         for text in [&b"theme: nord\ncolour: red\n"[..], b"theme: \xff\n"] {
             std::fs::write(&path, text).unwrap();
             assert!(Settings::update_at(&path, |s| s.usage = Some(false)).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), text);
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

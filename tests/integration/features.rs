@@ -464,9 +464,7 @@ fn a_helper_is_built_from_the_commit_shown() {
             "pacman -Qu",
             "sudo pacman -S --needed base-devel",
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/paru.git {dir}/tmp/tmp.*/paru"
-            ),
+            &*cloned(&work, EMPTY_TREE).replace("foo", "paru"),
             "makepkg --force --syncdeps --install --rmdeps",
             "in paru, auth none, pins none"
         ]
@@ -627,9 +625,7 @@ fn a_helper_that_does_not_come_is_not_built() {
             "pacman -Qu",
             "sudo pacman -S --needed base-devel",
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/paru.git {dir}/tmp/tmp.*/paru"
-            ),
+            &*cloned(&work, "4b825dc").replace("foo", "paru"),
             "/dev/null"
         ]
     );
@@ -658,9 +654,7 @@ fn a_helper_that_does_not_come_is_not_built() {
             "pacman -Qu",
             "sudo pacman -S --needed base-devel",
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
-            &*format!(
-                "timeout --foreground 60 env GIT_ALLOW_PROTOCOL=https GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git --attr-source=4b825dc -c core.attributesFile=/dev/null -c advice.detachedHead=false clone --quiet --depth 1 --revision HEAD https://aur.archlinux.org/yay.git {dir}/tmp/tmp.*/yay"
-            )
+            &*cloned(&work, "4b825dc").replace("foo", "yay")
         ]
     );
     assert_eq!(

@@ -676,7 +676,7 @@ mod tests {
     /// One test, as the log is one for the process.
     #[test]
     fn what_only_the_person_may_read_stays_out_of_the_log() {
-        let log = std::env::temp_dir().join(format!("sm-secret-{}.log", std::process::id()));
+        let log = crate::files::Scratch::new("secret");
         crate::log::init(&log).unwrap();
         use std::sync::mpsc::RecvTimeoutError;
         let ran = |op, script: &str| {
@@ -709,8 +709,7 @@ mod tests {
         let merges = "echo root:hash; printf 'Proceed with installation? root:hash [Y/n] '; \
                       read -r; printf 'root:hash:'; read -r";
         assert!(ran(crate::ops::pacnew::MERGE, merges).contains("root:hash"));
-        let logged = std::fs::read_to_string(&log).unwrap();
-        std::fs::remove_file(log).unwrap();
+        let logged = std::fs::read_to_string(&*log).unwrap();
         assert!(logged.contains("answered") && logged.contains("11 letters"));
         assert!(!logged.contains("open sesame"), "{logged}");
         assert!(!logged.contains("root:hash"), "{logged}");

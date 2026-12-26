@@ -64,7 +64,7 @@ mod tests {
     /// first and keeps its change.
     #[test]
     fn two_updates_at_once_keep_each_others_change() {
-        let dir = std::env::temp_dir().join(format!("sm-state-lock-{}", std::process::id()));
+        let dir = crate::files::Scratch::new("state-lock");
         let path = dir.join("state.yaml");
         let (holds, held) = std::sync::mpsc::channel();
         let slow = std::thread::spawn({
@@ -88,6 +88,5 @@ mod tests {
         let both = State::load_from(&path);
         assert_eq!(both.notified, ["linux 7.2"]);
         assert_eq!(both.news_read, Some(vec!["a".into()]));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

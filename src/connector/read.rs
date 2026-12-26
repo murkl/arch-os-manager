@@ -475,11 +475,11 @@ mod tests {
         ));
         assert!(taken("/etc/passwd"));
         assert!(!taken("/usr/bin/no-such-file"));
-        let own = std::env::temp_dir().join(format!("sm-own-{}", std::process::id()));
-        std::fs::write(&own, "").unwrap();
+        let own = crate::files::Scratch::new("own");
+        std::fs::write(&*own, "").unwrap();
         // The folder is open to everyone, whoever owns the file.
         assert!(!taken(&own.display().to_string()));
-        std::fs::remove_file(&own).unwrap();
+        std::fs::remove_file(&*own).unwrap();
         // So is the one with the link on the way to it, also where another link leads there.
         let moved = |path: &Path| match path.to_str()? {
             "/cache" => Some((0, 0o777, Some("home/u/pkgs".into()))),
@@ -490,9 +490,8 @@ mod tests {
         assert!(!only_root("/cache/foo".as_ref(), 8, &moved));
         let round = |_: &Path| Some((0, 0o777, Some("/a".into())));
         assert!(!only_root("/a".as_ref(), 8, &round));
-        std::os::unix::fs::symlink("/etc", &own).unwrap();
+        std::os::unix::fs::symlink("/etc", &*own).unwrap();
         assert!(!taken(&own.join("passwd").display().to_string()));
-        std::fs::remove_file(own).unwrap();
     }
 
     /// The answer to a reading, through the type its operation answers with.
