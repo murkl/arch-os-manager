@@ -144,14 +144,27 @@ fn plan_cache(cx: &Cx, plan: &Mutex<Plan>) -> Result {
     if caches.is_empty() {
         return Ok(());
     }
-    let mut paths = BTreeSet::new();
-    for choice in KEPT {
+    let listed = |choice: &[&str]| {
         // Verbose twice, paccache names each candidate by its path.
         let listing = ["--dryrun", "-vv", "--nocolor"].into_iter();
         let args = listing
             .chain(caches.iter().map(String::as_str))
             .chain(choice.iter().copied());
-        let listed = cx.cmd("paccache", args).out()?;
+        cx.cmd("paccache", args).out()
+    };
+    // paccache takes longer than any other part of the plan, so its choices run at once.
+    let listed: Vec<Result<String>> = std::thread::scope(|at_once| {
+        let asked: Vec<_> = KEPT
+            .iter()
+            .map(|choice| at_once.spawn(|| listed(choice)))
+            .collect();
+        let told = asked.into_iter().map(|asked| asked.join());
+        told.map(|listed| listed.map_err(|_| "panicked").or_fail("paccache")?)
+            .collect()
+    });
+    let mut paths = BTreeSet::new();
+    for listed in listed {
+        let listed = listed?;
         let packages = |line: &&str| line.starts_with('/') && !line.ends_with(".sig");
         paths.extend(listed.split('\n').filter(packages).map(str::to_string));
     }

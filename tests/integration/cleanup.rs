@@ -116,14 +116,38 @@ fn the_plan_sizes_orphans_cache_and_builds() {
         format!("{listed} --keep 3"),
         format!("{listed} --uninstalled --keep 0"),
     );
-    let cached = ["pacman-conf CacheDir", &installed, &uninstalled];
-    at_once(&plan.calls, &[ORPHANED, &cached, BUILT]);
+    let (cached, kept) = (["pacman-conf CacheDir", &installed], [&*uninstalled]);
+    at_once(&plan.calls, &[ORPHANED, &cached, &kept, BUILT]);
     let elsewhere = format!("{dir}/home/.cache/");
     let moved = sandbox.op("cleanup plan", &[("XDG_CACHE_HOME", &elsewhere)]);
     assert_eq!(told(&moved.out), sized(&format!("{elsewhere}/")));
     assert_eq!(moved.code, Some(0));
     assert_eq!(moved.events, NONE);
-    at_once(&moved.calls, &[ORPHANED, &cached, BUILT]);
+    at_once(&moved.calls, &[ORPHANED, &cached, &kept, BUILT]);
+}
+
+#[test]
+fn the_plan_lists_the_cache_both_ways_at_once() {
+    let sandbox = Sandbox::new("cleanup-plan-cache");
+    let dir = sandbox.dir.display().to_string();
+    sandbox.stand_in("pacman", "exit 1").configured();
+    sandbox.file("pkg/a-1.pkg.tar.zst", "123");
+    // Each listing ends once the other has started, or gives up.
+    let met = r#"case "$*" in *--uninstalled*) own=b other=a ;; *) own=a other=b ;; esac
+        : >"DIR/$own"
+        tries=0
+        until [ -e "DIR/$other" ]; do
+            tries=$((tries + 1))
+            if [ "$tries" -gt 30 ]; then exit 9; fi
+            /usr/bin/sleep 0.1
+        done
+        echo DIR/pkg/a-1.pkg.tar.zst"#;
+    sandbox.stand_in("paccache", &met.replace("DIR", &dir));
+    let plan = sandbox.op("cleanup plan cache", &[]);
+    assert_eq!(plan.events, NONE);
+    assert_eq!(plan.code, Some(0));
+    let cache = json!([{"name": format!("{dir}/pkg/a-1.pkg.tar.zst"), "bytes": 3}]);
+    assert_eq!(told(&plan.out), planned(json!({"cache": cache})));
 }
 
 #[test]
@@ -145,12 +169,12 @@ fn the_plan_asks_only_the_parts_named() {
         format!("{listed} --keep 3"),
         format!("{listed} --uninstalled --keep 0"),
     );
-    let cached = ["pacman-conf CacheDir", &installed, &uninstalled];
+    let (cached, kept) = (["pacman-conf CacheDir", &installed], [&*uninstalled]);
 
     // What is taken by default asks no engine.
     let default = sandbox.op("cleanup plan orphans cache aur flatpak", &[]);
     assert_eq!((default.code, &*default.err), (Some(0), ""));
-    at_once(&default.calls, &[ORPHANED, &cached, BUILT]);
+    at_once(&default.calls, &[ORPHANED, &cached, &kept, BUILT]);
     let found = told(&default.out);
     assert_eq!(
         (&found[0]["orphans"], &found[0]["cache"]),
@@ -163,7 +187,7 @@ fn the_plan_asks_only_the_parts_named() {
     );
 
     let one = sandbox.op("cleanup plan cache", &[]);
-    assert_eq!(one.calls, cached);
+    at_once(&one.calls, &[&cached, &kept]);
     assert_eq!(told(&one.out), planned(json!({"cache": cache})));
     // Only its removal tells what Flatpak leaves.
     let untold = sandbox.op("cleanup plan flatpak", &[]);
@@ -214,22 +238,23 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
 
     sandbox.stand_in("pacman", "exit 1").configured();
     sandbox.file("pkg/a-1.pkg.tar.zst", "123");
-    sandbox.stand_in("paccache", "exit 4");
+    let fails = r#"case "$*" in *--uninstalled*) exit 6 ;; *) exit 4 ;; esac"#;
+    sandbox.stand_in("paccache", fails);
     let listed = format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg");
     let (installed, uninstalled) = (
         format!("{listed} --keep 3"),
         format!("{listed} --uninstalled --keep 0"),
     );
     let unchosen = sandbox.op("cleanup plan", &[]);
-    let cached = ["pacman-conf CacheDir", &installed];
-    at_once(&unchosen.calls, &[ORPHANED, &cached]);
+    let (cached, kept) = (["pacman-conf CacheDir", &installed], [&*uninstalled]);
+    at_once(&unchosen.calls, &[ORPHANED, &cached, &kept]);
     assert_eq!((unchosen.code, &*unchosen.out), (Some(1), ""));
+    // Of two listings that fail, the one that comes first tells.
     assert_eq!(unchosen.events, ["fail\t4"]);
 
     sandbox.stand_in("paccache", &format!("echo {dir}/pkg/gone.pkg.tar.zst"));
     let vanished = sandbox.op("cleanup plan", &[]);
-    let cached = ["pacman-conf CacheDir", &installed, &uninstalled];
-    at_once(&vanished.calls, &[ORPHANED, &cached]);
+    at_once(&vanished.calls, &[ORPHANED, &cached, &kept]);
     assert_eq!(
         (vanished.code, &*vanished.out, &vanished.events[..]),
         (Some(1), "", &["fail\t1".to_string()][..])
