@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn a_reading_fails_where_systemd_does_not_answer() {
+    let sandbox = Sandbox::new("services-failed");
+    let units = "list-units --type=service --all --output=json --no-pager";
+    let files = "list-unit-files --type=service --output=json --no-pager";
+    let no_bus = "Failed to connect to user scope bus via local transport: No medium found";
+    sandbox.stand_in("systemctl", &format!("echo '{no_bus}' >&2; exit 1"));
+    let unreachable = sandbox.op("services list user", &[]);
+    assert_eq!(unreachable.calls, [format!("systemctl --user {units}")]);
+    assert_eq!(
+        (unreachable.code, &*unreachable.out, &*unreachable.err),
+        (Some(1), "", &*format!("{no_bus}\n"))
+    );
+    assert_eq!(unreachable.events, ["fail\t1"]);
+
+    // An answer that is no JSON, as of a systemctl that prints its table.
+    sandbox.stand_in("systemctl", "echo 'UNIT LOAD ACTIVE SUB DESCRIPTION'");
+    let table = sandbox.op("services list user", &[]);
+    assert_eq!(
+        table.calls,
+        [
+            format!("systemctl --user {units}"),
+            format!("systemctl --user {files}")
+        ]
+    );
+    assert_eq!(
+        (table.code, &*table.out, &*table.err),
+        (
+            Some(1),
+            "",
+            "systemctl: expected value at line 1 column 1\n"
+        )
+    );
+    assert_eq!(table.events, ["fail\t1"]);
+
+    let denied = "No journal files were opened due to insufficient permissions.";
+    sandbox.stand_in("journalctl", &format!("echo '{denied}' >&2; exit 1"));
+    let unread = sandbox.op("services log system sshd.service", &[]);
+    assert_eq!(
+        unread.calls,
+        [format!("journalctl --unit sshd.service -n 30 {JOURNAL}")]
+    );
+    assert_eq!(
+        (unread.code, &*unread.out, &*unread.err),
+        (Some(1), "", &*format!("{denied}\n"))
+    );
+    assert_eq!(unread.events, ["fail\t1"]);
+
+    // A unit that logged nothing: journalctl prints no entry.
+    sandbox.stand_in("journalctl", "exit 0");
+    let silent = sandbox.op("services log system sshd.service", &[]);
+    assert_eq!((silent.code, told(&silent.out)), (Some(0), vec![json!([])]));
+    assert_eq!(silent.events, NONE);
+}
+
+#[test]
 fn services_are_listed_per_scope_and_changed_only_as_offered() {
     let sandbox = Sandbox::new("services");
     // A unit without a file and a template are no services, a file never loaded is one.

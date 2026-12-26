@@ -305,6 +305,48 @@ mod tests {
         }
     }
 
+    /// What a file of an earlier version reads as, and the file the next change leaves, which
+    /// reads the same.
+    fn taken_over(name: &str, old: &str) -> (Settings, String) {
+        let dir = crate::files::Scratch::new(name);
+        let path = dir.join("settings.yaml");
+        std::fs::create_dir_all(&*dir).unwrap();
+        std::fs::write(&path, old).unwrap();
+        let read = Settings::load_from(&path).unwrap();
+        Settings::update_at(&path, |_| ()).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(Settings::parse(&written).unwrap(), read, "{old}");
+        (read, written)
+    }
+
+    #[test]
+    fn the_status_switch_of_2_5_reads_as_all_or_none() {
+        let (on, written) = taken_over("settings-status", "theme: nord\nstatus: true\n");
+        assert_eq!((on.status(), &*written), ("all", "theme: nord\n"));
+        let (off, written) = taken_over("settings-status", "theme: nord\nstatus: false\n");
+        assert_eq!(off.status(), "none");
+        assert_eq!(written, "theme: nord\nstatus: none\n");
+    }
+
+    #[test]
+    fn the_flatpak_word_of_2_1_reads_as_the_switch_and_the_clean_up_it_meant() {
+        for (old, updates, cleaned, written) in [
+            ("flatpak: all\n", true, true, ""),
+            ("flatpak: cleanup\n", false, true, "flatpak: false\n"),
+            (
+                "flatpak: off\n",
+                false,
+                false,
+                "flatpak: false\ncleanup:\n  flatpak: false\n",
+            ),
+        ] {
+            let (read, file) = taken_over("settings-flatpak", old);
+            let taken = (read.flatpak.unwrap_or(true), read.cleans(Part::Flatpak));
+            assert_eq!(taken, (updates, cleaned), "{old}");
+            assert_eq!(file, written, "{old}");
+        }
+    }
+
     #[test]
     fn rejects_unknown_keys_and_values() {
         assert!(Settings::parse("colour: red").is_err());

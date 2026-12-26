@@ -64,3 +64,54 @@ pub fn disk(blocks: u64, free: u64, available: u64) -> Option<f64> {
     let usable = used + available;
     (usable > 0).then(|| (used as f64 / usable as f64).min(1.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The head of `/proc/stat`.
+    const STAT: &str = "cpu  4000000 1000000 500000 9000000 20000 30000 10000 0 0 0\n\
+        cpu0 2000000 500000 250000 4500000 10000 15000 5000 0 0 0\n\
+        cpu1 2000000 500000 250000 4500000 10000 15000 5000 0 0 0\n";
+
+    /// Its first line a second later.
+    const LATER: &str = "cpu  4000400 1000200 500010 9000380 20005 30004 10001 0 0 0\n";
+
+    #[test]
+    fn the_processors_are_busy_for_the_ticks_between_two_readings_that_were_not_idle() {
+        let (before, now) = (Ticks::parse(STAT).unwrap(), Ticks::parse(LATER).unwrap());
+        // Of 1000 ticks 380 were idle and 5 waited for the disk.
+        assert_eq!(now.since(before), Some(615.0 / 1000.0));
+        // No time between two readings says nothing, as do counters that started anew.
+        assert_eq!(now.since(now), None);
+        assert_eq!(before.since(now), None);
+        // Without the line of all processors there is nothing to read.
+        let one = STAT.split_once('\n').unwrap().1;
+        assert_eq!(Ticks::parse(one), None);
+    }
+
+    #[test]
+    fn memory_in_use_is_what_is_not_available() {
+        let meminfo = "MemTotal:       16000000 kB\n\
+            MemFree:         2000000 kB\n\
+            MemAvailable:   10000000 kB\n\
+            Buffers:             100 kB\n\
+            Cached:          8000000 kB\n";
+        assert_eq!(memory(meminfo), Some(6000000.0 / 16000000.0));
+        assert_eq!(memory(meminfo.split_once("MemAvailable").unwrap().0), None);
+    }
+
+    #[test]
+    fn a_disk_is_as_full_as_df_says() {
+        // A Btrfs root, of which `df -B1` prints 245760000000 used, 159744000000 available
+        // and 61%.
+        let root = disk(100000000, 40000000, 39000000);
+        assert_eq!(
+            root,
+            Some(245760000000.0 / (245760000000.0 + 159744000000.0))
+        );
+        assert_eq!(root.map(|share| (share * 100.0).ceil()), Some(61.0));
+        // /proc has no blocks.
+        assert_eq!(disk(0, 0, 0), None);
+    }
+}

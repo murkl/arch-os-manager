@@ -160,4 +160,27 @@ mod tests {
         let told = serde_json::to_string(&offline).unwrap();
         assert_eq!(serde_json::from_str::<Versions>(&told).unwrap(), offline);
     }
+
+    #[test]
+    fn a_date_of_pacman_reads_as_its_day() {
+        assert_eq!(day("Thu Jan 15 12:00:00 2026"), "2026-01-15");
+        assert_eq!(day("Mon Feb  2 08:30:00 2026"), "2026-02-02");
+        // In another language it stays as pacman wrote it.
+        let german = "Do 15 Jan 2026 12:00:00 CET";
+        assert_eq!(day(german), german);
+    }
+
+    #[test]
+    fn what_someone_typed_is_searched_as_it_stands() {
+        for (typed, literal) in [
+            ("linux-zen", "linux-zen"),
+            ("libc++", r"libc\+\+"),
+            ("gtk.", r"gtk\."),
+            ("^(a|b)$", r"\^\(a\|b\)\$"),
+            ("x[0-9]{2}*?", r"x\[0-9\]\{2\}\*\?"),
+            (r"a\b", r"a\\b"),
+        ] {
+            assert_eq!(escape_regex(typed), literal);
+        }
+    }
 }
