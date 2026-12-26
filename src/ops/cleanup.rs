@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::aur::{HELPERS, Helper};
 use super::exec::{OrFail, base};
 use super::{Area, BUILDING, Cx, Op, Operation, Query, Result, exit};
-use crate::data::cleanup::{Engine, Plan, Removed};
+use crate::data::cleanup::{Engine, Part, Plan, Removed};
 use crate::data::parse_size;
 
 pub static AREA: Area = Area {
@@ -19,17 +19,7 @@ pub static AREA: Area = Area {
             Operation::new("plan", "Finding what to clean up", plan),
             Operation {
                 sudo: true,
-                steps: &[
-                    ("orphans", "Removing unneeded packages"),
-                    ("cache", "Trimming the package cache"),
-                    ("aur", "Removing old AUR builds"),
-                    ("flatpak", "Removing unused Flatpak runtimes"),
-                    (
-                        "docker",
-                        "Removing unused Docker images and the build cache",
-                    ),
-                    ("podman", "Removing unused Podman images"),
-                ],
+                steps: &STEPS,
                 confirm: Some("Clean up now?\nPermanently removes the chosen parts.\n"),
                 ..Operation::new("run", "Cleaning up", run)
             },
@@ -43,30 +33,55 @@ pub const RUN: Op = AREA.op("run");
 /// paccache's own choice: three versions of what is installed, none of what is not.
 const KEPT: [&[&str]; 2] = [&["--keep", "3"], &["--uninstalled", "--keep", "0"]];
 
-/// What the clean-up removes: the orphans, the cache, the builds, then what each container
-/// engine there is says.
-fn plan(cx: &mut Cx, _: &[String]) -> Result {
-    let orphans = plan_orphans(cx)?;
-    let cache = plan_cache(cx)?;
-    let mut aur = Vec::new();
-    for dir in builds(cx)? {
-        // A build that broke off keeps its package folder closed, as makepkg leaves it until
-        // it packs: the rest still counts.
-        let size = bytes(&dir, &mut HashSet::new()).unwrap_or_default();
-        aur.push(Removed {
-            name: dir.display().to_string(),
-            bytes: size,
-        });
+type Find = fn(&Cx, &mut Plan) -> Result;
+type Remove = fn(&Cx) -> Result;
+
+/// What finds for the plan what a part removes, none where only the removal tells.
+fn finds(part: Part) -> Option<Find> {
+    match part {
+        Part::Orphans => Some(plan_orphans),
+        Part::Cache => Some(plan_cache),
+        Part::Aur => Some(plan_builds),
+        Part::Flatpak => None,
+        Part::Docker => Some(plan_docker),
+        Part::Podman => Some(plan_podman),
     }
-    let docker = plan_docker(cx)?;
-    let podman = plan_podman(cx);
-    PLAN.tell(&Plan {
-        orphans,
-        cache,
-        aur,
-        docker,
-        podman,
-    })
+}
+
+/// The step a part is in the run, and what removes it. Each finds what it removes right before
+/// removing, with the tool that removes it.
+const fn removes(part: Part) -> (&'static str, Remove) {
+    match part {
+        Part::Orphans => ("Removing unneeded packages", remove_orphans),
+        Part::Cache => ("Trimming the package cache", trim_cache),
+        Part::Aur => ("Removing old AUR builds", remove_builds),
+        Part::Flatpak => ("Removing unused Flatpak runtimes", remove_runtimes),
+        Part::Docker => (
+            "Removing unused Docker images and the build cache",
+            prune_docker,
+        ),
+        Part::Podman => ("Removing unused Podman images", prune_podman),
+    }
+}
+
+/// The step of each part by its id.
+const STEPS: [(&str, &str); Part::ALL.len()] = {
+    let mut steps = [("", ""); Part::ALL.len()];
+    let mut at = 0;
+    while at < steps.len() {
+        steps[at] = (Part::ALL[at].id(), removes(Part::ALL[at]).0);
+        at += 1;
+    }
+    steps
+};
+
+/// What the clean-up removes, part by part.
+fn plan(cx: &mut Cx, _: &[String]) -> Result {
+    let mut plan = Plan::default();
+    for find in Part::ALL.into_iter().filter_map(finds) {
+        find(cx, &mut plan)?;
+    }
+    PLAN.tell(&plan)
 }
 
 /// Packages installed as a dependency that nothing needs any more, one per line. pacman ends
@@ -81,7 +96,7 @@ fn value(line: &str) -> &str {
 }
 
 /// Each orphan with its size. pacman ends with 1 when there is none.
-fn plan_orphans(cx: &Cx) -> Result<Vec<Removed>> {
+fn plan_orphans(cx: &Cx, plan: &mut Plan) -> Result {
     let about = cx.cmd("pacman", ["-Qdti"]).allow(&[1]).out()?;
     let (mut name, mut sized) = ("", Vec::new());
     for line in about.split('\n') {
@@ -95,7 +110,8 @@ fn plan_orphans(cx: &Cx) -> Result<Vec<Removed>> {
             });
         }
     }
-    Ok(sized)
+    plan.orphans = sized;
+    Ok(())
 }
 
 /// The package caches that exist, each as paccache takes it, without a slash at its end.
@@ -110,10 +126,10 @@ fn caches(cx: &Cx) -> Vec<String> {
 
 /// Each package paccache would remove with its size. It lists each signature too, which goes
 /// with its package.
-fn plan_cache(cx: &Cx) -> Result<Vec<Removed>> {
+fn plan_cache(cx: &Cx, plan: &mut Plan) -> Result {
     let caches = caches(cx);
     if caches.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let mut paths = BTreeSet::new();
     for choice in KEPT {
@@ -130,7 +146,8 @@ fn plan_cache(cx: &Cx) -> Result<Vec<Removed>> {
         let bytes = std::fs::symlink_metadata(&name).or_fail(&name)?.len();
         Ok(Removed { name, bytes })
     };
-    paths.into_iter().map(sized).collect()
+    plan.cache = paths.into_iter().map(sized).collect::<Result<_>>()?;
+    Ok(())
 }
 
 /// The folders in `within` that are not hidden, by name.
@@ -182,6 +199,18 @@ fn builds(cx: &Cx) -> Result<Vec<PathBuf>> {
     Ok(built.into_iter().filter(gone).collect())
 }
 
+/// Each of the builds with its size.
+fn plan_builds(cx: &Cx, plan: &mut Plan) -> Result {
+    let sized = |dir: PathBuf| Removed {
+        name: dir.display().to_string(),
+        // A build that broke off keeps its package folder closed, as makepkg leaves it until
+        // it packs: the rest still counts.
+        bytes: bytes(&dir, &mut HashSet::new()).unwrap_or_default(),
+    };
+    plan.aur = builds(cx)?.into_iter().map(sized).collect();
+    Ok(())
+}
+
 /// The bytes of the files and links in `path`, a file of several names once, as far as it can
 /// be read. None where there is no such path.
 fn bytes(path: &Path, seen: &mut HashSet<(u64, u64)>) -> Option<u64> {
@@ -212,10 +241,8 @@ fn docker_socket(cx: &Cx) -> Result<String> {
     Ok(listens.split(' ').next().unwrap_or_default().to_string())
 }
 
-/// The system's Docker, asked and cleaned up only while it runs: its socket would start it, and
-/// with it every container set to restart. The socket is where systemd listens, writable for the
-/// group docker.
-fn plan_docker(cx: &Cx) -> Result<Option<Engine>> {
+/// The system's Docker, where it is installed.
+fn plan_docker(cx: &Cx, plan: &mut Plan) -> Result {
     let installed = has(cx, "docker")
         && cx
             .cmd("systemctl", ["cat", "docker.service"])
@@ -223,14 +250,22 @@ fn plan_docker(cx: &Cx) -> Result<Option<Engine>> {
             .quiet()
             .ok();
     if !installed {
-        return Ok(None);
+        return Ok(());
     }
+    plan.docker = Some(docker(cx)?);
+    Ok(())
+}
+
+/// Docker is asked and cleaned up only while it runs: its socket would start it, and with it
+/// every container set to restart. The socket is where systemd listens, writable for the group
+/// docker.
+fn docker(cx: &Cx) -> Result<Engine> {
     if !docker_runs(cx) {
-        return Ok(Some(Engine::Stopped));
+        return Ok(Engine::Stopped);
     }
     let socket = docker_socket(cx)?;
     if rustix::fs::access(&*socket, rustix::fs::Access::WRITE_OK).is_err() {
-        return Ok(Some(Engine::Denied));
+        return Ok(Engine::Denied);
     }
     let host = format!("unix://{socket}");
     let usage = |detail: &[&str]| {
@@ -244,16 +279,16 @@ fn plan_docker(cx: &Cx) -> Result<Option<Engine>> {
         let images = usage(&["--verbose"]);
         (total.join(), images)
     });
-    Ok(Some(match (total, images) {
+    Ok(match (total, images) {
         (Ok(Ok(total)), Ok(images)) => Engine::docker(&total, &images),
         _ => Engine::Failed,
-    }))
+    })
 }
 
 /// This user's own Podman storage, which podman reads without a daemon.
-fn plan_podman(cx: &Cx) -> Option<Engine> {
+fn plan_podman(cx: &Cx, plan: &mut Plan) -> Result {
     if !has(cx, "podman") {
-        return None;
+        return Ok(());
     }
     let unused = [
         "images",
@@ -267,39 +302,28 @@ fn plan_podman(cx: &Cx) -> Option<Engine> {
         let usage = cx.cmd("podman", usage).out()?;
         Ok((usage, cx.cmd("podman", unused).out()?))
     };
-    Some(match asked() {
+    plan.podman = Some(match asked() {
         Ok((usage, images)) => Engine::podman(&usage, &images),
         Err(_) => Engine::Failed,
-    })
+    });
+    Ok(())
 }
 
-type Remove = fn(&Cx) -> Result;
-
-/// The parts to clean up, by id, in the order they go. Each finds what it removes right before
-/// removing, with the tool that removes it.
-const PARTS: &[(&str, Remove)] = &[
-    ("orphans", remove_orphans),
-    ("cache", trim_cache),
-    ("aur", remove_builds),
-    ("flatpak", remove_runtimes),
-    ("docker", prune_docker),
-    ("podman", prune_podman),
-];
+/// The parts named by their ids.
+fn parts(ids: &[String]) -> Result<Vec<Part>> {
+    let part = |id: &String| Part::from_id(id).ok_or("no part").or_fail(id);
+    ids.iter().map(part).collect()
+}
 
 fn run(cx: &mut Cx, args: &[String]) -> Result {
-    let taken = |part: &str| args.iter().any(|arg| arg == part);
-    for arg in args {
-        let part = PARTS.iter().find(|(part, _)| part == arg);
-        part.ok_or("no part").or_fail(arg)?;
-    }
+    let taken = parts(args)?;
     // A running build works in one of the folders this removes.
-    if taken("aur") && cx.building()? {
+    if taken.contains(&Part::Aur) && cx.building()? {
         return exit(14);
     }
-    for (part, remove) in PARTS {
-        if taken(part) {
-            remove(cx)?;
-        }
+    for part in Part::ALL.into_iter().filter(|part| taken.contains(part)) {
+        let (_, remove) = removes(part);
+        remove(cx)?;
     }
     Ok(())
 }
@@ -397,20 +421,4 @@ fn prune_podman(cx: &Cx) -> Result {
     let yes = cx.unasked(&["--force"]);
     cx.cmd("podman", ["image", "prune", "--all"].iter().chain(yes))
         .run()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::cleanup::Part;
-
-    #[test]
-    fn every_part_is_a_step_of_the_run_and_every_step_a_part() {
-        let steps = RUN.operation.steps;
-        let mut steps: Vec<&str> = steps.iter().map(|(key, _)| *key).collect();
-        steps.sort();
-        let mut ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
-        ids.sort();
-        assert_eq!(steps, ids);
-    }
 }

@@ -441,6 +441,7 @@ mod tests {
                     .flat_map(|part| part.split("\nconst "))
                     .skip(1);
                 starts.map(|text| {
+                    let text = text.strip_prefix("fn ").unwrap_or(text);
                     let name = text.split(['(', '<', ':']).next().unwrap();
                     (name, text.split("\n}\n").next().unwrap())
                 })
