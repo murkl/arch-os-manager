@@ -326,8 +326,8 @@ fn on_bus<'a>(cx: &'a Cx, program: &str, args: &[&OsStr]) -> Cmd<'a> {
     cx.cmd("dbus-run-session", private.iter().chain(args))
 }
 
-/// Points the update indicator at the program and reads each command back, as GSettings prints
-/// a string: in double quotes where it holds a single one.
+/// Points the update indicator at the program, each command that differs, and reads what it
+/// set back, as GSettings prints a string: in double quotes where it holds a single one.
 fn point_indicator(cx: &Cx, program: &str) -> Result {
     let dir = arch_update_dir().ok_or("not installed");
     let schemas = dir.or_fail(ARCH_UPDATE)?.join("schemas");
@@ -346,10 +346,14 @@ fn point_indicator(cx: &Cx, program: &str) -> Result {
             let schemas = ["--schemadir".as_ref(), schemas.as_os_str()].into_iter();
             schemas.chain([verb, SCHEMA, key].map(OsStr::new)).collect()
         };
+        let differs = || on_bus(cx, "gsettings", &asked("get")).said().0 != value;
+        if !differs() {
+            continue;
+        }
         let mut set = asked("set");
         set.push(value.as_ref());
         on_bus(cx, "gsettings", &set).run()?;
-        if on_bus(cx, "gsettings", &asked("get")).said().0 != value {
+        if differs() {
             return exit(13);
         }
     }

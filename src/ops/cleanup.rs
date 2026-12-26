@@ -80,14 +80,9 @@ fn value(line: &str) -> &str {
     line.split_once(": ").map_or("", |(_, value)| value)
 }
 
-/// Each orphan with its size.
+/// Each orphan with its size. pacman ends with 1 when there is none.
 fn plan_orphans(cx: &Cx) -> Result<Vec<Removed>> {
-    let orphans = orphans(cx)?;
-    if orphans.is_empty() {
-        return Ok(Vec::new());
-    }
-    let asked = ["-Qi", "--"].into_iter().chain(orphans.split('\n'));
-    let about = cx.cmd("pacman", asked).out()?;
+    let about = cx.cmd("pacman", ["-Qdti"]).allow(&[1]).out()?;
     let (mut name, mut sized) = ("", Vec::new());
     for line in about.split('\n') {
         if line.starts_with("Name ") {

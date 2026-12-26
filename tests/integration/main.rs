@@ -337,6 +337,10 @@ const RUN: &[(&str, &str)] = &[("holds", "Test"), ("terminal", "off")];
 const FETCH: &str =
     "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60";
 
+/// How journalctl prints the entries an operation reads.
+const JOURNAL: &str =
+    "--output=json --output-fields=MESSAGE,SYSLOG_IDENTIFIER,_COMM --all --no-pager";
+
 /// No event and no call.
 const NONE: [&str; 0] = [];
 

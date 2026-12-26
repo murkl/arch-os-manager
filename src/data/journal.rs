@@ -53,6 +53,15 @@ impl Entry {
     }
 }
 
+/// How journalctl prints what `parse` reads: the fields it takes, beside the time, which comes
+/// with each. Without --all a message over 4 KiB, such as a stack trace, comes as null.
+pub const FORMAT: [&str; 4] = [
+    "--output=json",
+    "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_COMM",
+    "--all",
+    "--no-pager",
+];
+
 pub fn parse(out: &str) -> Vec<Entry> {
     out.lines()
         .filter_map(|line| {

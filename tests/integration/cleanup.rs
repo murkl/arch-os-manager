@@ -35,7 +35,7 @@ fn planned(parts: Value) -> Vec<Value> {
 /// pacman with two orphans and one other package installed.
 const ORPHANS: &str = r#"case "$*" in
     -Qdtq) printf 'lib-a\nlib-b\n' ;;
-    "-Qi -- lib-a lib-b")
+    -Qdti)
         printf '%s\n' 'Name            : lib-a' 'Description     : Size : none' \
             'Installed Size  : 1.50 MiB' '' 'Name            : lib-b' 'Installed Size  : 12.00 KiB'
         ;;
@@ -52,13 +52,13 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     assert_eq!(none.events, NONE);
     assert_eq!((none.code, &*none.err), (Some(0), ""));
     assert_eq!(told(&none.out), planned(json!({})));
-    assert_eq!(none.calls, ["pacman -Qdtq", "pacman-conf CacheDir"]);
+    assert_eq!(none.calls, ["pacman -Qdti", "pacman-conf CacheDir"]);
     // A list it could not get is none, and no failure.
     sandbox.stand_in("pacman-conf", "exit 1");
     let unlisted = sandbox.op("cleanup plan", &[]);
     assert_eq!(told(&unlisted.out), planned(json!({})));
     assert_eq!(unlisted.events, NONE);
-    assert_eq!(unlisted.calls, ["pacman -Qdtq", "pacman-conf CacheDir"]);
+    assert_eq!(unlisted.calls, ["pacman -Qdti", "pacman-conf CacheDir"]);
     assert_eq!((unlisted.code, unlisted.events.len()), (Some(0), 0));
 
     sandbox.stand_in("pacman", ORPHANS).configured();
@@ -97,8 +97,7 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     assert_eq!(
         plan.calls,
         [
-            "pacman -Qdtq",
-            "pacman -Qi -- lib-a lib-b",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             &format!("{listed} --keep 3"),
             &format!("{listed} --uninstalled --keep 0"),
@@ -114,8 +113,7 @@ fn the_plan_sizes_orphans_cache_and_builds() {
     assert_eq!(
         moved.calls,
         [
-            "pacman -Qdtq",
-            "pacman -Qi -- lib-a lib-b",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             &*format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --keep 3"),
             &*format!(
@@ -132,25 +130,13 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
     let sandbox = Sandbox::new("cleanup-plan-fail");
     let dir = sandbox.dir.display().to_string();
     sandbox.stand_in("pacman-conf", "exit 0");
-    sandbox.stand_in("pacman", "echo lib-a; exit 2");
-    let unlisted = sandbox.op("cleanup plan", &[]);
-    assert_eq!(unlisted.calls, ["pacman -Qdtq"]);
-    assert_eq!(
-        (unlisted.code, &*unlisted.out, &unlisted.events[..]),
-        (Some(1), "", &["fail\t2".to_string()][..])
-    );
-
-    let broken = r#"if [ "$1" = -Qi ]; then
-        printf '%s\n' 'Name            : lib-a' 'Installed Size  : 1.50 MiB'
-        exit 3
-    fi
-    echo lib-a"#;
+    let broken = "printf '%s\\n' 'Name            : lib-a' 'Installed Size  : 1.50 MiB'; exit 3";
     sandbox.stand_in("pacman", broken);
     let partial = sandbox.op("cleanup plan", &[]);
     assert_eq!(partial.code, Some(1));
     assert_eq!(partial.out, "");
     assert_eq!(partial.events, ["fail\t3"]);
-    assert_eq!(partial.calls, ["pacman -Qdtq", "pacman -Qi -- lib-a"]);
+    assert_eq!(partial.calls, ["pacman -Qdti"]);
 
     sandbox.stand_in("pacman", "exit 1").configured();
     sandbox.file("pkg/a-1.pkg.tar.zst", "123");
@@ -159,7 +145,7 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
     assert_eq!(
         unchosen.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             &*format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --keep 3")
         ]
@@ -172,7 +158,7 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
     assert_eq!(
         vanished.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             &*format!("paccache --dryrun -vv --nocolor --cachedir={dir}/pkg --keep 3"),
             &*format!(
@@ -187,14 +173,14 @@ fn the_plan_ends_where_a_tool_it_needs_fails() {
 
     sandbox.stand_in("paccache", "exit 0");
     builds(&sandbox);
-    sandbox.stand_in("pacman", r#"if [ "$1" = -Qdtq ]; then exit 1; fi"#);
+    sandbox.stand_in("pacman", r#"if [ "$1" = -Qdti ]; then exit 1; fi"#);
     sandbox.stand_in("pacman-conf", r#"if [ "$1" = DBPath ]; then exit 5; fi"#);
     let unread = sandbox.op("cleanup plan", &[]);
     assert_eq!(unread.code, Some(1));
     assert_eq!(
         unread.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "pacman -Qq",
             "pacman-conf DBPath"
@@ -231,7 +217,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
         let answers = answers.replace("ACTIVE", active).replace("SOCKET", socket);
         sandbox.stand_in("systemctl", &answers);
     };
-    let asked = ["pacman -Qdtq", "pacman-conf CacheDir", "docker --version"];
+    let asked = ["pacman -Qdti", "pacman-conf CacheDir", "docker --version"];
     let with = |more: &[&'static str]| [&asked[..], more].concat();
 
     sandbox.stand_in("systemctl", "exit 1");
@@ -259,7 +245,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     assert_eq!(
         denied.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "docker --version",
             "systemctl cat docker.service",
@@ -282,7 +268,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
     assert_eq!(
         unknown.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "docker --version",
             "systemctl cat docker.service",
@@ -306,7 +292,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
             &*format!("docker --host unix://{dir}/docker.sock system df --format json"),
             &*format!("docker --host unix://{dir}/docker.sock system df --verbose --format json"),
             "docker --version",
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "systemctl cat docker.service",
             "systemctl is-active --quiet docker.service",
@@ -341,7 +327,7 @@ fn the_plan_asks_docker_only_while_it_runs_and_may_be_asked() {
                     "docker --host unix://{dir}/docker.sock system df --verbose --format json"
                 ),
                 "docker --version",
-                "pacman -Qdtq",
+                "pacman -Qdti",
                 "pacman-conf CacheDir",
                 "systemctl cat docker.service",
                 "systemctl is-active --quiet docker.service",
@@ -375,7 +361,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
     assert_eq!(
         ready.events,
         [
-            "cmd\tpacman -Qdtq",
+            "cmd\tpacman -Qdti",
             "cmd\tpacman-conf CacheDir",
             "cmd\tdocker --version",
             "cmd\tpodman --version",
@@ -386,7 +372,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
     assert_eq!(
         ready.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "podman --version",
             "podman system df --format {{json .}}",
@@ -425,7 +411,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
     assert_eq!(
         unused.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "podman --version",
             "podman system df --format {{json .}}",
@@ -440,7 +426,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
     assert_eq!(
         failed.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "podman --version",
             "podman system df --format {{json .}}",
@@ -454,7 +440,7 @@ fn the_plan_lists_the_unused_images_of_podman() {
     assert_eq!(
         failed.calls,
         [
-            "pacman -Qdtq",
+            "pacman -Qdti",
             "pacman-conf CacheDir",
             "podman --version",
             "podman system df --format {{json .}}"

@@ -396,16 +396,16 @@ fn the_update_indicator_is_pointed_at_the_program() {
         ("update-cmd", "--window upgrade"),
         ("package-manager", "--window"),
     ];
-    let direct: Vec<String> = commands
-        .iter()
-        .flat_map(|(key, arguments)| {
-            let value = format!("'\"{program}\" {arguments}'");
-            [
-                format!("{} {value}", schema("set", key)),
-                schema("get", key),
-            ]
-        })
-        .collect();
+    // A command that differs is set and read back.
+    let pointed = |value: &dyn Fn(&str) -> String| -> Vec<String> {
+        let set = |(key, arguments): &(&str, &str)| {
+            let set = format!("{} {}", schema("set", key), value(arguments));
+            [schema("get", key), set, schema("get", key)]
+        };
+        commands.iter().flat_map(set).collect()
+    };
+    let direct = pointed(&|arguments| format!("'\"{program}\" {arguments}'"));
+    let kept: Vec<String> = commands.iter().map(|(key, _)| schema("get", key)).collect();
 
     let files = sandbox.tree();
 
@@ -429,18 +429,22 @@ fn the_update_indicator_is_pointed_at_the_program() {
     assert_eq!(sandbox.tree(), files);
     assert_eq!((session.code, &*session.out), (Some(0), ""));
     assert_eq!(session.events, NONE);
-    assert_eq!(session.calls, direct);
+    assert_eq!(session.calls, kept);
     let empty = [("DBUS_SESSION_BUS_ADDRESS", "")];
     let unnamed = sandbox.op_of("desktop apply", &args, &empty);
     assert_eq!((unnamed.code, &*unnamed.out), (Some(0), ""));
     assert_eq!(unnamed.events, NONE);
+    let through: Vec<String> = kept
+        .iter()
+        .flat_map(|call| [format!("dbus-run-session -- {call}"), call.clone()])
+        .collect();
     assert_eq!(unnamed.calls, through);
     assert_eq!(sandbox.tree(), files);
     let _socket = std::os::unix::net::UnixListener::bind(sandbox.dir.join("runtime/bus")).unwrap();
     let found = sandbox.op_of("desktop apply", &args, &[]);
     assert_eq!((found.code, &*found.out), (Some(0), ""));
     assert_eq!(found.events, NONE);
-    assert_eq!(found.calls, direct);
+    assert_eq!(found.calls, kept);
     assert_eq!(sandbox.tree(), files);
 
     // GSettings prints a string that holds a single quote in double ones.
@@ -449,16 +453,7 @@ fn the_update_indicator_is_pointed_at_the_program() {
     assert_eq!(single.out, "");
     assert_eq!(single.events, NONE);
     assert_eq!(single.code, Some(0));
-    let doubled: Vec<String> = commands
-        .iter()
-        .flat_map(|(key, arguments)| {
-            let value = format!(r#""\"/opt/it's/system-manager\" {arguments}""#);
-            [
-                format!("{} {value}", schema("set", key)),
-                schema("get", key),
-            ]
-        })
-        .collect();
+    let doubled = pointed(&|arguments| format!(r#""\"/opt/it's/system-manager\" {arguments}""#));
     assert_eq!(single.calls, doubled);
     assert_eq!(sandbox.tree(), files);
 
@@ -467,19 +462,19 @@ fn the_update_indicator_is_pointed_at_the_program() {
     let unset = sandbox.op_of("desktop apply", &args, &[]);
     assert_eq!(unset.out, "");
     assert_eq!((unset.code, &unset.events[..]), (Some(13), &[][..]));
-    assert_eq!(unset.calls, direct[..2]);
+    assert_eq!(unset.calls, direct[..3]);
     assert_eq!(sandbox.tree(), files);
     sandbox.stand_in("gsettings", r#"if [ "$3" = get ]; then exit 1; fi"#);
     let unread = sandbox.op_of("desktop apply", &args, &[]);
     assert_eq!(unread.out, "");
     assert_eq!(unread.events, NONE);
-    assert_eq!((unread.code, &unread.calls[..]), (Some(13), &direct[..2]));
+    assert_eq!((unread.code, &unread.calls[..]), (Some(13), &direct[..3]));
     assert_eq!(sandbox.tree(), files);
     sandbox.stand_in("gsettings", "exit 2");
     let failed = sandbox.op_of("desktop apply", &args, &[]);
     assert_eq!((failed.code, &*failed.out), (Some(1), ""));
     assert_eq!(failed.events, ["fail\t2"]);
-    assert_eq!(failed.calls, direct[..1]);
+    assert_eq!(failed.calls, direct[..2]);
     assert_eq!(sandbox.tree(), files);
 }
 

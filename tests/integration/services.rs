@@ -78,7 +78,9 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
     assert_eq!(log.events, NONE);
     assert_eq!(
         log.calls,
-        ["journalctl --user-unit pipewire.service -n 30 --output=json --all --no-pager"]
+        [format!(
+            "journalctl --user-unit pipewire.service -n 30 {JOURNAL}"
+        )]
     );
     assert_eq!(told(&log.out), [logged("--user-unit pipewire.service")]);
     let log = sandbox.op("services log system sshd.service", &[]);
@@ -86,7 +88,7 @@ fn services_are_listed_per_scope_and_changed_only_as_offered() {
     assert_eq!(log.events, NONE);
     assert_eq!(
         log.calls,
-        ["journalctl --unit sshd.service -n 30 --output=json --all --no-pager"]
+        [format!("journalctl --unit sshd.service -n 30 {JOURNAL}")]
     );
     assert_eq!(told(&log.out), [logged("--unit sshd.service")]);
 

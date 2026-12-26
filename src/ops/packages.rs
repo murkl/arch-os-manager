@@ -7,7 +7,7 @@ use std::path::Path;
 use super::exec::{OrFail, Scratch, arg, pass, tell, unknown};
 use super::{Area, BUILDING, Cx, GONE, Hint, OUTDATED, Op, Operation, Query, Result, aur, exit};
 use crate::data::aur::Package;
-use crate::data::packages::{Found, Installed, parse_info, parse_search};
+use crate::data::packages::{Found, Installed, field, parse_info, parse_search};
 use crate::data::versions::{Version, Versions};
 
 /// Where `install` and `change` take a package from, and what else `change` does with one.
@@ -153,22 +153,20 @@ fn aur_info(cx: &mut Cx, args: &[String]) -> Result {
 }
 
 /// `SYNC` and repo/name, or `LOCAL` and the name of the installed package. For a name pacman
-/// -Q also answers with a package that provides it, which is another.
+/// -Q also answers with a package that provides it, which is another by its `Name`.
 fn info(cx: &mut Cx, args: &[String]) -> Result {
-    let about = |asked: [&str; 3]| cx.cmd("pacman", asked).out().ok();
+    let about = |details: Result<String>| Some(parse_info(&details.ok()?));
     let found = match arg(args, 0)? {
-        SYNC => about(["-Si", "--", arg(args, 1)?]),
+        SYNC => about(cx.cmd("pacman", ["-Si", "--", arg(args, 1)?]).out()),
         LOCAL => {
             let name = arg(args, 1)?;
-            let (named, _) = cx.cmd("pacman", ["-Qq", "--", name]).quiet().said();
-            (named == name)
-                .then(|| about(["-Qi", "--", name]))
-                .flatten()
+            let installed = about(cx.cmd("pacman", ["-Qi", "--", name]).quiet().out());
+            installed.filter(|fields| field(fields, "Name") == Some(name))
         }
         other => return unknown(other),
     };
     match found {
-        Some(details) => INFO.tell(&parse_info(&details)),
+        Some(fields) => INFO.tell(&fields),
         None => exit(NOT_FOUND),
     }
 }

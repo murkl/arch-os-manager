@@ -281,11 +281,10 @@ fn the_details_of_a_package_are_of_that_package_only() {
     let sandbox = Sandbox::new("packages-info");
     let answers = r#"case "$1 $3" in
         "-Si core/foo") echo 'Repository      : core' ;;
-        "-Qq foo") echo foo ;;
-        "-Qq sh") echo bash ;;
-        "-Qq half") echo half ;;
         "-Qi foo") printf '%s\n' 'Name            : foo' 'Depends On      : glibc' \
             '                  bash' 'Licenses        : None' ;;
+        "-Qi sh") printf '%s\n' 'Name            : bash' 'Provides        : sh' ;;
+        "-Qi half") echo 'Version         : 1-1' ;;
         *) echo "error: package '$3' was not found" >&2; exit 1 ;;
     esac"#;
     sandbox.stand_in("pacman", answers);
@@ -310,22 +309,22 @@ fn the_details_of_a_package_are_of_that_package_only() {
         ["Licenses", "None"]
     ]);
     assert_eq!((local.code, told(&local.out)), (Some(0), vec![details]));
-    assert_eq!(local.calls, ["pacman -Qq -- foo", "pacman -Qi -- foo"]);
+    assert_eq!(local.calls, ["pacman -Qi -- foo"]);
     // A package that provides the name is another.
     let provided = sandbox.op("packages info local sh", &[]);
     assert_eq!(provided.events, NONE);
     assert_eq!((provided.code, &*provided.out), (Some(11), ""));
-    assert_eq!(provided.calls, ["pacman -Qq -- sh"]);
+    assert_eq!(provided.calls, ["pacman -Qi -- sh"]);
     let missing = sandbox.op("packages info local gone", &[]);
     assert_eq!(missing.out, "");
     assert_eq!(missing.events, NONE);
-    assert_eq!(missing.calls, ["pacman -Qq -- gone"]);
+    assert_eq!(missing.calls, ["pacman -Qi -- gone"]);
     assert_eq!((missing.code, &*missing.err), (Some(11), ""));
     let unread = sandbox.op("packages info local half", &[]);
     assert_eq!(unread.out, "");
     assert_eq!(unread.events, NONE);
     assert_eq!(unread.code, Some(11));
-    assert_eq!(unread.calls, ["pacman -Qq -- half", "pacman -Qi -- half"]);
+    assert_eq!(unread.calls, ["pacman -Qi -- half"]);
 }
 
 /// pacsort as it is called, in an order that does not depend on the one of its input.

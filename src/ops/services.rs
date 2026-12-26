@@ -66,23 +66,15 @@ fn list(cx: &mut Cx, args: &[String]) -> Result {
     LIST.tell(&services::parse(&units, &files, &session, user).or_fail("systemctl")?)
 }
 
-/// The scope, then the unit: its latest journal entries. Without --all a message over
-/// 4 KiB, such as a core dump's stack trace, comes as null.
+/// The scope, then the unit: its latest journal entries.
 fn log(cx: &mut Cx, args: &[String]) -> Result {
     let scope = if of_user(args)? {
         "--user-unit"
     } else {
         "--unit"
     };
-    let entries = [
-        scope,
-        arg(args, 1)?,
-        "-n",
-        "30",
-        "--output=json",
-        "--all",
-        "--no-pager",
-    ];
+    let entries = [scope, arg(args, 1)?, "-n", "30"];
+    let entries = entries.iter().chain(&journal::FORMAT);
     LOG.tell(&journal::parse(&cx.cmd("journalctl", entries).out()?))
 }
 
