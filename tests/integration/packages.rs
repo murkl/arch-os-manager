@@ -488,6 +488,22 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
 }
 
 #[test]
+fn what_is_no_package_name_reaches_neither_the_cache_nor_the_archive() {
+    let sandbox = Sandbox::new("packages-versions-refused");
+    sandbox.configured().stand_in("curl", "printf '\\n200'");
+    for name in ["a[1-3]", "../x", "a/b", "-a", ".a", "a b", "a?b", ""] {
+        let refused = sandbox.op_of("packages versions", &[name], &[]);
+        assert_eq!(refused.calls, NONE, "{name}");
+        assert_eq!(
+            (refused.code, &*refused.out, &refused.events[..]),
+            (Some(1), "", &["fail\t1".to_string()][..]),
+            "{name}"
+        );
+        assert_eq!(refused.err, format!("{name}: not offered\n"), "{name}");
+    }
+}
+
+#[test]
 fn unmet_dependencies_are_those_no_repository_provides() {
     let mut sandbox = Sandbox::new("packages-unmet");
     sandbox.input = true;

@@ -99,8 +99,8 @@ pub struct Pin<'a> {
     pkgbuild: &'a str,
 }
 
-/// Whether a package base may have the name.
-fn names(base: &str) -> bool {
+/// Whether a package or its base may have the name.
+pub fn names(base: &str) -> bool {
     let known = |c: char| c.is_ascii_alphanumeric() || "@._+-".contains(c);
     !base.is_empty() && !base.starts_with(['.', '-']) && base.chars().all(known)
 }

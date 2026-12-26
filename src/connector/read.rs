@@ -14,7 +14,7 @@ use crate::data;
 use crate::i18n::{self, t};
 use crate::ops::features::{Features, Status};
 use crate::ops::{self, Op};
-use crate::run::{self, Failure, query_bytes};
+use crate::run::{self, Failure, query_bytes_up_to};
 use crate::settings::Settings;
 use crate::state::State;
 use crate::target::Target;
@@ -263,12 +263,8 @@ pub fn setup() -> (Settings, Result<Features, Failure>) {
 pub fn read(op: Op, args: &[String]) -> Result<Value, Failure> {
     let shape = shape(op).ok_or_else(|| Failure::new(op, "not a reading"))?;
     let given: Vec<&str> = args.iter().map(String::as_str).collect();
-    let answer = query_bytes(op, &given)?;
-    let answer = match answer.len() > LARGEST {
-        true => Err(format!("more than {LARGEST} bytes")),
-        false => shape(&answer),
-    };
-    answer.map_err(|e| {
+    let answer = query_bytes_up_to(op, &given, LARGEST)?;
+    shape(&answer).map_err(|e| {
         crate::error!("{op}: {e}");
         Failure::new(op, e)
     })

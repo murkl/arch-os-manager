@@ -21,7 +21,7 @@ const NICE: i32 = 10;
 
 /// Runs a query and returns its answer. One that elevates is refused.
 pub fn query<T: DeserializeOwned>(query: Query<T>, args: &[&str]) -> Result<T, Failure> {
-    let answer = logged(query.op, args, LIMIT, &mut |_| {})?;
+    let answer = logged(query.op, args, LIMIT, usize::MAX, &mut |_| {})?;
     value(query.op, &answer)
 }
 
@@ -38,6 +38,7 @@ pub fn query_each<T: DeserializeOwned>(
         query.op,
         args,
         limit,
+        usize::MAX,
         &mut handed(query.op, &mut unread, each),
     )?;
     unread.map_or(Ok(()), Err)
@@ -68,7 +69,13 @@ pub fn query_bytes(op: Op, args: &[&str]) -> Result<Vec<u8>, Failure> {
 
 /// As query_bytes, for an operation that waits longer than a query does.
 pub fn query_bytes_within(op: Op, args: &[&str], limit: Duration) -> Result<Vec<u8>, Failure> {
-    logged(op, args, limit, &mut |_| {})
+    logged(op, args, limit, usize::MAX, &mut |_| {})
+}
+
+/// As query_bytes, for what another program asks: an answer of more than `most` bytes ends the
+/// operation and fails.
+pub fn query_bytes_up_to(op: Op, args: &[&str], most: usize) -> Result<Vec<u8>, Failure> {
+    logged(op, args, LIMIT, most, &mut |_| {})
 }
 
 /// The value an answer holds. Anything else is a failure of the operation that says so.
@@ -84,11 +91,12 @@ fn logged(
     op: Op,
     args: &[&str],
     limit: Duration,
+    most: usize,
     each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     assert!(!op.operation.sudo, "{op} elevates and runs only as a run");
     let started = Instant::now();
-    let result = run(op, args, limit, each);
+    let result = run(op, args, limit, most, each);
     let millis = started.elapsed().as_millis();
     match &result {
         Ok(out) => crate::info!(
@@ -108,19 +116,22 @@ fn run(
     op: Op,
     args: &[&str],
     limit: Duration,
+    most: usize,
     each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let given = GIVEN.lock().unwrap().clone();
     let cmd = command(op, &args, &given).map_err(|e| Failure::new(op, e))?;
-    collect(op, cmd, limit, each)
+    collect(op, cmd, limit, most, each)
 }
 
-/// What the command of a query printed, within the limit, each line told as it comes.
+/// What the command of a query printed, within the limit and up to `most` bytes, each line told
+/// as it comes.
 fn collect(
     op: Op,
     mut cmd: Command,
     limit: Duration,
+    most: usize,
     each: &mut dyn FnMut(&[u8]),
 ) -> Result<Vec<u8>, Failure> {
     let (events, events_w) = pipe().map_err(|e| Failure::new(op, e.to_string()))?;
@@ -147,6 +158,11 @@ fn collect(
     let stderr = child.stderr.take().map(read_thread);
     let events = read_thread(std::fs::File::from(events));
     let pid = child.id() as i32;
+    let end = move || {
+        if let Some(group) = rustix::process::Pid::from_raw(pid) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    };
     let timed_out = Arc::new(AtomicBool::new(false));
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let flag = timed_out.clone();
@@ -154,9 +170,7 @@ fn collect(
         // Only the limit: a channel gone means the query ended another way.
         if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
             flag.store(true, Ordering::SeqCst);
-            if let Some(group) = rustix::process::Pid::from_raw(pid) {
-                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            }
+            end();
         }
     });
 
@@ -165,8 +179,14 @@ fn collect(
         let mut lines = BufReader::new(stdout);
         loop {
             let start = out.len();
-            match lines.read_until(b'\n', &mut out) {
+            // One byte past the bound tells an answer over it from one that fills it.
+            let within = (most - start).saturating_add(1) as u64;
+            match lines.by_ref().take(within).read_until(b'\n', &mut out) {
                 Ok(0) | Err(_) => break,
+                Ok(_) if out.len() > most => {
+                    end();
+                    break;
+                }
                 Ok(_) => each(out[start..].strip_suffix(b"\n").unwrap_or(&out[start..])),
             }
         }
@@ -180,8 +200,15 @@ fn collect(
     let _ = done.send(());
 
     let stderr = String::from_utf8_lossy(&stderr);
-    if timed_out.load(Ordering::SeqCst) {
-        let mut f = Failure::new(op, format!("{op}: no answer within {} s", limit.as_secs()));
+    let stopped = if timed_out.load(Ordering::SeqCst) {
+        Some(format!("{op}: no answer within {} s", limit.as_secs()))
+    } else if out.len() > most {
+        Some(format!("more than {most} bytes"))
+    } else {
+        None
+    };
+    if let Some(why) = stopped {
+        let mut f = Failure::new(op, why);
         f.tail = stderr.lines().map(str::to_string).collect();
         return Err(f);
     }
@@ -254,7 +281,7 @@ mod tests {
             printed.arg(lines);
             let (mut seen, mut unread) = (Vec::new(), None);
             let mut each = handed(NOTIFY.op, &mut unread, |notice: Notice| seen.push(notice));
-            let out = collect(NOTIFY.op, printed, LIMIT, &mut each);
+            let out = collect(NOTIFY.op, printed, LIMIT, usize::MAX, &mut each);
             drop(each);
             (out.is_ok(), seen, unread.map(|failure| failure.detail))
         };
@@ -271,5 +298,32 @@ mod tests {
             says.starts_with("desktop notify: answer not read: "),
             "{says}"
         );
+    }
+
+    #[test]
+    fn an_answer_past_its_bound_ends_the_operation_and_fails() {
+        let printed = |script: &str| {
+            let mut bash = Command::new("/usr/bin/bash");
+            bash.args(["-c", script]);
+            let mut lines = Vec::new();
+            let limit = Duration::from_secs(5);
+            let out = collect(LIST.op, bash, limit, 8, &mut |line| {
+                lines.push(line.to_vec())
+            });
+            (out.map_err(|failure| failure.detail), lines)
+        };
+        let (out, lines) = printed("echo abc; echo def");
+        assert_eq!(out.as_deref(), Ok(&b"abc\ndef\n"[..]));
+        assert_eq!(lines, [b"abc", b"def"]);
+        // It goes on printing whoever reads, in a line that never ends and in lines.
+        for endless in [
+            "trap '' PIPE; echo abc; while :; do printf defgh; done 2>/dev/null",
+            "trap '' PIPE; while echo abc || :; do :; done 2>/dev/null",
+        ] {
+            let (out, lines) = printed(endless);
+            assert_eq!(out, Err("more than 8 bytes".into()), "{endless}");
+            assert_eq!(lines.first().map(Vec::as_slice), Some(&b"abc"[..]));
+            assert!(lines.len() <= 2, "{lines:?}");
+        }
     }
 }

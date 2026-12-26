@@ -240,6 +240,10 @@ fn linked(page: &str) -> impl Iterator<Item = &str> {
 /// Archive, which keeps every build of the official repositories, the cache still counts.
 fn versions(cx: &mut Cx, args: &[String]) -> Result {
     let name = arg(args, 0)?;
+    // The name becomes part of a path and of an address.
+    if !aur::names(name) {
+        return unknown(name);
+    }
     // The first place of each version.
     let mut found = BTreeMap::new();
     let mut note = |cached: bool, location: String| {
