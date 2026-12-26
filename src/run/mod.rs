@@ -94,7 +94,7 @@ static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 fn runtime(named: Option<std::ffi::OsString>) -> PathBuf {
     named
         .filter(|dir| !dir.is_empty())
-        .map_or_else(ops::exec::temporary, PathBuf::from)
+        .map_or_else(ops::temporary, PathBuf::from)
 }
 
 /// The folder of this process for texts, made once and readable by this user only.

@@ -3,8 +3,9 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::ago;
 use super::run::{Job, start};
-use crate::data::{ago, date};
+use crate::data::date;
 use crate::i18n::t;
 use crate::ops;
 use crate::run::{self, Failure, query_bytes};

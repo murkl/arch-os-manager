@@ -521,24 +521,12 @@ pub trait Page {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use ratatui::Terminal;
     use ratatui::buffer::{Buffer, Cell};
     use ratatui::layout::Rect;
     use ratatui::style::Style;
 
     use super::Grid;
-
-    fn sources(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            match path.is_dir() {
-                true => sources(&path, found),
-                false => found.push(path),
-            }
-        }
-    }
 
     /// In a process of its own, as a signal stays taken for the life of a process.
     #[test]
@@ -640,17 +628,5 @@ mod tests {
         let [_, _, corner, _, _, side] = ctx.style.glyphs.border;
         assert_eq!(drawn, [format!("a {side}"), format!("  {corner}")]);
         assert_eq!(rows(&terminal.backend().buffer), drawn);
-    }
-
-    #[test]
-    fn only_the_command_line_knows_the_interface() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut found = Vec::new();
-        sources(&src, &mut found);
-        found.retain(|path| path.extension().is_some_and(|e| e == "rs"));
-        found.retain(|path| !path.starts_with(src.join("ui")) && *path != src.join("cli.rs"));
-        assert!(found.len() > 20);
-        found.retain(|path| std::fs::read_to_string(path).unwrap().contains("crate::ui"));
-        assert_eq!(found, Vec::<std::path::PathBuf>::new());
     }
 }

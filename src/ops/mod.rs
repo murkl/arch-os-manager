@@ -5,7 +5,7 @@
 pub mod aur;
 pub mod cleanup;
 pub mod desktop;
-pub mod exec;
+mod exec;
 pub mod features;
 pub mod firmware;
 pub mod link;
@@ -19,7 +19,7 @@ pub mod system;
 pub mod upgrade;
 
 pub use aur::makepkg;
-pub use exec::{Cx, Fail, Lock, Result, exit, lock_path};
+pub use exec::{Cx, Fail, Lock, Result, exit, lock_path, temporary};
 pub use link::{Event, Failed, Given};
 
 use std::marker::PhantomData;

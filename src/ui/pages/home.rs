@@ -3,7 +3,8 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::data::{ago, journal};
+use super::ago;
+use crate::data::journal;
 use crate::i18n::{t, tf, tn};
 use crate::target::{HOME, Target, all};
 use crate::ui::widgets::gauge;

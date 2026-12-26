@@ -21,8 +21,6 @@ pub fn zone() -> &'static jiff::tz::TimeZone {
     ZONE.get_or_init(jiff::tz::TimeZone::system)
 }
 
-use crate::i18n::{t, tf};
-
 /// `8.08 MiB` as bytes, as pacman prints sizes.
 pub fn parse_size(s: &str) -> u64 {
     let mut parts = s.split_whitespace();
@@ -51,21 +49,6 @@ pub fn format_size(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }
-}
-
-/// How long ago, in days of the calendar.
-pub fn ago(then: jiff::Timestamp) -> String {
-    match days(then, jiff::Timestamp::now(), zone()) {
-        0 => t("today").to_string(),
-        1 => t("yesterday").to_string(),
-        n => tf("{n} days ago", &[("n", &n)]),
-    }
-}
-
-/// The midnights of `zone` between two moments.
-fn days(then: jiff::Timestamp, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> i32 {
-    let date = |at: jiff::Timestamp| at.to_zoned_datetime(zone.clone()).date();
-    (date(now) - date(then)).get_days().max(0)
 }
 
 /// A local date as `2026-10-15`.
