@@ -371,6 +371,7 @@ impl Cx {
 }
 
 /// A program about to start.
+#[must_use = "starts nothing until it is run"]
 pub struct Cmd<'a> {
     cx: &'a Cx,
     inner: Command,

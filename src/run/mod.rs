@@ -44,7 +44,7 @@ pub fn missing(op: Op, features: &Features) -> Option<&'static str> {
 }
 
 /// What the settings mean for an operation, and the optional packages once they are known. The one
-/// place that says so: the start, the probe and every switch in Settings call it.
+/// place that says so: the start, the probe and every change of the settings call it.
 pub fn configure(settings: &crate::settings::Settings, features: Option<&Features>) {
     let mut given = GIVEN.lock().unwrap();
     given.verbose = settings.terminal();

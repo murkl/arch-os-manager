@@ -28,6 +28,7 @@ pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
 
 /// The lock beside a file, held exclusively until it is dropped. Without one, as on a folder that
 /// cannot be written, the update goes ahead unguarded.
+#[must_use = "dropped, the lock is free again"]
 pub fn hold(path: &Path) -> Option<File> {
     let lock = path.with_extension("lock");
     if let Some(dir) = lock.parent() {

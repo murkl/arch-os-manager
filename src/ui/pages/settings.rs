@@ -278,14 +278,12 @@ impl Page for SettingsPage {
             Target::Flatpak => {
                 let on = flipped(ctx.settings.flatpak);
                 ctx.set(move |s| s.flatpak = on);
-                run::configure(&ctx.settings, ctx.features());
                 ctx.reload();
                 Flow::Stay
             }
             Target::AurReview => {
                 let on = flipped(ctx.settings.aur_review);
                 ctx.set(move |s| s.aur_review = on);
-                run::configure(&ctx.settings, ctx.features());
                 Flow::Stay
             }
             Target::Connector if ctx.settings.connector == Some(true) => {
@@ -462,7 +460,6 @@ impl ChoicePage {
             Target::Notifications | Target::AurHelper => ctx.reload(),
             _ => {}
         }
-        run::configure(&ctx.settings, ctx.features());
     }
 
     fn preview(&self, ctx: &mut Ctx) {

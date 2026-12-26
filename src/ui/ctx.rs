@@ -379,10 +379,11 @@ impl Ctx {
         fetch::serial(move || send(job()));
     }
 
-    /// Changes the settings here and, behind the interface, in their file, which another window
-    /// may have changed meanwhile. A failure shows in Settings.
+    /// Changes the settings here, for the operations and, behind the interface, in their file,
+    /// which another window may have changed meanwhile. A failure shows in Settings.
     pub fn set(&mut self, change: impl Fn(&mut Settings) + Send + 'static) {
         change(&mut self.settings);
+        run::configure(&self.settings, self.features());
         self.store(move || Fresh::Saved(Settings::update(change)));
     }
 
