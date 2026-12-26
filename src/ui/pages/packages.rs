@@ -8,8 +8,7 @@ use ratatui::layout::Rect;
 
 use super::review;
 use super::run::{Builds, Job, start};
-use crate::data::packages::{Found, day, escape_regex, field};
-use crate::data::versions::Versions;
+use crate::data::packages::{Found, Versions, day, escape_regex, field};
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
 use crate::ops;

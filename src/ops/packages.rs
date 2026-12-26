@@ -10,8 +10,7 @@ use super::{
     UNREVIEWED, aur, exit,
 };
 use crate::data::aur::Package;
-use crate::data::packages::{Found, Installed, field, parse_info, parse_search};
-use crate::data::versions::{Version, Versions};
+use crate::data::packages::{Found, Installed, Version, Versions, field, parse_info, parse_search};
 
 /// Where `install` and `change` take a package from, and what else `change` does with one.
 pub const REPO: &str = "repo";

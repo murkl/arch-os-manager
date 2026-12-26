@@ -6,7 +6,6 @@ mod draw;
 mod fetch;
 mod highlight;
 pub(crate) mod icon;
-mod logo;
 mod pages;
 mod raster;
 mod signs;

@@ -106,12 +106,13 @@ impl Page for ServicesPage {
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        super::search_hints(
-            self.list
-                .filter
-                .as_ref()
-                .is_some_and(|f| !f.text.is_empty()),
-        )
+        // The filter is always there, so esc clears it first.
+        let typed = self.list.filter.as_ref();
+        let esc = match typed.is_some_and(|f| !f.text.is_empty()) {
+            true => Does::ClearSearch,
+            false => Does::Back,
+        };
+        vec![("↑↓", Does::Choose), ("⏎", Does::Open), ("esc", esc)]
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {

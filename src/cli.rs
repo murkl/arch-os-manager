@@ -117,11 +117,11 @@ pub fn main() -> ExitCode {
     {
         return crate::ops::main(operation);
     }
-    if let [command, parent, every] = args.as_slice()
+    if let [command, parent] = args.as_slice()
         && command == "sudo-renew"
-        && let (Ok(parent), Ok(every)) = (parent.parse(), every.parse())
+        && let Ok(parent) = parent.parse()
     {
-        return run::sudo::renew(parent, Duration::from_secs(every));
+        return run::sudo::renew(parent);
     }
     let (window, target, command, only_new) = match parse(&args) {
         Ok(Ask::Help) => return say(&help(), ExitCode::SUCCESS),

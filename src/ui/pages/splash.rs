@@ -26,6 +26,72 @@ const WAIT: u64 = 20_000;
 /// Rows between the logo and the name.
 const GAP: u16 = 1;
 
+/// The Arch Linux mark in half blocks, which the window draws to the pixel, in steps, smallest
+/// first. That one is drawn by hand, as a raster loses its feet at this size, the larger ones are
+/// rastered from the mark.
+const STEPS: [&[&str]; 3] = [
+    &[
+        "          ▄█▄          ",
+        "         ▄███▄         ",
+        "        ▄█████▄        ",
+        "       ▄███████▄       ",
+        "      ███████████      ",
+        "    ▄█████▀ ▀█████▄    ",
+        "   ▄█████▀   ▀█████▄   ",
+        "  ████▀▀▀     ▀▀▀████  ",
+        "▄█▀▀▀             ▀▀▀█▄",
+    ],
+    &[
+        "                ▄                ",
+        "               ███               ",
+        "              █████              ",
+        "             ███████▄            ",
+        "           ▄▄▄███████▄           ",
+        "          ▄███████████▄          ",
+        "         ███████████████         ",
+        "       ▄███████▀▀▀███████▄       ",
+        "      ▄██████▀     ▀██████▄      ",
+        "    ▄████████       ████████     ",
+        "   ▄█████████       ████████▄▄   ",
+        "  ████▀▀▀               ▀▀▀███▄  ",
+        " ▀▀                           ▀▀ ",
+    ],
+    &[
+        "                       ▄                       ",
+        "                      ███                      ",
+        "                    ▄█████                     ",
+        "                   ▄███████                    ",
+        "                  ▄█████████▄                  ",
+        "                  ▀██████████▄                 ",
+        "                ███▄▄█████████▄                ",
+        "               █████████████████               ",
+        "             ▄███████████████████▄             ",
+        "            ▄█████████████████████▄            ",
+        "           ██████████▀▀▀▀███████████           ",
+        "         ▄█████████▀       ██████████▄         ",
+        "        ██████████▀         ██████████▄        ",
+        "      ▄███████████           █████████▀▀       ",
+        "     ▄████████████          ▄██████████▄▄      ",
+        "    ████████▀▀▀                ▀▀▀▀███████▄    ",
+        "  ▄███▀▀▀                             ▀▀▀███▄  ",
+        " ▀▀▀                                       ▀▀▄ ",
+    ],
+];
+
+/// The mark in the largest step that takes at most a third of `height` and fits `width`, else
+/// the smallest, as `#` without the `blocks` of the font.
+fn logo(blocks: bool, width: u16, height: u16) -> Vec<String> {
+    let fits = |step: &&&[&str]| {
+        step.len() * 3 <= height as usize && step[0].chars().count() <= width as usize
+    };
+    let step = STEPS.iter().rev().find(fits).unwrap_or(&STEPS[0]);
+    let line = |line: &&str| match blocks {
+        true => line.to_string(),
+        false => line.replace(['▄', '█', '▀'], "#"),
+    };
+    step.iter().map(line).collect()
+}
+
 pub struct SplashPage {
     started: Instant,
     /// The generation before the reading it covers, which begins right after it opens.
@@ -79,7 +145,7 @@ impl Page for SplashPage {
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         let s = &ctx.style;
         let at = self.at();
-        let logo = s.logo(area.width, area.height);
+        let logo = logo(s.glyphs.blocks, area.width, area.height);
         let rows = logo.len() as u16;
         // The logo, the gap, the name and the version as one block in the middle.
         let top = area.y + area.height.saturating_sub(rows + GAP + 2) / 2;
@@ -213,7 +279,7 @@ mod tests {
         ctx.generation += 1;
         let small = Rect::new(0, 0, 60, 20);
         // The name is still being typed.
-        let rows = ctx.style.logo(small.width, small.height).len() as u64;
+        let rows = logo(ctx.style.glyphs.blocks, small.width, small.height).len() as u64;
         let (shown, ended) = ends(&mut page, rows * LINE, small, &mut ctx);
         assert!(!shown.contains(NAME) && !ended);
         let end = page.end.unwrap();

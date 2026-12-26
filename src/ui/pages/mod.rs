@@ -36,16 +36,6 @@ pub fn list_hints(filter: bool) -> Vec<(&'static str, Does)> {
     ]
 }
 
-/// The keys of a list whose filter is always there.
-pub fn search_hints(clearing: bool) -> Vec<(&'static str, Does)> {
-    let esc = if clearing {
-        Does::ClearSearch
-    } else {
-        Does::Back
-    };
-    vec![("↑↓", Does::Choose), ("⏎", Does::Open), ("esc", esc)]
-}
-
 /// How long ago, in days of the calendar.
 pub fn ago(then: jiff::Timestamp) -> String {
     match days(then, jiff::Timestamp::now(), zone()) {

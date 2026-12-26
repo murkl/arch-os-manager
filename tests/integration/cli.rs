@@ -132,7 +132,7 @@ fn an_argument_that_is_no_text_ends_as_an_unknown_one() {
     let unknown = home.command(&["nothing"]).output().unwrap();
     assert_eq!(unknown.status.code(), Some(64));
     let told = text(&unknown.stderr).replace("nothing", "\u{fffd}");
-    for before in [&[][..], &["op", "system", "state"], &["sudo-renew", "1"]] {
+    for before in [&[][..], &["op", "system", "state"], &["sudo-renew"]] {
         let mut command = home.command(before);
         let no_text = command.arg(std::ffi::OsStr::from_bytes(b"\xff"));
         let Output {

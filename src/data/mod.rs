@@ -12,7 +12,6 @@ pub mod services;
 pub mod system;
 pub mod updates;
 pub mod usage;
-pub mod versions;
 
 /// The local time zone, read once at the start: jiff reads it anew from disk every few
 /// minutes, and the thread of the interface reads no file after the start.
