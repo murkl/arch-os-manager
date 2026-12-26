@@ -593,6 +593,43 @@ fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
 }
 
 #[test]
+fn an_update_that_leaves_the_aur_to_its_review_is_done() {
+    let bus = Bus::new("left-out", "exit 0");
+    bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
+    bus.sandbox.stand_in("pgrep", "exit 1");
+    helper(
+        &bus.sandbox,
+        "paru",
+        "exit 9",
+        "exit 0",
+        "echo 'bar 1 -> 2'",
+    );
+    let client = bus.client();
+    client.begin("upgrade run", &[]);
+    let end = client.until(|run| ["done", "failed"].map(Value::from).contains(&run["state"]));
+    assert_eq!(
+        (&end["state"], &end["headline"], &end["explanation"]),
+        (
+            &json!("done"),
+            &json!("AUR updates left out"),
+            &json!("Everything else is up to date.")
+        )
+    );
+}
+
+#[test]
+fn a_check_says_why_the_updates_are_unknown() {
+    let bus = Bus::new("unknown", "exit 0");
+    bus.sandbox.stand_in("checkupdates", "exit 1");
+    let (status,): (PropMap,) = bus.client().call("Check", ()).unwrap();
+    assert!(!status.contains_key("updates"));
+    assert_eq!(
+        plain(&status["unknown"].0)["upgrade list"],
+        "Update check failed\nMirrors unreachable."
+    );
+}
+
+#[test]
 fn a_mirror_list_is_saved_as_the_client_sent_it() {
     let kept = r#"if [ "$1" = install ]; then /usr/bin/cp -- "${@: -2:1}" "${0%/bin/*}/saved"; fi"#;
     let bus = Bus::new("mirrors", kept);

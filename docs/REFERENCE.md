@@ -243,7 +243,7 @@ Texts come in the language of the settings. A record is `a{sv}` without the keys
 | `Output() → as` | Returns the last 300 lines of the run |
 | `Dismiss(u run)` | Puts away a run that ended |
 
-A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and `upgrade aur` two, one after another. `Check` asks one, then six at once, then one more. Set the time limit of the call to 5 minutes for `Read` and to 8 minutes for `Check`. 16 calls run at once.
+A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and `upgrade aur` two, one after another. `Check` asks one, then six at once, then one more. Set the time limit of the call to 3 minutes for `Start`, 5 minutes for `Read` and 8 minutes for `Check`. 16 calls run at once.
 
 | Property | Holds |
 |---|---|
@@ -259,7 +259,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `running` | Area of a run going on, also of the interface |
 | `review` | Whether AUR packages need a review |
 | `notices` | Records of `page`, which is `reboot` where the system needs one, `title`, `text`, `level`: `info`, `warning`, `error` |
-| `unknown` | Record of what could not be read, each operation with its reason |
+| `unknown` | Record of what could not be read, each operation with its headline, then the explanation on the next line |
 
 | Key of `Operations` | Holds |
 |---|---|
@@ -275,7 +275,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `step`, `phase`, `item` | What it does and the package it is at |
 | `done`, `total` | Progress of the phase |
 | `question` | Open question |
-| `headline`, `explanation` | Why it stopped or failed |
+| `headline`, `explanation` | Why it stopped or failed, or what an update left out |
 | `page` | Page of the interface that fixes the failure |
 | `found` | Packages `repair files` found, for `repair reinstall` |
 
@@ -328,7 +328,7 @@ A refused password comes back as a new question with `rejected`. The service for
 
 | Operation | Arguments |
 |---|---|
-| `upgrade run` | none, or `--reviewed` and the AUR packages to build. Without them, and while `review` is `true`, pending updates from the AUR are left out and the run ends as `failed` |
+| `upgrade run` | none, or `--reviewed` and the AUR packages to build. Without them, and while `review` is `true`, pending updates from the AUR are left out, which `headline` says at the end. The run ends as `failed` where the AUR cannot be asked or another package is being built |
 | `packages install` | `repo` or `aur`, then packages |
 | `packages remove` | packages |
 | `packages change` | `repo:name`, `aur:name`, `remove:name` |
@@ -376,6 +376,7 @@ import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 
 const NAME = 'io.github.murkl.SystemManager1';
+const LIMIT = 3 * 60 * 1000;
 const manager = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, null,
     NAME, '/io/github/murkl/SystemManager1', NAME, null);
 const input = new Gio.DataInputStream({base_stream: new GioUnix.InputStream({fd: 0})});
@@ -383,7 +384,7 @@ const loop = new GLib.MainLoop(null, false);
 let answered = 0;
 
 function call(method, args) {
-    return manager.call_sync(method, args, Gio.DBusCallFlags.NONE, -1, null);
+    return manager.call_sync(method, args, Gio.DBusCallFlags.NONE, LIMIT, null);
 }
 
 function answer(run, {id, kind, text, default: preset}) {
@@ -425,7 +426,7 @@ loop.run();
 ```
 
 > [!CAUTION]
-> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. The password question names what it is for and the short commit of each pinned AUR package. It counts what does not fit. The setting is no protection against a program that changes `settings.yaml`.
+> The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. While the service is not running, a program can take its name and receive the password. The password question names what it is for and the short commit of each pinned AUR package. It counts what does not fit. The setting is no protection against a program that changes `settings.yaml`.
 
 ## Files
 

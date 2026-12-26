@@ -725,6 +725,12 @@ fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
         Err(f) => match run.halted(&f) {
             Some(_) if unanswered => json!({"state": "stopped", "headline": silence()}),
             Some(word) => json!({"state": "stopped", "headline": word}),
+            // Nothing broke, and what is left waits for its review.
+            None if f.op == ops::upgrade::RUN && f.code == Some(ops::upgrade::LEFT_OUT) => json!({
+                "state": "done",
+                "headline": f.headline(),
+                "explanation": some(&f.explanation()),
+            }),
             None => failure(&f),
         },
     };
