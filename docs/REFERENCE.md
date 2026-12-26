@@ -243,7 +243,7 @@ Texts come in the language of the settings. A record is `a{sv}` without the keys
 | `Output() → as` | Returns the last 300 lines of the run |
 | `Dismiss(u run)` | Puts away a run that ended |
 
-A source answers within 120 s or fails. `Read` asks two, one after another, `Check` one, then six at once, then one more. Set the time limit of the call to 5 minutes for `Read` and to 8 minutes for `Check`. 16 calls run at once.
+A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and `upgrade aur` two, one after another. `Check` asks one, then six at once, then one more. Set the time limit of the call to 5 minutes for `Read` and to 8 minutes for `Check`. 16 calls run at once.
 
 | Property | Holds |
 |---|---|
@@ -302,7 +302,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | Operation | Arguments | Answer |
 |---|---|---|
 | `cleanup plan` | parts of **[➜ Clean-Up](#clean-up)**, none for all | `orphans`, `cache`, `aur` as records of `name`, `bytes`, and `docker`, `podman` with `state`: `ready`, `stopped`, `denied`, `failed`. `ready` has `unused` and `bytes`. A part not named stays empty |
-| `features probe` | packages, none for all | `packages` as records of `name`, `state` (`ok`, `missing`, `broken`), `version`, and `facts`, of `desktop`, `gnome`, `wayland` those that hold |
+| `features probe` | packages, none for all | `packages` as records of `name`, `state` (`ok`, `missing`, `broken` after a failed test start, which not every package gets), `version`, and `facts`, of `desktop`, `gnome`, `wayland` those that hold |
 | `firmware list` | | Records of `device`, `current`, `new`, `summary` |
 | `mirrors list` | | `changed` in seconds, `timer` for a weekly ranking, `servers` by host name |
 | `mirrors read` | | The mirror list as text |
