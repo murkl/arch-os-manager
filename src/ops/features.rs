@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use serde::{Deserialize, Serialize};
 
 use super::desktop::arch_update_dir;
-use super::exec::{OrFail, Scratch, arg, read, say, which};
+use super::exec::{OrFail, Scratch, arg, read, say, unknown, which};
 use super::pacnew::diff_tool_names;
 use super::{Area, Cx, GONE, OUTDATED, Op, Operation, Query, Result, aur, exit};
 
@@ -299,8 +299,15 @@ impl Features {
 
     /// Whether operations update Flatpak: as chosen where it is there.
     pub fn flatpak(&self, updates: bool) -> bool {
-        updates && self.ok("flatpak")
+        updates && self.ok(FLATPAK)
     }
+}
+
+const FLATPAK: &str = "flatpak";
+
+/// The packages `aur_helper` and `flatpak` read, all a probe asks where only updates count.
+pub fn sources() -> impl Iterator<Item = &'static str> {
+    aur::helper_names().into_iter().chain([FLATPAK])
 }
 
 fn found(there: bool) -> Probed {
@@ -359,12 +366,17 @@ fn status(cx: &Cx, package: &Optional) -> Status {
     }
 }
 
-/// The facts that hold, and every optional package. All are asked at once, as some take a while
-/// to answer.
-fn probe(cx: &mut Cx, _: &[String]) -> Result {
+/// The facts that hold, and the optional packages named, without a name every one. All are
+/// asked at once, as some take a while to answer.
+fn probe(cx: &mut Cx, names: &[String]) -> Result {
+    if let Some(name) = names.iter().find(|name| package(name).is_none()) {
+        return unknown(name);
+    }
+    let named = |name: &str| names.is_empty() || names.iter().any(|named| named == name);
     let cx = &*cx;
     let list = std::thread::scope(|at_once| {
         let asked: Vec<_> = packages()
+            .filter(|(_, name, _)| named(name))
             .map(|(_, name, package)| (name, at_once.spawn(|| status(cx, package))))
             .collect();
         let told = asked

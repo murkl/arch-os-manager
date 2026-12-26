@@ -11,7 +11,7 @@ use dbus::arg::AppendAll;
 use dbus_crossroads::{Context, MethodErr};
 use serde_json::{Value, json};
 
-use super::read::{elsewhere, pins, runnable, setup};
+use super::read::{elsewhere, pins, runnable, settings};
 use super::{busy, disabled, error, exceeded, failed, invalid, stale};
 use crate::i18n::tf;
 use crate::ops::{self, Op};
@@ -577,8 +577,8 @@ fn ready(op: Op, mut args: Vec<String>) -> Result<Vec<String>, MethodErr> {
     if elsewhere().is_some() {
         return Err(busy());
     }
-    let (settings, features) = setup();
-    features.map_err(|f| failed(&f))?;
+    let settings = settings();
+    crate::run::configure_sources(&settings).map_err(|f| failed(&f))?;
     if op == ops::upgrade::RUN && args.is_empty() && settings.aur_review.unwrap_or(true) {
         args.push("--reviewed".into());
     }

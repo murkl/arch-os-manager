@@ -146,8 +146,7 @@ fn describe(b: &mut IfaceBuilder<Engine>) -> Told {
             &operation, &args,
         ) {
             Ok(op) => engine(cr).read(ctx, move || {
-                read::setup().1.map_err(|f| failed(&f))?;
-                let data = read::read(op, &args).map_err(|f| failed(&f))?;
+                let data = read::asked(op, &args).map_err(|f| failed(&f))?;
                 Ok((variant(data),))
             }),
             Err(e) => {

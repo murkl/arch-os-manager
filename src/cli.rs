@@ -9,7 +9,6 @@ use std::time::Duration;
 use crate::data::updates::{self, Pending, Source};
 use crate::i18n;
 use crate::ops;
-use crate::ops::features::Features;
 use crate::run::{self, Failure, query, query_bytes_within};
 use crate::settings::Settings;
 use crate::target::{PAGES, Target, commands};
@@ -240,13 +239,11 @@ fn refuses_root(command: Option<Command>) -> bool {
     command != Some(Command::Check)
 }
 
-/// The settings in force and the optional packages there, as a start of the interface reads them.
-fn setup() -> Result<(Settings, Features), Failure> {
+/// The settings in force, in their language, as a start of the interface reads them.
+fn settings() -> Settings {
     let (settings, _) = Settings::load();
     i18n::set(settings.language());
-    let features = run::features()?;
-    run::configure(&settings, Some(&features));
-    Ok((settings, features))
+    settings
 }
 
 /// What a bug may depend on besides the version, a line each for the system and the settings.
@@ -296,8 +293,11 @@ fn report() -> ExitCode {
 }
 
 fn init() -> ExitCode {
-    let applied =
-        setup().and_then(|(settings, features)| crate::integration::apply(&settings, &features));
+    let settings = settings();
+    let applied = run::features().and_then(|features| {
+        run::configure(&settings, Some(&features));
+        crate::integration::apply(&settings, &features)
+    });
     match applied {
         Ok(a) => {
             let on = |b: bool| if b { "on" } else { "off" };
@@ -321,10 +321,8 @@ const UPGRADE: Duration = Duration::from_secs(60 * 60);
 
 /// The pending updates, with the AUR helper the settings choose, once an upgrade of this user has
 /// ended.
-fn pending(features: &Features) -> Result<Pending, Failure> {
-    if let Some(p) = run::missing(ops::upgrade::LIST.op, features) {
-        return Err(Failure::new(ops::upgrade::LIST.op, format!("needs {p}")));
-    }
+fn pending(settings: &Settings) -> Result<Pending, Failure> {
+    run::configure_sources(settings)?;
     // The query outlasts the operation's own wait, which says why it gave up.
     let wait = UPGRADE.as_secs().to_string();
     query_bytes_within(
@@ -336,7 +334,7 @@ fn pending(features: &Features) -> Result<Pending, Failure> {
 }
 
 fn check() -> ExitCode {
-    match setup().and_then(|(_, features)| pending(&features)) {
+    match pending(&settings()) {
         Ok(p) => {
             let code = match (p.updates.is_empty(), p.failed.is_empty()) {
                 (false, _) => ExitCode::SUCCESS,
@@ -362,11 +360,11 @@ fn check() -> ExitCode {
 }
 
 fn notify(only_new: bool) -> ExitCode {
-    let read = setup().and_then(|(settings, features)| Ok((settings, pending(&features)?)));
+    let settings = settings();
+    let read = pending(&settings);
     let page = crate::ui::window::can_open().then(|| Target::Upgrade.id());
-    let shown = read.and_then(|(settings, pending)| {
-        crate::integration::notify(&settings, pending, only_new, page)
-    });
+    let shown =
+        read.and_then(|pending| crate::integration::notify(&settings, pending, only_new, page));
     match shown {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {

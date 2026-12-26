@@ -69,6 +69,9 @@ const BUILDS: &[Op] = &[
     ops::upgrade::RUN,
 ];
 
+/// The readings that are given the AUR helper and Flatpak.
+const SOURCED: &[Op] = &[ops::upgrade::AUR.op, ops::upgrade::LIST.op];
+
 /// The bytes all arguments may take, each with the one that ends it. The log names them, and Linux starts no program with one
 /// longer than this.
 const LONGEST: usize = 128 * 1024;
@@ -253,14 +256,25 @@ pub fn compact(settings: Settings) -> Settings {
 }
 
 /// The settings and the optional packages, for every operation from here on.
-pub fn setup() -> (Settings, Result<Features, Failure>) {
+fn setup() -> (Settings, Result<Features, Failure>) {
     let settings = settings();
     let features = run::features();
     run::configure(&settings, features.as_ref().ok());
     (settings, features)
 }
 
-pub fn read(op: Op, args: &[String]) -> Result<Value, Failure> {
+/// A reading a client asks for, with the settings as they are. Only one of `SOURCED` waits for
+/// a probe.
+pub fn asked(op: Op, args: &[String]) -> Result<Value, Failure> {
+    let settings = settings();
+    match SOURCED.contains(&op) {
+        true => run::configure_sources(&settings)?,
+        false => run::configure(&settings, None),
+    }
+    read(op, args)
+}
+
+fn read(op: Op, args: &[String]) -> Result<Value, Failure> {
     let shape = shape(op).ok_or_else(|| Failure::new(op, "not a reading"))?;
     let given: Vec<&str> = args.iter().map(String::as_str).collect();
     let answer = query_bytes_up_to(op, &given, LARGEST)?;

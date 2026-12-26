@@ -123,6 +123,39 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
 }
 
 #[test]
+fn a_probe_of_named_packages_asks_no_other() {
+    let sandbox = Sandbox::new("features-named");
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    for there in ["paru", "flatpak", "fwupdmgr", "reflector", "vim"] {
+        sandbox.stand_in(there, "exit 0");
+    }
+    sandbox.stand_in("pacman", r#"echo "$3 1-1""#);
+    let probed = sandbox.op_at_once("features probe paru yay flatpak", &[]);
+    assert_eq!((probed.code, &*probed.err), (Some(0), ""));
+    let ok = json!({"Ok": "1-1"});
+    assert_eq!(
+        told(&probed.out)[0]["list"],
+        json!([["flatpak", ok], ["paru", ok], ["yay", "Missing"]])
+    );
+    assert_eq!(
+        probed.calls,
+        [
+            "flatpak --version",
+            "pacman -Q -- flatpak",
+            "pacman -Q -- paru",
+            "paru --version",
+            "timeout 10 flatpak --version",
+            "timeout 10 paru --version",
+        ]
+    );
+
+    let unknown = sandbox.op("features probe paru nothing", &[]);
+    assert_eq!((unknown.code, &*unknown.out), (Some(1), ""));
+    assert_eq!(unknown.calls, NONE);
+    assert_eq!(unknown.events, ["fail\t1"]);
+}
+
+#[test]
 fn an_optional_package_starts_what_it_comes_with() {
     let sandbox = Sandbox::new("features-install");
     sandbox.stand_in("sudo", "exit 0");

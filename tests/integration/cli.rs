@@ -5,6 +5,8 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use super::{PROGRAM, Sandbox, helper};
+
 /// The user `nobody` on Arch Linux.
 const NOBODY: u32 = 65534;
 
@@ -89,6 +91,39 @@ fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
         assert!(report.contains(part), "{part}");
     }
     assert!(!report.contains("private words"));
+}
+
+#[test]
+fn a_check_probes_only_the_sources_of_updates() {
+    let sandbox = Sandbox::new("cli-check");
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    for there in ["flatpak", "fwupdmgr", "notify-send", "reflector", "vim"] {
+        sandbox.stand_in(there, "exit 0");
+    }
+    helper(&sandbox, "paru", "exit 9", "exit 0", "echo 'bar 1 -> 2'");
+    sandbox.stand_in("pacman", r#"echo "$3 1-1""#);
+    sandbox.stand_in("checkupdates", "echo 'linux 6.1 -> 6.2'");
+    let mut checked = sandbox.run(&[PROGRAM.to_string(), "check".to_string()], &[], "");
+    assert_eq!(
+        (checked.code, &*checked.out, &*checked.err),
+        (Some(0), "linux 6.1 -> 6.2\naur/bar 1 -> 2\n", "")
+    );
+    checked.calls.sort();
+    assert_eq!(
+        checked.calls,
+        [
+            "checkupdates ",
+            "flatpak --version",
+            "flatpak list --columns=application,arch,branch,active,name,version",
+            "flatpak remote-ls --updates --columns=application,arch,branch,commit,version",
+            "pacman -Q -- flatpak",
+            "pacman -Q -- paru",
+            "paru --version",
+            "paru -Qua",
+            "timeout 10 flatpak --version",
+            "timeout 10 paru --version",
+        ]
+    );
 }
 
 #[test]

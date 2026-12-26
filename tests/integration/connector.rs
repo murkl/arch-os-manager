@@ -504,6 +504,31 @@ fn checks_at_once_see_no_run_in_each_other() {
 }
 
 #[test]
+fn a_reading_probes_only_what_it_is_given() {
+    let bus = Bus::new("probe", "exit 0");
+    bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
+    bus.sandbox.stand_in("vim", "exit 0");
+    helper(
+        &bus.sandbox,
+        "paru",
+        "exit 9",
+        "exit 0",
+        "echo 'bar 1 -> 2'",
+    );
+    bus.sandbox.stand_in("checkupdates", "exit 2");
+    let client = bus.client();
+    client.read("system state", &[]).unwrap();
+    assert!(!bus.called("timeout"), "{:?}", bus.calls());
+    let pending = client.read("upgrade list", &[]).unwrap();
+    assert_eq!(pending["updates"][0]["name"], "bar");
+    assert!(bus.called("timeout 10 paru --version"));
+    assert!(!bus.called("timeout 10 vim"), "{:?}", bus.calls());
+    let (status,): (PropMap,) = client.call("Check", ()).unwrap();
+    assert!(status.contains_key("updates"), "{status:?}");
+    assert!(bus.called("timeout 10 vim --version"));
+}
+
+#[test]
 fn a_mirror_list_is_saved_as_the_client_sent_it() {
     let kept = r#"if [ "$1" = install ]; then /usr/bin/cp -- "${@: -2:1}" "${0%/bin/*}/saved"; fi"#;
     let bus = Bus::new("mirrors", kept);

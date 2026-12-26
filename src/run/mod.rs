@@ -50,12 +50,27 @@ pub fn configure(settings: &crate::settings::Settings, features: Option<&Feature
     given.verbose = settings.terminal();
     given.unreviewed = !settings.aur_review.unwrap_or(true);
     if let Some(features) = features {
-        let helper = features.aur_helper(settings.aur_helper.as_deref());
-        given.aur = helper.unwrap_or_default().to_string();
+        sources(&mut given, settings, features);
         let tool = features.diff_tool(settings.diff_tool.as_deref());
         given.diff = tool.unwrap_or_default().to_string();
-        given.flatpak = features.flatpak(settings.flatpak.unwrap_or(true));
     }
+}
+
+/// The AUR helper and Flatpak as the settings choose them, where they are there.
+fn sources(given: &mut Given, settings: &crate::settings::Settings, features: &Features) {
+    let helper = features.aur_helper(settings.aur_helper.as_deref());
+    given.aur = helper.unwrap_or_default().to_string();
+    given.flatpak = features.flatpak(settings.flatpak.unwrap_or(true));
+}
+
+/// As `configure` for operations that take the AUR helper and Flatpak at most, with a probe of
+/// these alone. Its answer stays here, as every other package is unknown in it, not missing.
+pub fn configure_sources(settings: &crate::settings::Settings) -> Result<(), Failure> {
+    configure(settings, None);
+    let names: Vec<&str> = ops::features::sources().collect();
+    let probed = query(ops::features::PROBE, &names)?;
+    sources(&mut GIVEN.lock().unwrap(), settings, &probed);
+    Ok(())
 }
 
 /// What every operation is given.
