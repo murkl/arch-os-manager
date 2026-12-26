@@ -186,7 +186,7 @@ pub fn unreviewed(cx: &Cx) -> bool {
 /// A program that builds what the AUR has.
 pub struct Helper {
     pub name: &'static str,
-    /// What spares its own review.
+    /// What spares its own review, and the question what to leave out.
     spared: &'static [&'static str],
     /// What makes it load anew.
     reload: &'static str,
@@ -210,6 +210,8 @@ pub const HELPERS: [Helper; 2] = [
             "--answerdiff",
             "None",
             "--answeredit",
+            "None",
+            "--answerupgrade",
             "None",
         ],
         reload: "--redownloadall",

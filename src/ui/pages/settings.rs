@@ -281,11 +281,21 @@ impl Page for SettingsPage {
                 ctx.reload();
                 Flow::Stay
             }
-            Target::AurReview => {
-                let on = flipped(ctx.settings.aur_review);
-                ctx.set(move |s| s.aur_review = on);
+            Target::AurReview if ctx.settings.aur_review == Some(false) => {
+                ctx.set(|s| s.aur_review = None);
                 Flow::Stay
             }
+            Target::AurReview => Flow::Push(Box::new(ConfirmPage::new(
+                target.label().into(),
+                t(
+                    "Disable the AUR review?\nNot recommended. Anyone can publish in the AUR, and packages are then built without showing their files.\n",
+                ),
+                Tone::Warn,
+                |ctx| {
+                    ctx.set(|s| s.aur_review = Some(false));
+                    Flow::Pop
+                },
+            ))),
             Target::Connector if ctx.settings.connector == Some(true) => {
                 ctx.set(|s| s.connector = None);
                 Flow::Stay
@@ -628,28 +638,47 @@ mod tests {
     use crate::ops::features::{Features, Status};
 
     #[test]
-    fn the_connector_is_switched_on_only_by_a_yes() {
-        let mut ctx = Ctx::detached();
-        let mut page = SettingsPage::new(Some(Target::Connector));
-        ctx.shown(&mut page);
-        let mut ask = |ctx: &mut Ctx| match page.key(Key::Enter, ctx) {
-            Flow::Push(question) => question,
-            _ => panic!("switched without a question"),
-        };
-        let mut question = ask(&mut ctx);
-        assert!(
-            ctx.shown(&mut *question)
-                .contains("Any program of the session")
-        );
-        assert!(matches!(question.key(Key::Enter, &mut ctx), Flow::Pop));
-        assert_eq!(ctx.settings.connector, None);
-        let mut question = ask(&mut ctx);
-        question.key(Key::Right, &mut ctx);
-        assert_eq!(ctx.settings.connector, None);
-        question.key(Key::Enter, &mut ctx);
-        assert_eq!(ctx.settings.connector, Some(true));
-        page.key(Key::Enter, &mut ctx);
-        assert_eq!(ctx.settings.connector, None);
+    fn what_lowers_the_safety_is_switched_only_by_a_yes() {
+        type Value = fn(&Ctx) -> Option<bool>;
+        let cases: [(Target, &str, Value, bool); 2] = [
+            (
+                Target::Connector,
+                "Any program of the session",
+                |ctx| ctx.settings.connector,
+                true,
+            ),
+            (
+                Target::AurReview,
+                "Not recommended.",
+                |ctx| ctx.settings.aur_review,
+                false,
+            ),
+        ];
+        for (target, warning, value, risky) in cases {
+            let mut ctx = Ctx::detached();
+            let helper = vec![("paru".into(), Status::Ok(String::new()))];
+            ctx.shared.features = Loaded::Ready(Features {
+                list: helper,
+                ..Features::default()
+            });
+            let mut page = SettingsPage::new(Some(target));
+            ctx.shown(&mut page);
+            let mut ask = |ctx: &mut Ctx| match page.key(Key::Enter, ctx) {
+                Flow::Push(question) => question,
+                _ => panic!("switched without a question"),
+            };
+            let mut question = ask(&mut ctx);
+            assert!(ctx.shown(&mut *question).contains(warning));
+            assert!(matches!(question.key(Key::Enter, &mut ctx), Flow::Pop));
+            assert_eq!(value(&ctx), None);
+            let mut question = ask(&mut ctx);
+            question.key(Key::Right, &mut ctx);
+            assert_eq!(value(&ctx), None);
+            question.key(Key::Enter, &mut ctx);
+            assert_eq!(value(&ctx), Some(risky));
+            page.key(Key::Enter, &mut ctx);
+            assert_eq!(value(&ctx), None);
+        }
     }
 
     #[test]

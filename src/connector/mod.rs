@@ -1,6 +1,7 @@
 //! The connector: what the interface reads and runs, for any program on the session bus. One loop
 //! owns the run and answers, what takes long works on a thread of its own.
 
+pub mod client;
 pub mod read;
 mod run;
 
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
-use dbus::arg::{OwnedFd, PropMap, RefArg, Variant};
+use dbus::arg::{ArgType, OwnedFd, PropMap, RefArg, Variant};
 use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use dbus::{Message, channel::Sender};
@@ -23,6 +24,8 @@ use run::{Engine, Msg};
 
 pub const NAME: &str = "io.github.murkl.SystemManager1";
 const PATH: &str = "/io/github/murkl/SystemManager1";
+/// The signal of the interface that a run of its own ended.
+const CHANGED: &str = "Changed";
 /// How often a run is looked at, and told at most.
 const BEAT: Duration = Duration::from_millis(200);
 /// How often a signal to end is looked for while nothing is going on.
@@ -65,6 +68,27 @@ fn record(json: Value) -> PropMap {
         .filter(|(_, v)| !v.is_null())
         .map(|(k, v)| (plain(&k), variant(v)))
         .collect()
+}
+
+/// The way back: a value from the bus as JSON, whatever variants it is wrapped in.
+fn unwrapped(value: &dyn RefArg) -> Value {
+    let held = || value.as_iter().into_iter().flatten().map(unwrapped);
+    match value.arg_type() {
+        ArgType::Variant => held().next().unwrap_or_default(),
+        ArgType::Boolean => json!(value.as_i64() == Some(1)),
+        ArgType::Double => json!(value.as_f64()),
+        ArgType::Array if value.signature().starts_with("a{") => {
+            let all: Vec<Value> = held().collect();
+            let pair = |[k, v]: &[Value; 2]| Some((k.as_str()?.to_string(), v.clone()));
+            let pairs = all.as_chunks().0.iter().filter_map(pair);
+            Value::Object(pairs.collect())
+        }
+        ArgType::Array => held().collect(),
+        _ => match value.as_str() {
+            Some(text) => json!(text),
+            None => json!(value.as_i64()),
+        },
+    }
 }
 
 fn error(name: String, why: impl std::fmt::Display) -> MethodErr {
@@ -131,6 +155,7 @@ fn describe(b: &mut IfaceBuilder<Engine>) -> Told {
         .property("Run")
         .get(|_, engine| Ok(record(engine.view())))
         .changed_msg_fn();
+    b.signal::<(), _>(CHANGED, ());
     b.method("Operations", (), ("operations",), |_, engine, ()| {
         engine.serves()?;
         Ok((read::operations()
@@ -420,7 +445,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbus::arg::{AppendAll, ArgType};
+    use dbus::arg::AppendAll;
     use std::cell::RefCell;
 
     #[test]

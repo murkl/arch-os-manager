@@ -4,8 +4,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::ago;
+use crate::connector::client;
 use crate::data::journal;
 use crate::i18n::{t, tf, tn};
+use crate::run::share;
 use crate::target::{HOME, Target, all};
 use crate::ui::widgets::gauge;
 use crate::ui::widgets::list::{List, Row};
@@ -54,8 +56,12 @@ impl HomePage {
         rows
     }
 
-    /// The row that is probably meant: a pending restart, then pending updates.
+    /// The row that is probably meant: a running update, a pending restart,
+    /// then pending updates.
     fn suggested(ctx: &Ctx) -> Option<Target> {
+        if ctx.update().is_some() {
+            return Some(Target::Upgrade);
+        }
         if ctx.shared.system.ready().is_some_and(|s| s.reboot) {
             return Some(Target::Reboot);
         }
@@ -130,10 +136,33 @@ fn count<T>(
     )
 }
 
+/// How far a run is, or that it waits for the person.
+fn running(run: &client::Run, ctx: &Ctx) -> (String, Tone) {
+    if run.question.is_some() {
+        return (t("answer required").into(), Tone::Warn);
+    }
+    let running = t("running");
+    let text = match share(run.done, run.total) {
+        Some(share) => format!(
+            "{running} {} {:.0}%",
+            ctx.style.glyphs.separator,
+            share * 100.0
+        ),
+        None => running.to_string(),
+    };
+    (text, Tone::Accent)
+}
+
 /// What a row says about its part of the system right now.
 fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
     let s = &ctx.shared;
     let nothing = (String::new(), Tone::Muted);
+    if target == Target::Upgrade
+        && let Some(run) = ctx.update()
+    {
+        let (text, tone) = running(run, ctx);
+        return (text, tone, false);
+    }
     match target {
         Target::Upgrade => state(
             &s.updates,

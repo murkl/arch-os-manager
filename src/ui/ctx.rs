@@ -4,8 +4,12 @@ use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
+use ratatui::layout::Rect;
+
+use super::draw::Bar;
 use super::theme::{DEFAULT, Theme};
 use super::{Fresh, Msg, PageId, Style, Tone, fetch};
+use crate::connector::client;
 use crate::data::cleanup::{Part, Plan};
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
@@ -135,6 +139,8 @@ pub struct Ctx {
     pub shared: Shared,
     /// What the machine uses, read anew every few seconds, none before the first reading.
     pub usage: Option<Usage>,
+    /// The run of the connector, while that is on.
+    pub(super) followed: Option<client::Run>,
     /// Counts the runs, so a page can tell its data may be stale.
     pub generation: u64,
     /// The password was proven, or is not needed, this session.
@@ -157,6 +163,10 @@ pub struct Ctx {
     pub action: Option<String>,
     /// Where a text box is typed into this frame, for the terminal's own cursor.
     pub cursor: std::cell::Cell<Option<(u16, u16)>>,
+    /// The scrollbar drawn on top this frame.
+    pub(super) bar: std::cell::Cell<Option<Bar>>,
+    /// The area whose scrollbar the pointer drags, and the first line it asks for.
+    pub(super) drag: std::cell::Cell<Option<(Rect, usize)>>,
     /// The page on top and since when it shows.
     pub(super) shown: (PageId, Instant),
     /// When text was last copied.
@@ -186,6 +196,7 @@ impl Ctx {
             console,
             shared: Shared::default(),
             usage: None,
+            followed: None,
             generation: 0,
             authorized: false,
             reload: None,
@@ -199,9 +210,23 @@ impl Ctx {
             page: 0,
             action: None,
             cursor: Default::default(),
+            bar: Default::default(),
+            drag: Default::default(),
             shown: (0, Instant::now()),
             copied: None,
         }
+    }
+
+    /// The update another program started through the connector, while it goes on.
+    pub fn update(&self) -> Option<&client::Run> {
+        let run = self.followed.as_ref().filter(|run| run.going());
+        run.filter(|run| run.op() == Some(ops::upgrade::RUN))
+    }
+
+    /// The first line of `area` the pointer asks for by its scrollbar.
+    pub fn dragged(&self, area: Rect) -> Option<usize> {
+        let (_, to) = self.drag.get().filter(|(of, _)| *of == area)?;
+        Some(to)
     }
 
     /// Whether text was copied just now.
@@ -229,12 +254,13 @@ impl Ctx {
         }
     }
 
-    /// Hands the interface a message from another thread, and wakes it.
-    pub fn sender(&self) -> impl Fn(Msg) + Send + 'static {
+    /// Hands the interface a message from another thread, and wakes it. False once it is gone.
+    pub fn sender(&self) -> impl Fn(Msg) -> bool + Send + 'static {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         move |msg| {
-            let _ = tx.send(msg);
+            let heard = tx.send(msg).is_ok();
             wake();
+            heard
         }
     }
 
@@ -302,6 +328,13 @@ impl Ctx {
             if !asked.contains(reading) {
                 asked.push(*reading);
             }
+        }
+    }
+
+    /// Tells other programs that a run ended, where they may listen.
+    pub fn announce(&self) {
+        if self.settings.connector == Some(true) {
+            fetch::serial(client::announce);
         }
     }
 

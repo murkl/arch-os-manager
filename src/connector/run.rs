@@ -800,6 +800,13 @@ mod tests {
             loop {
                 self.step();
                 let view = self.engine.view();
+                // Whatever a run shows, the client of the interface reads it.
+                let read = crate::connector::client::crossed(view.clone());
+                assert_eq!(
+                    read.map(|run| json!(run.id)),
+                    view.get("id").cloned(),
+                    "{view}"
+                );
                 if awaited(&view) {
                     return view;
                 }

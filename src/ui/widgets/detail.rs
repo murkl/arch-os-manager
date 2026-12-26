@@ -217,6 +217,13 @@ impl Detail {
         let head_height = head.len().min(body_height);
         let rest_height = body_height - head_height;
         self.page = rest_height.saturating_sub(1);
+        let rest = Rect::new(
+            area.x,
+            area.y + head_height as u16,
+            area.width,
+            rest_height as u16,
+        );
+        self.scroll = ctx.dragged(rest).unwrap_or(self.scroll);
         self.scroll = self.scroll.min(lines.len().saturating_sub(rest_height));
         self.overflow = lines.len() > rest_height;
         let column = head
@@ -256,12 +263,6 @@ impl Detail {
                 }
             }
         }
-        let rest = Rect::new(
-            area.x,
-            area.y + head_height as u16,
-            area.width,
-            rest_height as u16,
-        );
         scrollbar(buf, rest, lines.len(), self.scroll, ctx);
         if !self.acts.is_empty() {
             let rows = (self.acts.len() as u16).min(area.height);

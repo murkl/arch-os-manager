@@ -40,7 +40,7 @@ Each page names its keys in the footer.
 
 In the details of a run, every key but `ctrl+c` goes to the program.
 
-The mouse marks text. In a terminal, copy with the terminal's own shortcut, and hold `shift` to mark in the details of a live run.
+The mouse marks text, in the window it also drags the scrollbar. In a terminal, copy with the terminal's own shortcut, and hold `shift` to mark in the details of a live run.
 
 ## Main Menu
 
@@ -109,6 +109,8 @@ An update runs the repositories, the AUR, then Flatpak.
 | Script not a UTF-8 text file, or a link | Build refused for a PKGBUILD, `.install` or `.sh` file |
 | Update with a refused package | Left out with the packages that need it |
 | None of the packages in the AUR | Build refused |
+| Update started by another program through the connector | Shown in its place with progress, questions and output, `esc` leaves it running, `ctrl+c` stops it |
+| AUR review off | Built without showing the files, also in an update another program starts |
 | After the review | Built at the commit shown, a package not shown is refused |
 | AUR package not readable | Repositories and Flatpak can still be updated |
 | Other build running | AUR left out while makepkg runs |
@@ -249,6 +251,10 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 |---|---|
 | `Version` `s` | Version of the program |
 | `Run` `a{sv}` | The run, empty without one, `PropertiesChanged` tells of it at most every 200 ms |
+
+| Signal | Tells |
+|---|---|
+| `Changed` | A run of the interface ended, `Check` may read something else. Sent by the interface, not by the owner of the name |
 
 ### Records
 

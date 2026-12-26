@@ -837,6 +837,9 @@ msgstr "Der nächste Start hat keine grafische Sitzung."
 msgid "failed"
 msgstr "fehlgeschlagen"
 
+msgid "answer required"
+msgstr "Antwort nötig"
+
 msgid "running"
 msgstr "läuft"
 
@@ -949,6 +952,15 @@ msgstr ""
 "Konnektor aktivieren?\n"
 "Jedes Programm der Sitzung kann dann das System auslesen und Vorgänge "
 "starten. Root-Rechte erfordern weiterhin das Passwort.\n"
+
+msgid ""
+"Disable the AUR review?\n"
+"Not recommended. Anyone can publish in the AUR, and packages are then built "
+"without showing their files.\n"
+msgstr ""
+"AUR-Review deaktivieren?\n"
+"Nicht empfohlen. Im AUR kann jeder veröffentlichen, und Pakete werden dann "
+"gebaut, ohne ihre Dateien zu zeigen.\n"
 
 msgid "first installed"
 msgstr "erstes installiertes"

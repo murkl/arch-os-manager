@@ -89,7 +89,7 @@ impl Target {
             return vec![Box::new(page)];
         }
         let page: Box<dyn Page> = match self {
-            Target::Upgrade => Box::new(pages::upgrade::UpgradePage::new()),
+            Target::Upgrade => pages::upgrade::open(ctx),
             Target::Reboot => pages::run::start(
                 pages::run::Job::new(ops::system::REBOOT, Vec::new()).named(self.label()),
                 ctx,

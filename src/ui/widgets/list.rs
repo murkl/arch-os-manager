@@ -568,15 +568,30 @@ impl<I: Clone + Ord> List<I> {
                 lines.extend(wrap(&row.note, room).into_iter().map(Line::Note));
             }
         }
-        let at = lines
+        let rows = Rect::new(area.x, y, area.width, height as u16);
+        let mut at = lines
             .iter()
             .position(|l| matches!(l, Line::Row(i) if *i == self.cursor))
             .unwrap_or(0);
+        let notes = |at: usize| {
+            let below = lines[at + 1..].iter();
+            below.take_while(|l| matches!(l, Line::Note(_))).count()
+        };
+        if let Some(to) = ctx.dragged(rows) {
+            self.offset = to;
+            // The cursor comes along, to the nearest row in sight, best with its note.
+            let near = (to..lines.len().min(to + height))
+                .filter_map(|n| match lines[n] {
+                    Line::Row(i) if !self.rows[i].heading => Some((n, i)),
+                    _ => None,
+                })
+                .min_by_key(|(n, _)| (n + 1 + notes(*n) > to + height, n.abs_diff(at)));
+            if let Some((n, i)) = near {
+                (at, self.cursor) = (n, i);
+            }
+        }
         // The row under the cursor comes into sight with its note, as far as there is room.
-        let notes = lines[at + 1..]
-            .iter()
-            .take_while(|l| matches!(l, Line::Note(_)))
-            .count();
+        let notes = notes(at);
         if at < self.offset {
             self.offset = at.saturating_sub(usize::from(
                 at > 0 && matches!(lines[at - 1], Line::Row(i) if self.rows[i].heading),
@@ -585,7 +600,6 @@ impl<I: Clone + Ord> List<I> {
             self.offset = (at + 1 + notes - height).min(at);
         }
         self.offset = self.offset.min(lines.len().saturating_sub(height.max(1)));
-        let rows = Rect::new(area.x, y, area.width, height as u16);
         crate::ui::draw::scrollbar(buf, rows, lines.len(), self.offset, ctx);
         for (n, line) in lines.iter().skip(self.offset).take(height).enumerate() {
             let ly = y + n as u16;

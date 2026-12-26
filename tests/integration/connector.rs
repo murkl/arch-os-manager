@@ -1,7 +1,7 @@
 //! The connector as other programs reach it: the service file, a bus of its own and stand-ins
 //! for what it runs.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ExitStatus};
@@ -42,6 +42,9 @@ const AWAIT: &str = r#"await() { until [ -e "${0%/bin/*}/$1" ]; do
     /usr/bin/sleep 0.02
 done; }"#;
 
+/// Who runs what refuses root, as the tests of the pipeline run as root.
+const NOBODY: u32 = 65534;
+
 struct Bus {
     daemon: Child,
     address: String,
@@ -80,9 +83,7 @@ impl Bus {
         );
         let config = sandbox.file("bus.conf", &config);
         let mut daemon = Command::new("/usr/bin/dbus-daemon");
-        // The service refuses root, which the tests of the pipeline run as.
         if rustix::process::geteuid().is_root() {
-            const NOBODY: u32 = 65534;
             let owner = format!("{NOBODY}:{NOBODY}");
             let mut chown = Command::new("/usr/bin/chown");
             assert!(chown.args(["-R", &owner, &dir]).status().unwrap().success());
@@ -391,6 +392,203 @@ fn an_update_runs_from_the_password_to_its_end() {
     }
 }
 
+/// Whether the service runs.
+fn owned(client: &Client) -> bool {
+    let daemon = client
+        .0
+        .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LONG);
+    let owned: Result<(bool,), _> =
+        daemon.method_call("org.freedesktop.DBus", "NameHasOwner", (NAME,));
+    owned.unwrap().0
+}
+
+/// The interface on a terminal of its own.
+struct Screen {
+    program: Child,
+    terminal: std::fs::File,
+    shown: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+impl Screen {
+    fn new(bus: &Bus, page: &str) -> Screen {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC);
+        let master = master.unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let size = rustix::termios::Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        rustix::termios::tcsetwinsize(&master, size).unwrap();
+        let mut slave = std::fs::File::options();
+        let slave = slave.read(true).write(true);
+        let slave = slave.open(name.to_str().unwrap()).unwrap();
+        let mut program = bus.sandbox.command(&[PROGRAM.into(), page.into()], &[], "");
+        program
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .env("TERM", "xterm-256color")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        if rustix::process::geteuid().is_root() {
+            program.uid(NOBODY).gid(NOBODY);
+        }
+        let terminal = std::fs::File::from(master);
+        let cells = |n| std::num::NonZeroU16::new(n).unwrap();
+        let shown = vt100::Parser::new(cells(size.ws_row), cells(size.ws_col), 0);
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(shown));
+        let (mut from, into) = (terminal.try_clone().unwrap(), shown.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                into.lock().unwrap().process(&buf[..n]);
+            }
+        });
+        Screen {
+            program: program.spawn().unwrap(),
+            terminal,
+            shown,
+        }
+    }
+
+    fn shows(&self, text: &str) {
+        let since = Instant::now();
+        loop {
+            let shown = self.shown.lock().unwrap().screen().contents();
+            if shown.contains(text) {
+                return;
+            }
+            assert!(since.elapsed() < LONG, "no {text:?} in:\n{shown}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn types(&mut self, keys: &str) {
+        self.terminal.write_all(keys.as_bytes()).unwrap();
+    }
+}
+
+#[test]
+fn the_interface_follows_and_answers_an_update_another_program_started() {
+    let bus = Bus::new("follow", UPDATE);
+    let mut screen = Screen::new(&bus, "upgrade");
+    // It looks for the run and does not start the service for that.
+    screen.shows("Update");
+    let client = bus.client();
+    wait_until("the listening", || {
+        let daemon = client
+            .0
+            .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LONG);
+        let names: Result<(Vec<String>,), _> =
+            daemon.method_call("org.freedesktop.DBus", "ListNames", ());
+        // The bus, this client and the interface.
+        names
+            .unwrap()
+            .0
+            .iter()
+            .filter(|n| n.starts_with(':'))
+            .count()
+            == 2
+    });
+    // A service the bus starts has its name only after a while.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_millis(500) {
+        assert!(!owned(&client));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let run = client.start("upgrade run", &[]).unwrap();
+    screen.shows("Authentication required");
+    screen.types("wrong\r");
+    screen.shows("Wrong password.");
+    screen.types("right\r");
+    screen.shows("3 of 12 done");
+    bus.go("middle");
+    screen.shows("Import the PGP key ABCD");
+    screen.types("\r");
+    client.until(|run| run["question"].is_null());
+    screen.types("\t");
+    screen.shows("key y");
+    bus.go("end");
+    client.until(|run| run["state"] == "done");
+    screen.shows("Done");
+    let () = client.call("Dismiss", (run,)).unwrap();
+}
+
+/// Starts the one failed service in the interface, whose systemctl then does `starts`, and lets
+/// `meanwhile` act on that run. How often its end was announced.
+fn announced(name: &str, on: bool, starts: &str, meanwhile: impl FnOnce(&Bus, Screen)) -> usize {
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+    let bus = Bus::new(name, "exit 0");
+    let settings = format!("connector: {on}");
+    bus.sandbox.file("home/.arch-os/settings.yaml", &settings);
+    let units = r#"case "$*" in
+        *list-unit-files*) echo '[]' ;;
+        "--user list-units"*) echo '[{"unit":"a.service","load":"loaded","active":"failed"}]' ;;
+        *list-units*) echo '[]' ;;
+        "--user start"*) STARTS ;;
+    esac"#;
+    let units = units.replace("STARTS", starts);
+    bus.sandbox
+        .stand_in("systemctl", &format!("{AWAIT}\n{units}"));
+    let client = bus.client();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let rule = dbus::message::MatchRule::new_signal(NAME, "Changed").with_path(PATH);
+    let heard = move |(): (), _: &Connection, _: &dbus::Message| {
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    };
+    client.0.add_match(rule, heard).unwrap();
+
+    let mut screen = Screen::new(&bus, "services");
+    screen.shows("Failed");
+    screen.types("\r");
+    screen.shows("Start");
+    // A second Enter this soon would count as the first one held.
+    screen.types("l");
+    wait_until("the run", || bus.called("systemctl --user start"));
+    meanwhile(&bus, screen);
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_millis(500) {
+        client.0.process(Duration::from_millis(20)).unwrap();
+    }
+    assert!(!owned(&client));
+    told.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_run_of_the_interface_is_announced_with_the_connector_on_and_starts_no_service() {
+    for on in [true, false] {
+        let name = format!("announced-{on}");
+        let told = announced(&name, on, "exit 0", |_, screen| screen.shows("Done"));
+        assert_eq!(told, usize::from(on));
+    }
+}
+
+#[test]
+fn a_run_the_interface_was_left_with_is_announced_at_its_end() {
+    let told = announced("left", true, "await go", |bus, mut screen| {
+        let pid = rustix::process::Pid::from_child(&screen.program);
+        rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
+        screen.shows("waiting for the run to end");
+        bus.go("go");
+        assert!(screen.program.wait().unwrap().success());
+    });
+    assert_eq!(told, 1);
+}
+
 #[test]
 fn a_connector_switched_off_only_sees_its_run_to_the_end() {
     let bus = Bus::new("off", "await go");
@@ -615,6 +813,31 @@ fn an_update_that_leaves_the_aur_to_its_review_is_done() {
             &json!("Everything else is up to date.")
         )
     );
+}
+
+#[test]
+fn an_update_without_the_review_asks_for_the_password_alone() {
+    let agree = "read -r -p ':: Proceed with installation? [Y/n] ' yes; [ \"$yes\" = y ]";
+    let bus = Bus::new("automatic", &format!("{agree} || exit 1"));
+    let settings = "connector: true\naur-review: false";
+    bus.sandbox.file("home/.arch-os/settings.yaml", settings);
+    bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
+    bus.sandbox.stand_in("pgrep", "exit 1");
+    let update = format!("{agree} && echo built");
+    helper(&bus.sandbox, "paru", &update, "exit 0", "exit 0");
+    let client = bus.client();
+    client.begin("upgrade run", &[]);
+    // The question answered with the password may still show at first.
+    let end = client.until(|run| {
+        assert!(["password", ""].contains(&run["question"]["kind"].as_str().unwrap_or("")));
+        ["done", "failed"].map(Value::from).contains(&run["state"])
+    });
+    assert_eq!(
+        (&end["state"], &end["headline"]),
+        (&json!("done"), &Value::Null)
+    );
+    let (output,): (Vec<String>,) = client.call("Output", ()).unwrap();
+    assert!(output.iter().any(|line| line == "built"), "{output:?}");
 }
 
 #[test]

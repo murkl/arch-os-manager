@@ -488,7 +488,8 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
     assert_eq!(all.calls[4..], ["pins none", APPS]);
     assert_eq!(all.events, noted(&calls));
 
-    let yay = "yay --answerclean None --answerdiff None --answeredit None -Sua";
+    let yay =
+        "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None -Sua";
     let other = sandbox.op("upgrade run", &[RUN, &[("aur", "yay")]].concat());
     assert_eq!((other.code, &*other.out), (Some(0), ""));
     assert_eq!(
@@ -497,7 +498,7 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
             "systemd-inhibit --list",
             "sudo pacman -Syu",
             "pgrep -x makepkg",
-            "yay --answerclean None --answerdiff None --answeredit None -Sua",
+            "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None -Sua",
             "pins none"
         ]
     );

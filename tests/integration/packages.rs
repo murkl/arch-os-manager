@@ -761,13 +761,13 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         [
             "pacman -Qu",
             "pgrep -x makepkg",
-            "yay --answerclean None --answerdiff None --answeredit None -S -- aur/a",
+            "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None -S -- aur/a",
             "pins none"
         ]
     );
     assert_eq!(
         yay.calls[2],
-        "yay --answerclean None --answerdiff None --answeredit None -S -- aur/a"
+        "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None -S -- aur/a"
     );
 
     // In verbose output the person answers the helper on the terminal of the run.
@@ -1166,7 +1166,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
     assert_eq!(
         yay.calls[2],
         format!(
-            "yay --answerclean None --answerdiff None --answeredit None \
+            "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None \
              --makepkg {work}/makepkg --redownloadall -S -- aur/foo"
         )
     );

@@ -241,6 +241,8 @@ struct Win {
     modifiers: ModifiersState,
     pointer: PhysicalPosition<f64>,
     selection: Option<Selection>,
+    /// Where the pointer holds the thumb of the scrollbar it drags, and what that scrolls.
+    grabbed: Option<(Rect, f64)>,
     /// When the next tick is due.
     wake: Instant,
     /// The cursor was shown, not hidden, when the window was last painted.
@@ -277,6 +279,7 @@ impl Win {
             modifiers: ModifiersState::empty(),
             pointer: PhysicalPosition::new(0.0, 0.0),
             selection: None,
+            grabbed: None,
             wake: Instant::now(),
             blinked: false,
             error: None,
@@ -321,7 +324,9 @@ impl Win {
                 return;
             };
             match clipboard.board.load() {
-                Ok(text) => send(Msg::Paste(text)),
+                Ok(text) => {
+                    send(Msg::Paste(text));
+                }
                 Err(e) => crate::info!("nothing to paste: {e}"),
             }
         });
@@ -356,16 +361,47 @@ impl Win {
         }
     }
 
-    /// The gap between two cells nearest to the pointer.
-    fn gap(&self) -> Option<Position> {
+    /// The pointer in cells, and the grid they lie in.
+    fn pointed(&self) -> Option<(f64, f64, Rect)> {
         let window = self.window.as_ref()?;
         let size = window.inner_size();
         let (ox, oy, area) = layout(size.width, size.height, &self.fonts, window.scale_factor());
         let (cw, ch) = self.fonts.cell;
+        let x = (self.pointer.x - f64::from(ox)) / f64::from(cw);
+        let y = (self.pointer.y - f64::from(oy)) / f64::from(ch);
+        Some((x, y, area))
+    }
+
+    /// The gap between two cells nearest to the pointer.
+    fn gap(&self) -> Option<Position> {
+        let (x, y, area) = self.pointed()?;
         // A float saturates as it becomes a cell, so left and above end at 0.
-        let x = ((self.pointer.x - f64::from(ox)) / f64::from(cw)).round() as u16;
-        let y = ((self.pointer.y - f64::from(oy)) / f64::from(ch)) as u16;
+        let (x, y) = (x.round() as u16, y as u16);
         Some(Position::new(x.min(area.width), y.min(area.height - 1)))
+    }
+
+    /// Takes hold of the scrollbar under the pointer, where there is one.
+    fn grab(&mut self) -> bool {
+        let bar = self.app.ctx.bar.get();
+        self.grabbed = bar.zip(self.pointed()).and_then(|(bar, (x, y, _))| {
+            let grab = bar.grab(x, y)?;
+            Some((bar.area, grab))
+        });
+        self.drag();
+        self.grabbed.is_some()
+    }
+
+    /// Scrolls to where the pointer holds the thumb, as long as its scrollbar is there.
+    fn drag(&mut self) {
+        let Some((area, grab)) = self.grabbed else {
+            return;
+        };
+        let bar = self.app.ctx.bar.get().filter(|bar| bar.area == area);
+        if let Some((bar, (_, y, _))) = bar.zip(self.pointed()) {
+            let to = bar.offset(y, grab);
+            self.app.ctx.drag.set(Some((area, to)));
+            self.dirty = true;
+        }
     }
 
     fn handle(&mut self, msg: Msg, event_loop: &ActiveEventLoop) {
@@ -589,8 +625,7 @@ impl ApplicationHandler<()> for Win {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            // A run asks before it is stopped, as with ctrl+c.
-            WindowEvent::CloseRequested => self.handle(Msg::Key(Key::Ctrl('c')), event_loop),
+            WindowEvent::CloseRequested => self.handle(Msg::Close, event_loop),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.redraw() {
                     crate::error!("drawing the window: {e}");
@@ -636,6 +671,7 @@ impl ApplicationHandler<()> for Win {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = position;
+                self.drag();
                 if let Some(selection) = self.selection.filter(|s| s.held)
                     && let Some(to) = self.gap()
                 {
@@ -665,6 +701,10 @@ impl ApplicationHandler<()> for Win {
                 let _ = match self.edge() {
                     Some(direction) => w.drag_resize_window(direction),
                     None if self.pointer.y < header => w.drag_window(),
+                    None if self.grab() => {
+                        self.select(None);
+                        Ok(())
+                    }
                     None => {
                         self.select(self.gap().map(|at| Selection {
                             from: at,
@@ -680,6 +720,7 @@ impl ApplicationHandler<()> for Win {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.grabbed = None;
                 let marked = self.selection.filter(|s| !s.is_empty());
                 self.select(marked.map(|s| Selection { held: false, ..s }));
             }

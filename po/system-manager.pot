@@ -427,8 +427,38 @@ msgstr ""
 msgid "Update now"
 msgstr ""
 
+msgid "Stopping"
+msgstr ""
+
+msgid "Done"
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Back"
+msgstr ""
+
+msgid "Reading the system"
+msgstr ""
+
+msgid "Ends it immediately."
+msgstr ""
+
+msgid "Sends Ctrl+C."
+msgstr ""
+
+msgid "Stop the operation?"
+msgstr ""
+
 #, python-brace-format
 msgid "needs {package}"
+msgstr ""
+
+msgid "answer required"
+msgstr ""
+
+msgid "running"
 msgstr ""
 
 msgid "up to date"
@@ -672,9 +702,6 @@ msgstr ""
 msgid "Every configuration is up to date."
 msgstr ""
 
-msgid "Done"
-msgstr ""
-
 msgid "Loading"
 msgstr ""
 
@@ -778,24 +805,6 @@ msgstr ""
 msgid "Install {names}?"
 msgstr ""
 
-msgid "Password required."
-msgstr ""
-
-msgid "Wrong password."
-msgstr ""
-
-msgid "Enter the sudo password."
-msgstr ""
-
-msgid "Checking"
-msgstr ""
-
-msgid "Failed"
-msgstr ""
-
-msgid "Stopping"
-msgstr ""
-
 #, python-brace-format
 msgid "{done} of {total} done"
 msgstr ""
@@ -812,25 +821,10 @@ msgstr[1] ""
 msgid "Try again"
 msgstr ""
 
-msgid "Back"
-msgstr ""
-
-msgid "Reading the system"
-msgstr ""
-
 msgid "Leave anyway?"
 msgstr ""
 
 msgid "The operation ends in the background."
-msgstr ""
-
-msgid "Stop the operation?"
-msgstr ""
-
-msgid "Ends it immediately."
-msgstr ""
-
-msgid "Sends Ctrl+C."
 msgstr ""
 
 #, python-brace-format
@@ -867,9 +861,6 @@ msgid "The next boot has no graphical session."
 msgstr ""
 
 msgid "failed"
-msgstr ""
-
-msgid "running"
 msgstr ""
 
 msgid "starting"
@@ -965,6 +956,11 @@ msgid "settings.yaml not saved: {error}"
 msgstr ""
 
 msgid ""
+"Disable the AUR review?\n"
+"Not recommended. Anyone can publish in the AUR, and packages are then built without showing their files.\n"
+msgstr ""
+
+msgid ""
 "Enable the connector?\n"
 "Any program of the session can then read the system and start operations. Root access still requires the password.\n"
 msgstr ""
@@ -1055,10 +1051,22 @@ msgstr ""
 msgid "Check again"
 msgstr ""
 
+msgid "Checking"
+msgstr ""
+
 msgid "No"
 msgstr ""
 
 msgid "Yes"
+msgstr ""
+
+msgid "Password required."
+msgstr ""
+
+msgid "Wrong password."
+msgstr ""
+
+msgid "Enter the sudo password."
 msgstr ""
 
 msgid "Finding what to clean up"

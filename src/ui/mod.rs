@@ -27,6 +27,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::connector::client;
 use crate::data::cleanup::{Part, Plan};
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
@@ -217,10 +218,14 @@ pub enum Msg {
     /// A reading job sent its value: its load ends.
     Loaded(u64),
     Usage(Usage),
+    /// The run of the connector as it stands now.
+    Followed(Option<client::Run>),
     /// Text pasted into the terminal as one, typed where a text box has the keys.
     Paste(String),
     /// The window copied the marked text.
     Copied,
+    /// The window is asked to close.
+    Close,
     /// The process is asked to end, or its terminal is gone.
     Quit,
 }
@@ -375,6 +380,10 @@ pub trait Page {
     /// The keys the footer names, as key and what it does.
     fn hints(&self, ctx: &Ctx) -> Vec<(&'static str, Does)>;
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow;
+    /// The window is asked to close, which is ctrl+c where the page has nothing else to say.
+    fn close(&mut self, ctx: &mut Ctx) -> Flow {
+        self.key(Key::Ctrl('c'), ctx)
+    }
     /// A job of this page is done: its result is ready to take.
     fn done(&mut self, _ctx: &mut Ctx) -> Flow {
         Flow::Stay

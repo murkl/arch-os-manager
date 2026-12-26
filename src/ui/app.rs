@@ -6,6 +6,7 @@ use std::sync::mpsc::SyncSender;
 use ratatui::Frame;
 
 use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
+use crate::connector::client;
 use crate::data;
 use crate::i18n;
 use crate::ops::features::Features;
@@ -20,6 +21,8 @@ pub struct App {
     next: PageId,
     pub ctx: Ctx,
     quit: bool,
+    /// A thread listens for the run of the connector.
+    follows: bool,
 }
 
 /// The pages over the start page: one asked for, as the update from the tray, at once and
@@ -65,6 +68,7 @@ impl App {
             next: 0,
             ctx,
             quit: false,
+            follows: false,
         };
         app.push(Box::new(pages::home::HomePage::new()));
         for page in opening(start, &mut app.ctx) {
@@ -77,6 +81,35 @@ impl App {
     /// starts hold the first frame back.
     pub fn start(&mut self) {
         self.reload(Reading::ALL);
+        self.follow();
+    }
+
+    /// Listens for the run of the connector from the first moment that is on.
+    fn follow(&mut self) {
+        if self.follows || self.ctx.settings.connector != Some(true) {
+            return;
+        }
+        self.follows = true;
+        let send = self.ctx.sender();
+        std::thread::spawn(move || {
+            if let Err(e) = client::follow(|run| send(Msg::Followed(run))) {
+                crate::warn!("the run of the connector is not shown: {e}");
+                send(Msg::Followed(None));
+            }
+        });
+    }
+
+    /// Takes how the run of the connector stands, and reads anew what one that ended changed. Once
+    /// the connector is off its run still goes on, so it still counts.
+    fn followed(&mut self, run: Option<client::Run>) {
+        let going = |run: &Option<client::Run>| run.as_ref().filter(|r| r.going()).map(|r| r.id);
+        let next = going(&run);
+        let before = std::mem::replace(&mut self.ctx.followed, run);
+        if going(&before).is_some_and(|id| next != Some(id))
+            && let Some(op) = before.and_then(|run| run.op())
+        {
+            self.ctx.changed(op.operation.changes);
+        }
     }
 
     fn push(&mut self, page: Box<dyn Page>) {
@@ -111,6 +144,7 @@ impl App {
                 page.unattended();
             }
         }
+        self.ctx.announce();
     }
 
     /// When the driver wakes for a tick: on the next beat of what moves, the header's spinner
@@ -143,11 +177,15 @@ impl App {
             self.ctx.checking = None;
         }
         match msg {
-            Msg::Key(key) => {
+            Msg::Key(_) | Msg::Close => {
                 self.ctx.page = top;
                 let (_, page) = self.pages.last_mut().expect("the start page stays");
                 let typing = page.typing();
-                let flow = match page.key(key, &mut self.ctx) {
+                let (key, flow) = match msg {
+                    Msg::Key(key) => (key, page.key(key, &mut self.ctx)),
+                    _ => (Key::Ctrl('c'), page.close(&mut self.ctx)),
+                };
+                let flow = match flow {
                     Flow::Ignored => match key.nav(typing) {
                         Some(Nav::Back) => Flow::Pop,
                         Some(Nav::Quit) => Flow::Quit,
@@ -157,12 +195,10 @@ impl App {
                 };
                 self.apply(flow);
             }
-            Msg::Tick => {
-                self.ctx.page = top;
-                if let Some((_, page)) = self.pages.last_mut() {
-                    let flow = page.tick(&mut self.ctx);
-                    self.apply(flow);
-                }
+            Msg::Tick => self.tick(top),
+            Msg::Followed(run) => {
+                self.followed(run);
+                self.tick(top);
             }
             Msg::Resize | Msg::Held(_) => {}
             Msg::Done(id) => self.deliver(id, |page, ctx| page.done(ctx)),
@@ -186,6 +222,14 @@ impl App {
         if self.ctx.due() {
             let asked = self.ctx.reload.take().unwrap_or_default();
             self.reload(&asked);
+        }
+    }
+
+    fn tick(&mut self, top: PageId) {
+        self.ctx.page = top;
+        if let Some((_, page)) = self.pages.last_mut() {
+            let flow = page.tick(&mut self.ctx);
+            self.apply(flow);
         }
     }
 
@@ -238,6 +282,7 @@ impl App {
             self.ctx.shown = (*id, std::time::Instant::now());
         }
         self.ctx.cursor.set(None);
+        self.ctx.bar.set(None);
         if page.bare() {
             frame.buffer_mut().set_style(area, self.ctx.style.base());
             page.draw(area, frame.buffer_mut(), &mut self.ctx);
@@ -255,6 +300,7 @@ impl App {
             }
             draw::footer(area, frame.buffer_mut(), &self.ctx, &hints);
         }
+        self.ctx.drag.set(None);
         // The terminal's own cursor where a text box was drawn, hidden everywhere else.
         if let Some(at) = self.ctx.cursor.get() {
             frame.set_cursor_position(at);
@@ -423,7 +469,10 @@ impl App {
             Fresh::Cleanup(r) => s.cleanup = Loaded::from(r),
             Fresh::Mirrors(r) => s.mirrors = Loaded::from(r),
             Fresh::Firmware(r) => s.firmware = Loaded::from(r),
-            Fresh::Saved(Ok(())) => self.ctx.settings_unsaved = None,
+            Fresh::Saved(Ok(())) => {
+                self.ctx.settings_unsaved = None;
+                self.follow();
+            }
             Fresh::Saved(Err(e)) => {
                 crate::error!("settings not saved: {e}");
                 self.ctx.settings_unsaved = Some(e);
@@ -534,6 +583,7 @@ mod tests {
             next: 0,
             ctx: Ctx::detached(),
             quit: false,
+            follows: false,
         }
     }
 
@@ -615,5 +665,31 @@ mod tests {
         assert_eq!(app.ctx.started(), []);
         assert_eq!(app.ctx.generation, before + 1);
         assert!(!app.ctx.busy());
+    }
+
+    #[test]
+    fn what_a_followed_run_changed_is_read_once_it_ended() {
+        let run = |state: &str| {
+            let run = serde_json::json!({
+                "id": 7, "operation": "services user", "title": "x", "state": state,
+            });
+            Msg::Followed(client::crossed(run))
+        };
+        let mut app = app();
+        app.push(Box::new(pages::home::HomePage::new()));
+        // One that had ended before changed nothing since the start.
+        for state in ["failed", "running", "stopping"] {
+            app.handle(run(state));
+            assert_eq!(app.ctx.generation, 0, "{state}");
+        }
+        app.handle(run("done"));
+        assert_eq!(app.ctx.generation, 1);
+        app.ctx.started();
+        app.handle(Msg::Followed(None));
+        assert_eq!(app.ctx.generation, 1);
+        // The service died with its run.
+        app.handle(run("running"));
+        app.handle(Msg::Followed(None));
+        assert_eq!(app.ctx.generation, 2);
     }
 }

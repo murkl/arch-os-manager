@@ -3,6 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::follow::FollowPage;
 use super::news::{NewsPage, unread};
 use super::run::{Builds, Job, start};
 use crate::data::updates::{Source, Update};
@@ -14,6 +15,14 @@ use crate::ui::widgets::detail::{Act, Block, Detail, done, recheck};
 use crate::ui::widgets::input::Input;
 use crate::ui::widgets::list::{Lead, changes};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
+
+/// The update another program started, while it goes on, else what one would bring.
+pub fn open(ctx: &Ctx) -> Box<dyn Page> {
+    match ctx.update() {
+        Some(run) => Box::new(FollowPage::new(run.clone())),
+        None => Box::new(UpgradePage::new()),
+    }
+}
 
 pub struct UpgradePage {
     detail: Detail,
@@ -196,6 +205,13 @@ impl Page for UpgradePage {
             return Flow::Stay;
         }
         self.detail.key(key, ctx)
+    }
+
+    fn tick(&mut self, ctx: &mut Ctx) -> Flow {
+        match ctx.update() {
+            Some(_) => Flow::Replace(open(ctx)),
+            None => Flow::Stay,
+        }
     }
 
     fn typing(&self) -> bool {

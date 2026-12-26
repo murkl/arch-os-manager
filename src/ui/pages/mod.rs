@@ -1,6 +1,7 @@
 pub mod cleanup;
 pub mod features;
 pub mod firmware;
+pub mod follow;
 pub mod home;
 pub mod log;
 pub mod mirrors;
