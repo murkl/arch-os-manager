@@ -399,6 +399,7 @@ pub fn main(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::read::{READS, SOURCED};
 
     #[test]
     fn an_operation_is_the_same_wherever_it_is_named() {
@@ -427,6 +428,56 @@ mod tests {
     fn between<'a>(code: &'a str, open: &str, close: char) -> Vec<&'a str> {
         let rest = code.split(open).skip(1);
         rest.map(|rest| rest.split(close).next().unwrap()).collect()
+    }
+
+    /// The names given, and round by round the functions that call one of them.
+    fn calling<'a>(code: &'a str, names: &[&'a str]) -> Vec<&'a str> {
+        let functions = || {
+            // A table of functions counts as one that calls them.
+            let starts = code
+                .split("\nfn ")
+                .flat_map(|part| part.split("\nconst "))
+                .skip(1);
+            starts.map(|text| {
+                let text = text.strip_prefix("fn ").unwrap_or(text);
+                let name = text.split(['(', '<', ':']).next().unwrap();
+                (name, text.split("\n}\n").next().unwrap())
+            })
+        };
+        let calls = |body: &str, name: &str| {
+            let own = |c: char| c == '_' || c.is_alphanumeric();
+            let other = |c: char| own(c) || c == '.' || c == '"';
+            let mut named = body.match_indices(name);
+            named.any(|(at, _)| {
+                let apart =
+                    name.starts_with('.') || name.ends_with('"') || !body[..at].ends_with(other);
+                apart && !body[at + name.len()..].starts_with(own)
+            })
+        };
+        let mut calling = names.to_vec();
+        loop {
+            let known = calling.len();
+            for (name, body) in functions() {
+                let body = &body[name.len()..];
+                if !calling.contains(&name) && calling.iter().any(|called| calls(body, called)) {
+                    calling.push(name);
+                }
+            }
+            if calling.len() == known {
+                return calling;
+            }
+        }
+    }
+
+    /// The function an operation is declared with.
+    fn function<'a>(code: &'a str, operation: &Operation) -> &'a str {
+        let entries = between(code, "Operation::new(", ')');
+        let quoted = format!("\"{}\"", operation.name);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.trim().starts_with(&quoted));
+        let function = entry.unwrap().trim_end_matches([',', ' ', '\n']);
+        function.rsplit([',', ' ', '\n']).next().unwrap()
     }
 
     #[test]
@@ -473,51 +524,10 @@ mod tests {
         for area in AREAS {
             let code = source(area);
             let code = code.replace("cmd(\n", "cmd(");
-            let functions = || {
-                // A table of functions counts as one that calls them.
-                let starts = code
-                    .split("\nfn ")
-                    .flat_map(|part| part.split("\nconst "))
-                    .skip(1);
-                starts.map(|text| {
-                    let text = text.strip_prefix("fn ").unwrap_or(text);
-                    let name = text.split(['(', '<', ':']).next().unwrap();
-                    (name, text.split("\n}\n").next().unwrap())
-                })
-            };
-            let calls = |body: &str, name: &str| {
-                let own = |c: char| c == '_' || c.is_alphanumeric();
-                let other = |c: char| own(c) || c == '.' || c == '"';
-                let mut named = body.match_indices(name);
-                named.any(|(at, _)| {
-                    let apart = name.starts_with('.')
-                        || name.ends_with('"')
-                        || !body[..at].ends_with(other);
-                    apart && !body[at + name.len()..].starts_with(own)
-                })
-            };
-            // Those that call it, and round by round those that call one of them.
-            let mut asking = vec![".sudo", "cmd(\"sudo\"", "cx.install", "cx.remove"];
-            loop {
-                let known = asking.len();
-                for (name, body) in functions() {
-                    let body = &body[name.len()..];
-                    if !asking.contains(&name) && asking.iter().any(|asks| calls(body, asks)) {
-                        asking.push(name);
-                    }
-                }
-                if asking.len() == known {
-                    break;
-                }
-            }
+            let asking = [".sudo", "cmd(\"sudo\"", "cx.install", "cx.remove"];
+            let asking = calling(&code, &asking);
             for operation in area.ops {
-                let entries = between(&code, "Operation::new(", ')');
-                let quoted = format!("\"{}\"", operation.name);
-                let entry = entries
-                    .iter()
-                    .find(|entry| entry.trim().starts_with(&quoted));
-                let function = entry.unwrap().trim_end_matches([',', ' ', '\n']);
-                let function = function.rsplit([',', ' ', '\n']).next().unwrap();
+                let function = function(&code, operation);
                 assert_eq!(
                     operation.sudo,
                     asking.contains(&function),
@@ -525,6 +535,21 @@ mod tests {
                     area.name,
                     operation.name
                 );
+            }
+        }
+    }
+
+    /// The connector tells the helper and Flatpak to `SOURCED` alone. The answer of another
+    /// reading would silently lack them.
+    #[test]
+    fn a_reading_that_takes_the_helper_or_flatpak_is_given_them_by_the_connector() {
+        for area in AREAS {
+            let code = source(area);
+            let taking = calling(&code, &[".given.aur", ".given.flatpak", "aur::sync"]);
+            let reads = |op: &Op| READS.iter().any(|(read, _)| read == op);
+            for op in all().filter(|op| op.area.name == area.name).filter(reads) {
+                let takes = taking.contains(&function(&code, op.operation));
+                assert_eq!(SOURCED.contains(&op), takes, "{op}");
             }
         }
     }

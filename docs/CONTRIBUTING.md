@@ -52,7 +52,7 @@ An operation reads single lines itself. What parses more goes beside its type in
 2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
 3. Its texts: run `make pot`, then translate them in `po/de.po`
 4. Its test in `tests/integration/<area>.rs`, a new file listed in `main.rs` beside it
-5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, and its row in the **[➜ Reference](REFERENCE.md#connector)**
+5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, also `SOURCED` for a query that takes the AUR helper or Flatpak, and its row in the **[➜ Reference](REFERENCE.md#connector)**
 
 `make test` fails until `make pot` has collected every text. A text without a translation shows in English. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 

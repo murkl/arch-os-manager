@@ -1,7 +1,7 @@
 //! The connector: what the interface reads and runs, for any program on the session bus. One loop
 //! owns the run and answers, what takes long works on a thread of its own.
 
-mod read;
+pub mod read;
 mod run;
 
 use std::process::ExitCode;

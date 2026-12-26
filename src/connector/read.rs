@@ -70,7 +70,7 @@ const BUILDS: &[Op] = &[
 ];
 
 /// The readings that are given the AUR helper and Flatpak.
-const SOURCED: &[Op] = &[ops::upgrade::AUR.op, ops::upgrade::LIST.op];
+pub const SOURCED: &[Op] = &[ops::upgrade::AUR.op, ops::upgrade::LIST.op];
 
 /// The bytes all arguments may take, each with the one that ends it. The log names them, and Linux starts no program with one
 /// longer than this.
