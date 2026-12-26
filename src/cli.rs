@@ -208,8 +208,8 @@ pub fn main() -> ExitCode {
     code
 }
 
-/// Ends a command as the signal does, once the texts it wrote out are gone. All but the
-/// interrupt end the interface too.
+/// Ends a command as the signal does, once the texts it wrote out are gone. The interface ends
+/// in order on each of them.
 fn end_on_signals() {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_else(|e| {

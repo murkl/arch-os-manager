@@ -227,13 +227,20 @@ pub enum Msg {
 }
 
 /// Ends the interface the way a key does once the process is asked to end or its terminal is
-/// gone, so the terminal is restored and what waits for the disk is written.
+/// gone, so the terminal is restored and what waits for the disk is written. Every signal is
+/// taken, so none ends the process while it stays with a run it left.
 pub fn end_on_signals(tx: SyncSender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
-    use signal_hook::consts::{SIGHUP, SIGTERM};
-    match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_else(|e| {
+        crate::warn!("signals: {e}");
+        String::new()
+    });
+    // An interrupt the program was started to ignore stays ignored.
+    let interrupt = crate::process::ending(&status, &[SIGINT]);
+    match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP].into_iter().chain(interrupt)) {
         Ok(mut signals) => {
             std::thread::spawn(move || {
-                if let Some(signal) = signals.forever().next() {
+                for signal in signals.forever() {
                     crate::info!("signal {signal}");
                     let _ = tx.send(Msg::Quit);
                     wake();
@@ -423,6 +430,34 @@ mod tests {
                 true => sources(&path, found),
                 false => found.push(path),
             }
+        }
+    }
+
+    /// In a process of its own, as a signal stays taken for the life of a process.
+    #[test]
+    fn an_interrupt_ends_the_interface_and_never_the_process() {
+        use signal_hook::consts::SIGINT;
+        const ALONE: &str = "SM_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "ui::tests::an_interrupt_ends_the_interface_and_never_the_process";
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            let ended = again.args(["--exact", name]).env(ALONE, "1");
+            let ended = ended.output().unwrap();
+            let told = String::from_utf8_lossy(&ended.stdout);
+            assert!(ended.status.success(), "{:?} {told}", ended.status);
+            assert!(told.contains("1 passed"), "{told}");
+            return;
+        }
+        // Started to ignore it, the program goes on ignoring it.
+        let own = std::fs::read_to_string("/proc/self/status").unwrap();
+        let taken = !crate::process::ending(&own, &[SIGINT]).is_empty();
+        let wait = std::time::Duration::from_secs(if taken { 10 } else { 0 });
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        super::end_on_signals(tx, std::sync::Arc::new(|| {}));
+        for _ in 0..2 {
+            signal_hook::low_level::raise(SIGINT).unwrap();
+            let quit = matches!(rx.recv_timeout(wait), Ok(super::Msg::Quit));
+            assert_eq!(quit, taken);
         }
     }
 
