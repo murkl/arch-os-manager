@@ -12,8 +12,8 @@ const ICON: &str = "home/.local/share/icons/hicolor/scalable/apps/system-manager
 
 const SYMBOLIC: &str = "home/.local/share/icons/hicolor/symbolic/apps/system-manager-symbolic.svg";
 
-/// What `desktop apply` lays out for a program.
-fn laid_out(program: &str) -> Vec<(String, String)> {
+/// What `desktop apply` lays out for a program, once it did.
+fn laid_out(sandbox: &Sandbox, program: &str) -> Vec<(String, String)> {
     let about = "[Unit]\nDescription=Announce system updates\n";
     let service = format!(
         "{about}ConditionFileIsExecutable={program}\n\n[Service]\nType=oneshot\n\
@@ -33,13 +33,18 @@ fn laid_out(program: &str) -> Vec<(String, String)> {
          Keywords=update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;\n\
          Keywords[de]=Update;Aktualisierung;Paket;Pacman;AUR;Flatpak;Spiegelserver;Bereinigung;\n"
     );
+    // Which languages there are besides German follows `po/`.
+    let written = std::fs::read_to_string(sandbox.dir.join(ENTRY)).unwrap();
+    let mut lines: Vec<&str> = written.split_inclusive('\n').collect();
+    lines.retain(|line| !line.contains("]=") || line.contains("[de]="));
+    assert_eq!(lines.concat(), entry);
     let icon = include_str!("../../assets/desktop-icon.svg");
     let symbolic = include_str!("../../assets/desktop-icon-symbolic.svg");
     [
         (SERVICE, &*service),
         (TIMER, &*timer),
         (WANTS, "-> ../system-manager-notify.timer"),
-        (ENTRY, &*entry),
+        (ENTRY, &*written),
         (ICON, icon),
         (SYMBOLIC, symbolic),
     ]
@@ -89,7 +94,7 @@ fn the_menu_entry_and_the_timer_follow_the_program() {
         first.calls,
         systemctl(&["show-environment", reload, known, start])
     );
-    let installed = laid_out(program);
+    let installed = laid_out(&sandbox, program);
     assert_eq!(sandbox.tree(), installed);
 
     // A start that changes nothing touches nothing.
@@ -214,9 +219,7 @@ fn the_timer_waits_for_a_service_manager_that_reads_it() {
     let program = "/opt/system-manager";
     let timer = "system-manager-notify.timer";
     let known = &*format!("cat {timer}");
-    let installed = laid_out(program);
     let fresh = || sandbox.restore(&[]);
-    let there = || sandbox.restore(&installed);
     let (on, off) = (
         [program, "on", "hourly", "off"],
         [program, "on", "off", "off"],
@@ -230,6 +233,8 @@ fn the_timer_waits_for_a_service_manager_that_reads_it() {
     assert_eq!(alone.events, NONE);
     assert_eq!(alone.code, Some(0));
     assert_eq!(alone.calls, systemctl(&["show-environment"]));
+    let installed = laid_out(&sandbox, program);
+    let there = || sandbox.restore(&installed);
     assert_eq!(sandbox.tree(), installed);
     there();
     let alone = sandbox.op_of("desktop apply", &off, &[]);

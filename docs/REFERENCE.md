@@ -200,7 +200,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 
 | Key | Values | Default |
 |---|---|---|
-| `language` | `en`, `de` | from `LC_ALL`, `LC_MESSAGES`, `LANG` |
+| `language` | a language code such as `de` | from `LC_ALL`, `LC_MESSAGES`, `LANG` |
 | `theme` | `auto`, `light`, `dark` or a theme id, not on the Linux console | `auto` |
 | `text-size` | `auto`, `small`, `medium`, `large`, only in the window | `auto` |
 | `usage` | `true`, `false` | `true` |

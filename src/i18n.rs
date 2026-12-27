@@ -3,42 +3,57 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::mem::take;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// What a language brings: a line in `LANGUAGES` and its file in `po/`.
+use crate::plural::Plural;
+
+/// Percentage of its texts a file has to translate before its language exists.
+const THRESHOLD: usize = 80;
+
+/// The files of `po/`, each with the code it is named after.
+static FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/po.rs"));
+
 struct Language {
     code: &'static str,
     /// Its own name, so it can be found without reading the current one.
-    name: &'static str,
-    po: &'static str,
-    /// The form a number takes, as `Plural-Forms` in the file counts them.
-    plural: fn(usize) -> usize,
-    catalog: OnceLock<Catalog>,
+    name: String,
+    plural: Plural,
+    catalog: Catalog,
 }
 
-/// The first is the one in the code, which has no file.
-static LANGUAGES: [Language; 2] = [
-    language("en", "English", "", |n| usize::from(n != 1)),
-    language("de", "Deutsch", include_str!("../po/de.po"), |n| {
-        usize::from(n != 1)
-    }),
-];
-
-const fn language(
-    code: &'static str,
-    name: &'static str,
-    po: &'static str,
-    plural: fn(usize) -> usize,
-) -> Language {
-    Language {
-        code,
-        name,
-        po,
-        plural,
-        catalog: OnceLock::new(),
+impl Language {
+    /// None below the threshold, where the language counts as missing everywhere.
+    fn of(code: &'static str, po: &str) -> Option<Language> {
+        let po = parse_po(po);
+        let translated = po.catalog.len();
+        if translated == 0 || translated * 100 < po.total * THRESHOLD {
+            return None;
+        }
+        let name = po.catalog.get("English").and_then(|forms| forms.first());
+        Some(Language {
+            code,
+            name: name.cloned().unwrap_or_else(|| code.to_uppercase()),
+            plural: Plural::of(&po.header)?,
+            catalog: po.catalog,
+        })
     }
 }
+
+/// The first is the one in the code, which has no file. The others follow by name.
+static LANGUAGES: LazyLock<Vec<Language>> = LazyLock::new(|| {
+    let english = Language {
+        code: "en",
+        name: "English".into(),
+        plural: Plural::default(),
+        catalog: Catalog::new(),
+    };
+    let files = FILES.iter().filter_map(|(code, po)| Language::of(code, po));
+    let mut languages: Vec<Language> = files.collect();
+    languages.sort_by(|a, b| a.name.cmp(&b.name));
+    languages.insert(0, english);
+    languages
+});
 
 /// A language by its place in `LANGUAGES`, English by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,7 +69,7 @@ impl Lang {
     }
 
     pub fn name(self) -> &'static str {
-        LANGUAGES[self.0].name
+        &LANGUAGES[self.0].name
     }
 
     pub fn from_code(code: &str) -> Option<Lang> {
@@ -71,12 +86,8 @@ impl Lang {
             .unwrap_or_default()
     }
 
-    /// `de` of `de_AT.UTF-8@euro`.
     fn from_locale(locale: &str) -> Option<Lang> {
-        locale
-            .split(['_', '.', '@'])
-            .next()
-            .and_then(Lang::from_code)
+        codes(locale).into_iter().find_map(Lang::from_code)
     }
 
     fn text(self, msgid: &str) -> &str {
@@ -86,17 +97,21 @@ impl Lang {
 
     /// The form `n` takes, in English where the text has no translation.
     fn counted<'a>(self, one: &'a str, many: &'a str, n: usize) -> &'a str {
-        let form = (LANGUAGES[self.0].plural)(n);
-        let text = self.forms(one).and_then(|forms| forms.get(form));
+        let form = LANGUAGES[self.0].plural.form(n);
+        let text = form.and_then(|form| self.forms(one)?.get(form));
         text.map_or(if n == 1 { one } else { many }, String::as_str)
     }
 
     /// The translation of a text, a form per number.
     fn forms(self, msgid: &str) -> Option<&'static [String]> {
-        let language = &LANGUAGES[self.0];
-        let catalog = language.catalog.get_or_init(|| parse_po(language.po));
-        catalog.get(msgid).map(Vec::as_slice)
+        LANGUAGES[self.0].catalog.get(msgid).map(Vec::as_slice)
     }
+}
+
+/// What the file for a locale may be called: `de_AT` or `de` for `de_AT.UTF-8@euro`.
+fn codes(locale: &str) -> [&str; 2] {
+    let up_to = |ends: &[char]| locale.split(ends).next().unwrap_or(locale);
+    [up_to(&['.', '@']), up_to(&['_', '.', '@'])]
 }
 
 /// The language in force, for every thread of the program.
@@ -142,22 +157,34 @@ fn fill(text: &str, args: &[(&str, &dyn Display)]) -> String {
 /// msgid → msgstr, a form per number.
 type Catalog = HashMap<String, Vec<String>>;
 
-/// The entries of a file without its header, and without what is untranslated or marked as
-/// fuzzy, which nobody has confirmed.
-fn parse_po(src: &str) -> Catalog {
-    let mut catalog = Catalog::new();
+/// What a file in `po/` holds.
+#[derive(Default)]
+struct Po {
+    header: String,
+    /// Without what is untranslated or marked as fuzzy, which nobody has confirmed.
+    catalog: Catalog,
+    /// How many texts there are, translated or not.
+    total: usize,
+}
+
+fn parse_po(src: &str) -> Po {
+    let mut po = Po::default();
     let (mut ids, mut forms) = (Vec::<String>::new(), Vec::<String>::new());
     let mut fuzzy = false;
     for line in src.lines().map(str::trim).chain([""]) {
         let begins = line.starts_with('#') || line.starts_with("msgid ");
         if line.is_empty() || begins && !forms.is_empty() {
             let (ids, forms) = (take(&mut ids), take(&mut forms));
-            let whole = !forms.is_empty() && forms.iter().all(|form| !form.is_empty());
-            if let Some(id) = ids.into_iter().next().filter(|id| !id.is_empty())
-                && whole
-                && !fuzzy
-            {
-                catalog.insert(id, forms);
+            match ids.into_iter().next() {
+                Some(id) if id.is_empty() => po.header = forms.concat(),
+                Some(id) => {
+                    po.total += 1;
+                    let whole = !forms.is_empty() && forms.iter().all(|form| !form.is_empty());
+                    if whole && !fuzzy {
+                        po.catalog.insert(id, forms);
+                    }
+                }
+                None => {}
             }
             fuzzy = false;
         }
@@ -175,7 +202,7 @@ fn parse_po(src: &str) -> Catalog {
             }
         }
     }
-    catalog
+    po
 }
 
 fn unquote(s: &str) -> String {
@@ -204,7 +231,7 @@ mod tests {
     use super::*;
 
     fn catalog(po: &str) -> Vec<(String, Vec<String>)> {
-        let mut entries: Vec<_> = parse_po(po).into_iter().collect();
+        let mut entries: Vec<_> = parse_po(po).catalog.into_iter().collect();
         entries.sort();
         entries
     }
@@ -283,6 +310,72 @@ msgstr "Letzte"
         );
     }
 
+    /// A file of 100 texts, one of them with a plural, the first `translated` in Polish.
+    fn polish(translated: usize) -> String {
+        let mut po = String::from(
+            r#"msgid ""
+msgstr ""
+"Language: pl\n"
+"Plural-Forms: nplurals=3; plural=n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 "
+"|| n%100>=20) ? 1 : 2;\n"
+
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} plik"
+msgstr[1] "{n} pliki"
+msgstr[2] "{n} plików"
+
+#. The language's own name.
+msgid "English"
+msgstr "Polski"
+"#,
+        );
+        for n in 2..100 {
+            let text = if n < translated { "Tekst" } else { "" };
+            po += &format!("\nmsgid \"Text {n}\"\nmsgstr \"{text}\"\n");
+        }
+        po
+    }
+
+    #[test]
+    fn a_language_exists_from_the_threshold_on() {
+        let whole = polish(THRESHOLD);
+        let fuzzy = whole.replacen("\nmsgid \"Text 2\"", "\n#, fuzzy\nmsgid \"Text 2\"", 1);
+        let form = whole.replacen("{n} plików", "", 1);
+        assert!(fuzzy != whole && form != whole);
+        for (case, po, exists) in [
+            ("an empty file", "", false),
+            ("no text", "msgid \"\"\nmsgstr \"Language: pl\\n\"\n", false),
+            ("one text short", &polish(THRESHOLD - 1), false),
+            ("one text unconfirmed", &fuzzy, false),
+            ("one form missing", &form, false),
+            ("at the threshold", &whole, true),
+            ("complete", &polish(100), true),
+        ] {
+            assert_eq!(Language::of("pl", po).is_some(), exists, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_file_brings_the_name_and_the_rule() {
+        let polish = polish(100);
+        let language = Language::of("pl", &polish).unwrap();
+        assert_eq!((language.code, &*language.name), ("pl", "Polski"));
+        let forms = [1, 2, 5, 22].map(|n| language.plural.form(n));
+        assert_eq!(forms, [0, 1, 2, 1].map(Some));
+        let unnamed = polish.replace("Polski", "");
+        assert_eq!(Language::of("pl", &unnamed).unwrap().name, "PL");
+    }
+
+    #[test]
+    fn english_comes_first_then_the_files() {
+        assert_eq!(Lang::default().code(), "en");
+        let german = Lang::from_code("de").unwrap();
+        assert_eq!(german.name(), "Deutsch");
+        let names: Vec<_> = Lang::all().skip(1).map(Lang::name).collect();
+        assert!(names.is_sorted(), "{names:?}");
+    }
+
     #[test]
     fn a_number_takes_its_form_in_each_language() {
         let german = Lang::from_code("de").unwrap();
@@ -310,6 +403,7 @@ msgstr "Letzte"
         for locale in ["C", "C.UTF-8", "POSIX", "den_CA", ""] {
             assert_eq!(code(locale), None, "{locale}");
         }
+        assert_eq!(codes("pt_BR.UTF-8"), ["pt_BR", "pt"]);
     }
 }
 
@@ -334,11 +428,12 @@ fn literal(src: &str) -> Option<(String, &str)> {
     None
 }
 
-/// Every text the program shows, with its plural where a number decides: the literals given to t,
-/// tf and tn in the order of the code, then the texts the areas declare.
+/// Every text the program shows, with its plural where a number decides: the name of the
+/// language, the literals given to t, tf and tn in the order of the code, then the texts the
+/// areas declare.
 #[cfg(test)]
 fn used() -> Vec<(String, Option<String>)> {
-    let mut texts: Vec<(String, Option<String>)> = Vec::new();
+    let mut texts: Vec<(String, Option<String>)> = vec![("English".into(), None)];
     let mut add = |id: String, plural: Option<String>| match texts.iter_mut().find(|t| t.0 == id) {
         // One entry serves both calls, as gettext tells texts apart by the singular alone.
         Some(known) => {
@@ -449,6 +544,9 @@ msgstr ""
         );
         for (id, plural) in used() {
             pot += "\n";
+            if id == "English" {
+                pot += "#. The language's own name, such as Deutsch or Français.\n";
+            }
             // Weblate and msgfmt compare the placeholders of what carries it.
             if !placeholders(plural.as_ref().unwrap_or(&id)).is_empty() {
                 pot += "#, python-brace-format\n";
@@ -491,20 +589,20 @@ msgstr ""
     #[test]
     fn a_translation_keeps_the_placeholders_and_has_every_form() {
         let used: HashMap<String, Option<String>> = used().into_iter().collect();
-        // The first is the code itself.
-        for language in &LANGUAGES[1..] {
-            let code = language.code;
-            let forms = (0..1000).map(language.plural).max().unwrap() + 1;
-            assert!(
-                language.po.contains(&format!("nplurals={forms};")),
-                "{code}.po counts other forms"
-            );
-            for (id, texts) in parse_po(language.po) {
+        // Below the threshold as well, a file is checked before it counts.
+        for (code, po) in FILES {
+            let po = parse_po(po);
+            let rule = Plural::of(&po.header);
+            let rule = rule.unwrap_or_else(|| panic!("Plural-Forms in {code}.po"));
+            for n in 0..1000 {
+                assert!(rule.form(n).is_some(), "form of {n} in {code}.po");
+            }
+            for (id, texts) in po.catalog {
                 // Gone from the code, until Weblate takes it out.
                 let Some(plural) = used.get(&id) else {
                     continue;
                 };
-                let expected = if plural.is_some() { forms } else { 1 };
+                let expected = if plural.is_some() { rule.forms } else { 1 };
                 assert_eq!(texts.len(), expected, "forms in {code}.po: {id:?}");
                 let source = placeholders(plural.as_ref().unwrap_or(&id));
                 for text in &texts {

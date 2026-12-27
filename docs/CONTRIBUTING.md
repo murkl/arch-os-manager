@@ -14,7 +14,7 @@ sudo pacman -S --needed git make
 | --- | --- |
 | `make deps` | Installs the packages of the targets below |
 | `make run` | Starts the interface against a throwaway `target/home` |
-| `make lint` | Checks formatting, clippy and shellcheck |
+| `make lint` | Checks formatting, clippy, shellcheck and msgfmt |
 | `make pot` | Collects the texts for the translators in `po/system-manager.pot` |
 | `make test` | Checks the operations against stand-ins, the translations against the texts |
 | `make build` | Builds the release binary |
@@ -41,7 +41,7 @@ sudo pacman -S --needed git make
 | `tests/integration/connector.rs` | Connector on a bus of its own |
 | `tests/integration/<area>.rs` | Operations against stand-ins for what they start |
 | `assets/` | Fonts, icons, themes and the service file of the connector |
-| `po/` | Texts for the translators and the translations, English is in the code |
+| `po/` | Texts for the translators and the translations, embedded by `build.rs`. English is in the code |
 | `aur/PKGBUILD` | AUR package |
 
 An operation reads single lines itself. What parses more goes beside its type in `src/data/`, tested against real output.
@@ -70,11 +70,9 @@ pyftsubset /usr/share/fonts/TTF/SymbolsNerdFontMono-Regular.ttf \
 
 ### A New Language
 
-Request it on **[➜ Weblate](https://hosted.weblate.org/engage/arch-os/)** and translate there. Weblate opens the pull request.
+Request it on **[➜ Weblate](https://hosted.weblate.org/engage/arch-os/)** and translate there. Weblate opens the pull request with `po/<code>.po`.
 
-1. Its translation of `po/system-manager.pot` as `po/<code>.po`
-2. Its line in `LANGUAGES` of `src/i18n.rs`, with the form a number takes as in `Plural-Forms` of the file
-3. Its code under `language` in the **[➜ Reference](REFERENCE.md#settings)**
+A language appears once 80% of its texts are translated, so an unfinished file can be merged. `msgid "English"` gets the language's own name, such as `Français`.
 
 ## Workflow
 

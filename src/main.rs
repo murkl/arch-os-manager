@@ -9,6 +9,7 @@ mod integration;
 mod log;
 mod ops;
 mod paths;
+mod plural;
 mod process;
 mod run;
 mod settings;
@@ -39,7 +40,8 @@ mod tests {
     const NAMES: &[(&str, &str)] = &[
         ("paths", ""),
         ("process", ""),
-        ("i18n", ""),
+        ("plural", ""),
+        ("i18n", "plural"),
         ("data", ""),
         ("log", "data"),
         ("files", "log"),

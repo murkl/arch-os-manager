@@ -9,6 +9,10 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
+#. The language's own name, such as Deutsch or Français.
+msgid "English"
+msgstr ""
+
 msgid "Operation interrupted"
 msgstr ""
 
