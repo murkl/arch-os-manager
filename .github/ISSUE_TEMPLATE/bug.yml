@@ -9,10 +9,16 @@ body:
       description: What was done, what happened, what was expected.
     validations:
       required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown by `pacman -Q arch-os-manager`.
+      placeholder: 2.6.2-1
+    validations:
+      required: true
   - type: textarea
     id: report
     attributes:
       label: Report
       description: Run `system-manager report` right after the failure and drop `~/.arch-os/logs/report.txt` here. Issues are public, so read it first.
-    validations:
-      required: true

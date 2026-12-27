@@ -4,8 +4,13 @@ use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
-use super::theme::{DEFAULT, Theme};
-use super::{Fresh, Msg, PageId, Style, Tone, fetch};
+use ratatui::layout::Rect;
+
+use super::draw::Bar;
+use super::portal::Desktop;
+use super::theme::{self, AUTO, DARK, LIGHT, OF_DESKTOP, Theme};
+use super::{Fresh, Host, Msg, PageId, Style, Tone, fetch};
+use crate::connector::client;
 use crate::data::cleanup::{Part, Plan};
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
@@ -20,7 +25,7 @@ use crate::i18n::t;
 use crate::ops::features::Features;
 use crate::ops::{self, Op, Reading};
 use crate::run::{self, Failure};
-use crate::settings::Settings;
+use crate::settings::{Settings, text_factor};
 use crate::state::State;
 
 /// A value read in the background: nothing yet, the value, or why not. A reload keeps the old value.
@@ -109,14 +114,17 @@ struct Load {
     remote: bool,
 }
 
-/// The theme the settings name, else the default, else the first there is.
+/// The theme the settings name, by its id or as 2.6 and earlier wrote it, else the default, which is
+/// the first.
 fn chosen<'a>(themes: &'a [Theme], settings: &Settings) -> &'a Theme {
-    let id = settings.theme.as_deref().unwrap_or(DEFAULT);
-    themes
-        .iter()
-        .find(|t| t.id == id)
-        .or_else(|| themes.iter().find(|t| t.id == DEFAULT))
-        .unwrap_or(&themes[0])
+    let named = |id: &str| themes.iter().find(|t| t.id == id);
+    let id = settings.theme.as_deref().unwrap_or(AUTO);
+    let before = || match id {
+        "adwaita-dark" => named(DARK),
+        "adwaita-light" => named(LIGHT),
+        _ => None,
+    };
+    named(id).or_else(before).unwrap_or(&themes[0])
 }
 
 pub struct Ctx {
@@ -130,11 +138,20 @@ pub struct Ctx {
     /// User theme files that were skipped, and why.
     pub theme_errors: Vec<String>,
     pub style: Style,
-    /// The console: sixteen colours and ASCII glyphs.
-    pub console: bool,
+    /// The id of the theme that shows, chosen or in a preview.
+    worn: String,
+    /// What the desktop asks for.
+    pub desktop: Desktop,
+    /// How many times as large the window shows text, none as the desktop asks.
+    pub text: Option<f64>,
+    pub host: Host,
     pub shared: Shared,
     /// What the machine uses, read anew every few seconds, none before the first reading.
     pub usage: Option<Usage>,
+    /// The run of the connector, where it has one.
+    pub(super) followed: Option<client::Run>,
+    /// The area of the run another manager has.
+    pub(super) elsewhere: Option<&'static str>,
     /// Counts the runs, so a page can tell its data may be stale.
     pub generation: u64,
     /// The password was proven, or is not needed, this session.
@@ -157,6 +174,10 @@ pub struct Ctx {
     pub action: Option<String>,
     /// Where a text box is typed into this frame, for the terminal's own cursor.
     pub cursor: std::cell::Cell<Option<(u16, u16)>>,
+    /// The scrollbar drawn on top this frame.
+    pub(super) bar: std::cell::Cell<Option<Bar>>,
+    /// The area whose scrollbar the pointer drags, and the first line it asks for.
+    pub(super) drag: std::cell::Cell<Option<(Rect, usize)>>,
     /// The page on top and since when it shows.
     pub(super) shown: (PageId, Instant),
     /// When text was last copied.
@@ -172,9 +193,12 @@ impl Ctx {
         settings_error: Option<String>,
         state: State,
         (themes, theme_errors): (Vec<Theme>, Vec<String>),
-        console: bool,
+        host: Host,
     ) -> Ctx {
-        let style = Style::new(&chosen(&themes, &settings).colors, console);
+        let theme = chosen(&themes, &settings);
+        let style = Style::new(&theme.colors, host == Host::Console);
+        let worn = theme.id.clone();
+        let text = text_factor(settings.text_size());
         Ctx {
             settings,
             settings_error,
@@ -183,9 +207,14 @@ impl Ctx {
             themes,
             theme_errors,
             style,
-            console,
+            worn,
+            desktop: Desktop::default(),
+            text,
+            host,
             shared: Shared::default(),
             usage: None,
+            followed: None,
+            elsewhere: None,
             generation: 0,
             authorized: false,
             reload: None,
@@ -199,9 +228,28 @@ impl Ctx {
             page: 0,
             action: None,
             cursor: Default::default(),
+            bar: Default::default(),
+            drag: Default::default(),
             shown: (0, Instant::now()),
             copied: None,
         }
+    }
+
+    /// The update another program started through the connector, while it goes on.
+    pub fn update(&self) -> Option<&client::Run> {
+        let run = self.followed.as_ref().filter(|run| run.going());
+        run.filter(|run| run.op() == Some(ops::upgrade::RUN))
+    }
+
+    /// Whether an update goes on in the connector or in another manager.
+    pub fn updating(&self) -> bool {
+        self.update().is_some() || self.elsewhere == Some(ops::upgrade::RUN.area.name)
+    }
+
+    /// The first line of `area` the pointer asks for by its scrollbar.
+    pub fn dragged(&self, area: Rect) -> Option<usize> {
+        let (_, to) = self.drag.get().filter(|(of, _)| *of == area)?;
+        Some(to)
     }
 
     /// Whether text was copied just now.
@@ -229,12 +277,13 @@ impl Ctx {
         }
     }
 
-    /// Hands the interface a message from another thread, and wakes it.
-    pub fn sender(&self) -> impl Fn(Msg) + Send + 'static {
+    /// Hands the interface a message from another thread, and wakes it. False once it is gone.
+    pub fn sender(&self) -> impl Fn(Msg) -> bool + Send + 'static {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         move |msg| {
-            let _ = tx.send(msg);
+            let heard = tx.send(msg).is_ok();
             wake();
+            heard
         }
     }
 
@@ -302,6 +351,13 @@ impl Ctx {
             if !asked.contains(reading) {
                 asked.push(*reading);
             }
+        }
+    }
+
+    /// Tells other programs that a run began or ended, where they may listen.
+    pub fn announce(&self) {
+        if self.settings.connector == Some(true) {
+            fetch::serial(client::announce);
         }
     }
 
@@ -391,6 +447,32 @@ impl Ctx {
         chosen(&self.themes, &self.settings)
     }
 
+    /// Looks as the settings say, which takes a preview back.
+    pub fn dress(&mut self) {
+        self.wear(&self.theme().id.clone());
+        self.text = text_factor(self.settings.text_size());
+    }
+
+    /// Shows a theme, chosen or not.
+    pub fn wear(&mut self, id: &str) {
+        if let Some(theme) = self.themes.iter().find(|t| t.id == id) {
+            self.style = Style::new(&theme.colors, self.host == Host::Console);
+            self.worn = id.to_string();
+        }
+    }
+
+    /// Takes what the desktop asks for, which shows where the settings or a preview follow it.
+    pub fn follow(&mut self, desktop: Desktop) {
+        self.desktop = desktop;
+        self.themes[..OF_DESKTOP].clone_from_slice(&theme::of_desktop(&desktop));
+        self.wear(&self.worn.clone());
+    }
+
+    /// How many times as large text is to show.
+    pub fn text_scale(&self) -> f64 {
+        self.text.unwrap_or(self.desktop.text)
+    }
+
     pub fn features(&self) -> Option<&Features> {
         self.shared.features.ready()
     }
@@ -414,7 +496,15 @@ impl Ctx {
         let (tx, _) = std::sync::mpsc::sync_channel(1);
         let (settings, state) = Default::default();
         let themes = super::theme::all();
-        Ctx::new(tx, Arc::new(|| {}), settings, None, state, themes, false)
+        Ctx::new(
+            tx,
+            Arc::new(|| {}),
+            settings,
+            None,
+            state,
+            themes,
+            Host::Window,
+        )
     }
 
     /// The operations whose values are on their way, oldest first, taken as arrived.

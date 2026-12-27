@@ -14,16 +14,18 @@ use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::Modifier;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key as Named, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, WindowId};
+use winit::window::{
+    CursorIcon, ResizeDirection, UserAttentionType, Window, WindowAttributes, WindowId,
+};
 
 use super::raster::{Faces, Fonts, MARGIN, Shown, damage, layout, least, paint, repaint};
 use crate::target::Target;
-use crate::ui::{App, FRAME, Key, Msg, beats, next_beat};
+use crate::ui::{App, FRAME, Host, Key, Msg, beats, next_beat};
 
 /// The cursor of a text box shows and hides on this beat, as a terminal's does.
 const BLINK: Duration = Duration::from_millis(500);
@@ -60,11 +62,21 @@ pub fn run(start: Option<Target>) -> io::Result<()> {
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let _ = proxy.lock().unwrap().send_event(());
     });
+    let send = || {
+        let (to, awake) = (tx.clone(), wake.clone());
+        move |msg| {
+            let _ = to.send(msg);
+            awake();
+        }
+    };
+    if crate::ui::instance::handed(start, send()) {
+        return Ok(());
+    }
     crate::ui::end_on_signals(tx.clone(), wake.clone());
-    let app = App::new(tx, wake, false, start);
+    let app = App::new(tx, wake, Host::Window, start);
     let mut win = Win::new(app, rx, faces);
     let ended = event_loop.run_app(&mut win).map_err(io::Error::other);
-    win.app.attend(&win.rx);
+    win.app.attend(win.rx);
     ended?;
     win.error.map_or(Ok(()), Err)
 }
@@ -238,9 +250,15 @@ struct Win {
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     terminal: Terminal<Grid>,
     fonts: Fonts,
+    /// How many times as large the cells show text.
+    text: f64,
+    /// The size of the window before it grew for the text alone, and the one it grew to.
+    grown: Option<(PhysicalSize<u32>, PhysicalSize<u32>)>,
     modifiers: ModifiersState,
     pointer: PhysicalPosition<f64>,
     selection: Option<Selection>,
+    /// Where the pointer holds the thumb of the scrollbar it drags, and what that scrolls.
+    grabbed: Option<(Rect, f64)>,
     /// When the next tick is due.
     wake: Instant,
     /// The cursor was shown, not hidden, when the window was last painted.
@@ -274,9 +292,12 @@ impl Win {
             surface: None,
             terminal: Grid::terminal(),
             fonts: Fonts::new(faces),
+            text: 1.0,
+            grown: None,
             modifiers: ModifiersState::empty(),
             pointer: PhysicalPosition::new(0.0, 0.0),
             selection: None,
+            grabbed: None,
             wake: Instant::now(),
             blinked: false,
             error: None,
@@ -321,7 +342,9 @@ impl Win {
                 return;
             };
             match clipboard.board.load() {
-                Ok(text) => send(Msg::Paste(text)),
+                Ok(text) => {
+                    send(Msg::Paste(text));
+                }
                 Err(e) => crate::info!("nothing to paste: {e}"),
             }
         });
@@ -356,21 +379,61 @@ impl Win {
         }
     }
 
-    /// The gap between two cells nearest to the pointer.
-    fn gap(&self) -> Option<Position> {
+    /// The pointer in cells, and the grid they lie in.
+    fn pointed(&self) -> Option<(f64, f64, Rect)> {
         let window = self.window.as_ref()?;
         let size = window.inner_size();
         let (ox, oy, area) = layout(size.width, size.height, &self.fonts, window.scale_factor());
         let (cw, ch) = self.fonts.cell;
+        let x = (self.pointer.x - f64::from(ox)) / f64::from(cw);
+        let y = (self.pointer.y - f64::from(oy)) / f64::from(ch);
+        Some((x, y, area))
+    }
+
+    /// The gap between two cells nearest to the pointer.
+    fn gap(&self) -> Option<Position> {
+        let (x, y, area) = self.pointed()?;
         // A float saturates as it becomes a cell, so left and above end at 0.
-        let x = ((self.pointer.x - f64::from(ox)) / f64::from(cw)).round() as u16;
-        let y = ((self.pointer.y - f64::from(oy)) / f64::from(ch)) as u16;
+        let (x, y) = (x.round() as u16, y as u16);
         Some(Position::new(x.min(area.width), y.min(area.height - 1)))
+    }
+
+    /// Takes hold of the scrollbar under the pointer, where there is one.
+    fn grab(&mut self) -> bool {
+        let bar = self.app.ctx.bar.get();
+        self.grabbed = bar.zip(self.pointed()).and_then(|(bar, (x, y, _))| {
+            let grab = bar.grab(x, y)?;
+            Some((bar.area, grab))
+        });
+        self.drag();
+        self.grabbed.is_some()
+    }
+
+    /// Scrolls to where the pointer holds the thumb, as long as its scrollbar is there.
+    fn drag(&mut self) {
+        let Some((area, grab)) = self.grabbed else {
+            return;
+        };
+        let bar = self.app.ctx.bar.get().filter(|bar| bar.area == area);
+        if let Some((bar, (_, y, _))) = bar.zip(self.pointed()) {
+            let to = bar.offset(y, grab);
+            self.app.ctx.drag.set(Some((area, to)));
+            self.dirty = true;
+        }
     }
 
     fn handle(&mut self, msg: Msg, event_loop: &ActiveEventLoop) {
         if matches!(msg, Msg::Key(_) | Msg::Held(_)) {
             self.select(None);
+        }
+        if let Msg::Show(_, took) = &msg {
+            // Refused by letting go of it: this window closes, or the other start gave up.
+            if self.app.done() || took.send(()).is_err() {
+                return;
+            }
+            if let Some(window) = &self.window {
+                window.request_user_attention(Some(UserAttentionType::Informational));
+            }
         }
         self.dirty = true;
         self.app.handle(msg);
@@ -379,10 +442,34 @@ impl Win {
         }
     }
 
+    /// Lays the cells out anew for the size of text on this monitor. The smallest window goes
+    /// with them, and so does a window that is no larger.
+    fn rescale(&mut self) {
+        self.text = self.app.ctx.text_scale();
+        let Some(window) = &self.window else {
+            return;
+        };
+        let scale = window.scale_factor();
+        self.fonts.rescale(scale * self.text);
+        let least = least(&self.fonts, scale);
+        window.set_min_inner_size(Some(least));
+        let now = window.inner_size();
+        let (own, next) = resized(now, self.grown, least);
+        let to = match next == now {
+            true => now,
+            false => window.request_inner_size(next).unwrap_or(next),
+        };
+        self.grown = (next != own).then_some((own, to));
+        window.request_redraw();
+    }
+
     /// Draws the app into the grid, sized to the window, and returns whether a cell changed since
     /// it was last shown. Cheap, so it runs after every batch of events and the window paints only
     /// then.
     fn compose(&mut self) -> Result<bool, String> {
+        if self.app.ctx.text_scale() != self.text {
+            self.rescale();
+        }
         let Some(window) = &self.window else {
             return Ok(false);
         };
@@ -396,12 +483,17 @@ impl Win {
             return Ok(self.terminal.backend().changed);
         }
         let marked = self.marked();
+        let dragged = self.app.ctx.drag.get().is_some();
         let app = &mut self.app;
         self.terminal
             .draw(|f| app.draw(f))
             .map_err(|e| e.to_string())?;
         if self.marked() != marked {
             self.selection = None;
+        }
+        // The cursor came along as the page was drawn, and what it previews shows from then on.
+        if dragged {
+            return self.compose();
         }
         Ok(self.terminal.backend().changed)
     }
@@ -437,7 +529,7 @@ impl Win {
             .filter(|_| blink_on(Instant::now()));
         self.blinked = cursor.is_some();
         let scale = window.scale_factor();
-        let key = (size.width, size.height, scale.to_bits());
+        let key = (size.width, size.height, (scale * self.text).to_bits());
         let mut grid = self.spare.take().unwrap_or_default();
         let composed = &self.terminal.backend().buffer;
         grid.area = composed.area;
@@ -534,8 +626,6 @@ impl ApplicationHandler<()> for Win {
             });
         match created {
             Ok((w, surface)) => {
-                self.fonts.rescale(w.scale_factor());
-                w.set_min_inner_size(Some(least(&self.fonts, w.scale_factor())));
                 let display = event_loop.owned_display_handle();
                 self.clipboard = match display.display_handle().map(|h| h.as_raw()) {
                     Ok(RawDisplayHandle::Wayland(raw)) => {
@@ -553,6 +643,7 @@ impl ApplicationHandler<()> for Win {
                 };
                 self.window = Some(w);
                 self.surface = Some(surface);
+                self.rescale();
             }
             Err(e) => {
                 self.error = Some(io::Error::other(format!("no window: {e}")));
@@ -589,8 +680,8 @@ impl ApplicationHandler<()> for Win {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            // A run asks before it is stopped, as with ctrl+c.
-            WindowEvent::CloseRequested => self.handle(Msg::Key(Key::Ctrl('c')), event_loop),
+            WindowEvent::CloseRequested => self.handle(Msg::Close, event_loop),
+            WindowEvent::Focused(focused) => self.app.focus(focused),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.redraw() {
                     crate::error!("drawing the window: {e}");
@@ -602,13 +693,9 @@ impl ApplicationHandler<()> for Win {
                     w.request_redraw();
                 }
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.fonts.rescale(scale_factor);
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.rescale();
                 self.handle(Msg::Resize, event_loop);
-                if let Some(w) = &self.window {
-                    w.set_min_inner_size(Some(least(&self.fonts, scale_factor)));
-                    w.request_redraw();
-                }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. }
@@ -636,6 +723,7 @@ impl ApplicationHandler<()> for Win {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = position;
+                self.drag();
                 if let Some(selection) = self.selection.filter(|s| s.held)
                     && let Some(to) = self.gap()
                 {
@@ -665,6 +753,10 @@ impl ApplicationHandler<()> for Win {
                 let _ = match self.edge() {
                     Some(direction) => w.drag_resize_window(direction),
                     None if self.pointer.y < header => w.drag_window(),
+                    None if self.grab() => {
+                        self.select(None);
+                        Ok(())
+                    }
                     None => {
                         self.select(self.gap().map(|at| Selection {
                             from: at,
@@ -680,6 +772,7 @@ impl ApplicationHandler<()> for Win {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.grabbed = None;
                 let marked = self.selection.filter(|s| !s.is_empty());
                 self.select(marked.map(|s| Selection { held: false, ..s }));
             }
@@ -735,6 +828,21 @@ impl ApplicationHandler<()> for Win {
             false => ControlFlow::WaitUntil(self.wake),
         });
     }
+}
+
+/// The size a window has by itself, and the one it takes where `least` is the smallest. One that
+/// grew for the text alone goes back, unless the person has sized it since.
+fn resized(
+    now: PhysicalSize<u32>,
+    grown: Option<(PhysicalSize<u32>, PhysicalSize<u32>)>,
+    least: PhysicalSize<u32>,
+) -> (PhysicalSize<u32>, PhysicalSize<u32>) {
+    let own = match grown {
+        Some((before, to)) if to == now => before,
+        _ => now,
+    };
+    let next = PhysicalSize::new(own.width.max(least.width), own.height.max(least.height));
+    (own, next)
 }
 
 /// Whether the cursor is in the shown half of its beat.
@@ -852,6 +960,22 @@ mod tests {
             to: to.into(),
             held: false,
         }
+    }
+
+    #[test]
+    fn a_window_that_grew_for_the_text_goes_back_with_it() {
+        let size = |(w, h)| PhysicalSize::<u32>::new(w, h);
+        let (small, large) = (size((408, 324)), size((528, 396)));
+        let own = size((420, 330));
+        assert_eq!(resized(own, None, large), (own, large));
+        assert_eq!(resized(large, Some((own, large)), small), (own, own));
+        // Only the side that is short grows, and one large enough stays.
+        let wide = size((900, 330));
+        assert_eq!(resized(wide, None, large), (wide, size((900, 396))));
+        let roomy = size((1080, 720));
+        assert_eq!(resized(roomy, None, large), (roomy, roomy));
+        // Sized by hand meanwhile.
+        assert_eq!(resized(roomy, Some((own, large)), small), (roomy, roomy));
     }
 
     #[test]

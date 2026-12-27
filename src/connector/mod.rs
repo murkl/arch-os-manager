@@ -1,6 +1,7 @@
 //! The connector: what the interface reads and runs, for any program on the session bus. One loop
 //! owns the run and answers, what takes long works on a thread of its own.
 
+pub mod client;
 pub mod read;
 mod run;
 
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
-use dbus::arg::{OwnedFd, PropMap, RefArg, Variant};
+use dbus::arg::{ArgType, OwnedFd, PropMap, RefArg, Variant};
 use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::RequestNameReply;
 use dbus::{Message, channel::Sender};
@@ -22,7 +23,13 @@ use crate::run::{Failure, QUEUE, Run};
 use run::{Engine, Msg};
 
 pub const NAME: &str = "io.github.murkl.SystemManager1";
+/// The name of a program that shows the run, whoever started it, and has its questions answered.
+const CLIENT: &str = "io.github.murkl.SystemManager1.Client";
 const PATH: &str = "/io/github/murkl/SystemManager1";
+/// The signal of the interface that a run of its own ended.
+const CHANGED: &str = "Changed";
+/// The error for a run or a question that is over, below the name.
+const STALE: &str = "Error.Stale";
 /// How often a run is looked at, and told at most.
 const BEAT: Duration = Duration::from_millis(200);
 /// How often a signal to end is looked for while nothing is going on.
@@ -67,6 +74,27 @@ fn record(json: Value) -> PropMap {
         .collect()
 }
 
+/// The way back: a value from the bus as JSON, whatever variants it is wrapped in.
+fn unwrapped(value: &dyn RefArg) -> Value {
+    let held = || value.as_iter().into_iter().flatten().map(unwrapped);
+    match value.arg_type() {
+        ArgType::Variant => held().next().unwrap_or_default(),
+        ArgType::Boolean => json!(value.as_i64() == Some(1)),
+        ArgType::Double => json!(value.as_f64()),
+        ArgType::Array if value.signature().starts_with("a{") => {
+            let all: Vec<Value> = held().collect();
+            let pair = |[k, v]: &[Value; 2]| Some((k.as_str()?.to_string(), v.clone()));
+            let pairs = all.as_chunks().0.iter().filter_map(pair);
+            Value::Object(pairs.collect())
+        }
+        ArgType::Array => held().collect(),
+        _ => match value.as_str() {
+            Some(text) => json!(text),
+            None => json!(value.as_i64()),
+        },
+    }
+}
+
 fn error(name: String, why: impl std::fmt::Display) -> MethodErr {
     (name, plain(&why.to_string())).into()
 }
@@ -93,7 +121,7 @@ fn disabled() -> MethodErr {
 
 /// The run or the question is over.
 fn stale(what: impl std::fmt::Display) -> MethodErr {
-    error(format!("{NAME}.Error.Stale"), what)
+    error(format!("{NAME}.{STALE}"), what)
 }
 
 fn invalid(why: impl std::fmt::Display) -> MethodErr {
@@ -131,6 +159,7 @@ fn describe(b: &mut IfaceBuilder<Engine>) -> Told {
         .property("Run")
         .get(|_, engine| Ok(record(engine.view())))
         .changed_msg_fn();
+    b.signal::<(), _>(CHANGED, ());
     b.method("Operations", (), ("operations",), |_, engine, ()| {
         engine.serves()?;
         Ok((read::operations()
@@ -230,7 +259,6 @@ fn serve() -> Result<(), dbus::Error> {
         at: Instant::now(),
         behind: false,
         untold: false,
-        held: None,
     };
     let ended = loop {
         match service.round() {
@@ -280,8 +308,6 @@ struct Service {
     behind: bool,
     /// A change waits, as the last was told just before.
     untold: bool,
-    /// The run a logout is held off for.
-    held: Option<u32>,
 }
 
 /// Sends, and logs what cannot be sent.
@@ -312,7 +338,6 @@ impl Service {
             self.answer(call);
         }
         self.work();
-        self.hold();
         self.untold = self.tell();
         Ok(!self.untold && engine(&mut self.cr).idle() && self.leave()?)
     }
@@ -362,38 +387,6 @@ impl Service {
         false
     }
 
-    /// Holds a logout off while a run is going on, as it would kill pacman in the middle of its
-    /// work. Where no portal answers, nothing does.
-    fn hold(&mut self) {
-        let going = engine(&mut self.cr).going();
-        if self.held == going.map(|(id, _)| id) {
-            return;
-        }
-        const PORTAL: &str = "/org/freedesktop/portal/desktop";
-        let token = |id: u32| format!("system_manager_{id}");
-        let call = |path: String, interface: &str, method: &str| {
-            let to = "org.freedesktop.portal.Desktop";
-            let mut msg = Message::call_with_args(to, path, interface, method, ());
-            msg.set_no_reply(true);
-            msg
-        };
-        if let Some(id) = self.held.take() {
-            // The path of the request follows from the token, so no answer has to be read.
-            let sender = self.bus.unique_name().replace(':', "").replace('.', "_");
-            let path = format!("{PORTAL}/request/{sender}/{}", token(id));
-            let msg = call(path, "org.freedesktop.portal.Request", "Close");
-            let _ = Post(&self.bus).send(msg);
-        }
-        if let Some((id, title)) = going {
-            const LOGOUT: u32 = 1;
-            let options = record(json!({"reason": title, "handle_token": token(id)}));
-            let mut msg = call(PORTAL.into(), "org.freedesktop.portal.Inhibit", "Inhibit");
-            msg.append_all(("", LOGOUT, options));
-            let _ = Post(&self.bus).send(msg);
-            self.held = Some(id);
-        }
-    }
-
     /// Gives the name back, so the next call starts the program as installed, and works on what
     /// had arrived. True where none of it goes on.
     fn leave(&mut self) -> Result<bool, dbus::Error> {
@@ -420,7 +413,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dbus::arg::{AppendAll, ArgType};
+    use dbus::arg::AppendAll;
     use std::cell::RefCell;
 
     #[test]

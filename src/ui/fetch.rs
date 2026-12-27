@@ -71,6 +71,13 @@ impl<T: Send + 'static> Task<T> {
         Task { rx }
     }
 
+    /// As `start`, in order on the thread of `serial`, for a page that looks for it at each tick.
+    pub fn serial(job: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+        let (tx, rx) = mpsc::channel();
+        serial(move || drop(tx.send(job())));
+        Task { rx }
+    }
+
     /// The result, once it has arrived.
     pub fn take(&mut self) -> Option<T> {
         self.rx.try_recv().ok()

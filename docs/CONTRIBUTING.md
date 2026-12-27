@@ -58,7 +58,19 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 **Note:** _The fields of `Operation` and `Area` in `src/ops/mod.rs` name what else it declares. Optional packages are `OPTIONAL` in `src/ops/features.rs`._
 
+### A New Icon
+
+The window draws icons from a font that holds only those of `src/ui/icon.rs`. After a change there, cut it anew with `python-fonttools` and `ttf-nerd-fonts-symbols-mono`:
+
+```sh
+pyftsubset /usr/share/fonts/TTF/SymbolsNerdFontMono-Regular.ttf \
+  --unicodes="$(grep -oP '\\u\{\K\w+(?=\}")' src/ui/icon.rs | paste -sd,)" \
+  --output-file=assets/fonts/SymbolsNerdFontMono-3.5.1-Icons.ttf
+```
+
 ### A New Language
+
+Request it on **[➜ Weblate](https://hosted.weblate.org/engage/arch-os/)** and translate there. Weblate opens the pull request.
 
 1. Its translation of `po/system-manager.pot` as `po/<code>.po`
 2. Its line in `LANGUAGES` of `src/i18n.rs`, with the form a number takes as in `Plural-Forms` of the file

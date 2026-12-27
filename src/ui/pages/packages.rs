@@ -398,6 +398,10 @@ impl Page for PackagesPage {
         true
     }
 
+    fn engaged(&self) -> bool {
+        !self.input.text.is_empty() || !self.list.marked.is_empty()
+    }
+
     fn animating(&self, ctx: &Ctx) -> bool {
         self.due.is_some() || matches!(ctx.shared.installed, Loaded::Loading)
     }
@@ -1023,7 +1027,7 @@ mod tests {
             None,
             state,
             themes,
-            false,
+            crate::ui::Host::Window,
         );
         page.draw(AREA, &mut Buffer::empty(AREA), &mut ctx);
         read.recv().unwrap();

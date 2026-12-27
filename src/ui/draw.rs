@@ -153,12 +153,17 @@ pub(super) fn geometry(area: Rect) -> Option<(u16, u16, u16, u16)> {
     Some((x, width, area.y + margin, area.bottom() - 1 - margin))
 }
 
-/// Paints the background and the header, and returns the area left for the page.
-pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
+/// Paints the background and, over a `path`, the header, and returns the area left for the page.
+pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: Option<&[String]>) -> Rect {
     let s = &ctx.style;
     buf.set_style(area, s.base());
     let Some((x, w, top, bottom)) = geometry(area) else {
         return area;
+    };
+    let content_bottom = bottom.saturating_sub(1);
+    let below = |y: u16| Rect::new(x, y, w, content_bottom.saturating_sub(y));
+    let Some(path) = path else {
+        return below(top);
     };
 
     // Header: where we are on the left, on the right whether something loads, and the machine.
@@ -253,14 +258,7 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
         s.tone(Tone::Muted),
     );
 
-    let content_top = top + 3;
-    let content_bottom = bottom.saturating_sub(1);
-    Rect::new(
-        x,
-        content_top,
-        w,
-        content_bottom.saturating_sub(content_top),
-    )
+    below(top + 3)
 }
 
 /// The keys of the page, dimmed under it, with the version on the right, for a moment that text
@@ -339,6 +337,45 @@ pub fn bar(buf: &mut Buffer, x: u16, y: u16, w: u16, fraction: Option<f64>, tone
     );
 }
 
+/// A scrollbar as it was drawn, for the pointer to drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    /// What it scrolls, which tells it from another.
+    pub area: Rect,
+    column: u16,
+    thumb: usize,
+    /// The rows above the thumb.
+    top: usize,
+    /// The lines out of sight.
+    hidden: usize,
+}
+
+impl Bar {
+    /// How far below the top of the thumb a press at `x` and `y`, in cells, takes hold of it. Beside
+    /// the thumb it takes the middle, which then comes under the pointer. None beside the bar,
+    /// whose blank margins count as part of it.
+    pub fn grab(&self, x: f64, y: f64) -> Option<f64> {
+        let column = f64::from(self.column);
+        let rows = f64::from(self.area.top())..f64::from(self.area.bottom());
+        if !(column - 1.0..column + 2.0).contains(&x) || !rows.contains(&y) {
+            return None;
+        }
+        let (from, thumb) = (y - rows.start - self.top as f64, self.thumb as f64);
+        Some(match (0.0..thumb).contains(&from) {
+            true => from,
+            false => thumb / 2.0,
+        })
+    }
+
+    /// The first line in sight with the pointer at `y`, which holds the thumb by `grab`.
+    pub fn offset(&self, y: f64, grab: f64) -> usize {
+        let way = usize::from(self.area.height) - self.thumb;
+        let top = y - f64::from(self.area.top()) - grab;
+        let share = (top / way.max(1) as f64).clamp(0.0, 1.0);
+        (share * self.hidden as f64).round() as usize
+    }
+}
+
 /// Where `area` stands in a column of `lines` from `offset`: a track in the right margin, as far
 /// out as the cursor stands in the left, and a thumb as long and as far down as what is shown.
 /// Nothing where everything shows.
@@ -364,6 +401,13 @@ pub fn scrollbar(buf: &mut Buffer, area: Rect, lines: usize, offset: usize, ctx:
         };
         put(buf, x, area.y + i as u16, glyph, 1, style);
     }
+    ctx.bar.set(Some(Bar {
+        area,
+        column: x,
+        thumb,
+        top,
+        hidden,
+    }));
 }
 
 /// The width of every card.
@@ -449,6 +493,40 @@ mod tests {
         buf.set_string(0, 0, text, Cell::default());
         let cells = buf.content().iter();
         cells.map(|cell| cell.symbol().to_string()).collect()
+    }
+
+    #[test]
+    fn a_scrollbar_goes_where_the_pointer_holds_it() {
+        let ctx = Ctx::detached();
+        let mut buf = Buffer::empty(Rect::new(0, 0, 20, 14));
+        let area = Rect::new(2, 2, 10, 10);
+        let mut drawn = |lines, offset| {
+            ctx.bar.set(None);
+            scrollbar(&mut buf, area, lines, offset, &ctx);
+            ctx.bar.get()
+        };
+        assert_eq!(drawn(10, 0), None);
+        // Two of ten rows for the thumb, which goes eight rows for forty lines.
+        let bar = drawn(50, 0).unwrap();
+        assert_eq!((bar.thumb, bar.hidden), (2, 40));
+        for (x, y) in [(11.9, 3.0), (15.0, 3.0), (13.5, 1.9), (13.5, 12.0)] {
+            assert_eq!(bar.grab(x, y), None, "{x} {y}");
+        }
+        // Held where it is, it stays. Beside it, its middle comes under the pointer.
+        let held = bar.grab(13.5, 3.5).unwrap();
+        assert_eq!((held, bar.offset(3.5, held)), (1.5, 0));
+        assert_eq!(bar.offset(4.5, held), 5);
+        let beside = bar.grab(12.0, 7.0).unwrap();
+        assert_eq!((beside, bar.offset(7.0, beside)), (1.0, 20));
+        // Beyond its ends the pointer goes on without it.
+        assert_eq!((bar.offset(-9.0, held), bar.offset(99.0, held)), (0, 40));
+        // What is drawn there is held at the same spot again.
+        let bar = drawn(50, 20).unwrap();
+        assert_eq!(bar.grab(13.5, 7.0), Some(1.0));
+        // A thumb that fills its one row has nowhere to go, and no line is asked for beyond.
+        let row = Rect::new(2, 2, 10, 1);
+        scrollbar(&mut buf, row, 5, 0, &ctx);
+        assert!(ctx.bar.get().unwrap().offset(2.5, 0.5) <= 4);
     }
 
     #[test]

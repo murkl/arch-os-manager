@@ -5,9 +5,14 @@ use std::sync::mpsc::SyncSender;
 
 use ratatui::Frame;
 
-use super::{Ctx, Does, Flow, Fresh, Key, Loaded, Msg, Nav, Page, PageId, draw, pages};
+use super::{
+    Ctx, Does, Flow, Fresh, Host, Key, Loaded, Msg, Nav, Page, PageId, draw, pages, portal,
+};
+use crate::connector::{client, read};
 use crate::data;
+use crate::data::updates::Pending;
 use crate::i18n;
+use crate::integration::Reminder;
 use crate::ops::features::Features;
 use crate::ops::{self, Reading};
 use crate::run::{self, Failure, query};
@@ -20,6 +25,10 @@ pub struct App {
     next: PageId,
     pub ctx: Ctx,
     quit: bool,
+    /// The window is there without the focus. Of a terminal nobody knows.
+    unfocused: bool,
+    /// The notification of a question, while nobody sees that.
+    reminder: Option<Reminder>,
 }
 
 /// The pages over the start page: one asked for, as the update from the tray, at once and
@@ -35,7 +44,7 @@ impl App {
     pub fn new(
         tx: SyncSender<Msg>,
         wake: Arc<dyn Fn() + Send + Sync>,
-        console: bool,
+        host: Host,
         start: Option<Target>,
     ) -> App {
         let (settings, settings_error) = Settings::load();
@@ -50,21 +59,32 @@ impl App {
         for e in &theme_errors {
             crate::warn!("theme skipped: {e}");
         }
-        let ctx = Ctx::new(
+        let mut ctx = Ctx::new(
             tx.clone(),
             wake.clone(),
             settings,
             settings_error,
             State::load(),
             (themes, theme_errors),
-            console,
+            host,
         );
+        // Sixteen colours of its own and one size of text leave the console nothing to follow.
+        if host != Host::Console {
+            let send = ctx.sender();
+            ctx.follow(portal::follow(move |desktop| {
+                send(Msg::Desktop(desktop));
+            }));
+        }
         sample(tx, wake);
+        listen(ctx.sender());
+        watch(ctx.sender());
         let mut app = App {
             pages: Vec::new(),
             next: 0,
             ctx,
             quit: false,
+            unfocused: false,
+            reminder: None,
         };
         app.push(Box::new(pages::home::HomePage::new()));
         for page in opening(start, &mut app.ctx) {
@@ -79,6 +99,18 @@ impl App {
         self.reload(Reading::ALL);
     }
 
+    /// Takes how the run of the connector stands, and reads anew what one that ended changed.
+    fn followed(&mut self, run: Option<client::Run>) {
+        let going = |run: &Option<client::Run>| run.as_ref().filter(|r| r.going()).map(|r| r.id);
+        let next = going(&run);
+        let before = std::mem::replace(&mut self.ctx.followed, run);
+        if going(&before).is_some_and(|id| next != Some(id))
+            && let Some(op) = before.and_then(|run| run.op())
+        {
+            self.ctx.changed(op.operation.changes);
+        }
+    }
+
     fn push(&mut self, page: Box<dyn Page>) {
         self.next += 1;
         self.pages.push((self.next, page));
@@ -88,28 +120,66 @@ impl App {
         self.quit
     }
 
+    /// The window got or lost the focus.
+    pub fn focus(&mut self, focused: bool) {
+        self.unfocused = !focused;
+        self.remind();
+    }
+
+    /// The question of a run nobody sees.
+    fn unseen(&self) -> Option<String> {
+        let mut pages = self.pages.iter().filter(|_| self.unfocused);
+        pages.find_map(|(_, page)| page.question())
+    }
+
+    /// Shows a notification as long as a question goes unseen.
+    fn remind(&mut self) {
+        match (self.unseen(), self.reminder.take()) {
+            (Some(question), None) if self.ctx.available(ops::desktop::NOTIFY.op) => {
+                self.reminder = Some(Reminder::show(question));
+            }
+            (Some(_), standing) => self.reminder = standing,
+            (None, Some(standing)) => super::fetch::serial(|| standing.withdraw()),
+            (None, None) => {}
+        }
+    }
+
     /// Stays with a run the interface left, through a closed terminal or by choice, until it
     /// ends: its events still reach its page, which goes on without the person.
-    pub fn attend(&mut self, rx: &std::sync::mpsc::Receiver<Msg>) {
-        if !run::running() {
-            return;
+    pub fn attend(&mut self, rx: std::sync::mpsc::Receiver<Msg>) {
+        self.focus(true);
+        let left = |app: &App| app.pages.iter().any(|(_, page)| page.unannounced());
+        let ran = left(self);
+        let mut missed = None;
+        if run::running() {
+            crate::info!("waiting for the run to end");
+            // Written without a panic where the terminal is gone.
+            if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "system-manager: waiting for the run to end"
+                );
+            }
         }
-        crate::info!("waiting for the run to end");
-        // Written without a panic where the terminal is gone.
-        if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr(),
-                "system-manager: waiting for the run to end"
-            );
-        }
-        while run::running() {
+        // A run that ended still has its page to tell how.
+        while run::running() || left(self) {
             if let Ok(msg @ Msg::Run(..)) = rx.recv_timeout(crate::ui::BEAT) {
                 self.handle(msg);
             }
             for (_, page) in &mut self.pages {
-                page.unattended();
+                missed = page.unattended(&mut self.ctx).or(missed);
             }
+        }
+        // Another start waits for an answer as long as this end is open.
+        drop(rx);
+        if let Some((title, text)) = missed
+            && self.ctx.available(ops::desktop::NOTIFY.op)
+        {
+            crate::integration::tell(&title, &text);
+        }
+        if ran {
+            crate::integration::recheck();
         }
     }
 
@@ -143,11 +213,15 @@ impl App {
             self.ctx.checking = None;
         }
         match msg {
-            Msg::Key(key) => {
+            Msg::Key(_) | Msg::Close => {
                 self.ctx.page = top;
                 let (_, page) = self.pages.last_mut().expect("the start page stays");
                 let typing = page.typing();
-                let flow = match page.key(key, &mut self.ctx) {
+                let (key, flow) = match msg {
+                    Msg::Key(key) => (key, page.key(key, &mut self.ctx)),
+                    _ => (Key::Ctrl('c'), page.close(&mut self.ctx)),
+                };
+                let flow = match flow {
                     Flow::Ignored => match key.nav(typing) {
                         Some(Nav::Back) => Flow::Pop,
                         Some(Nav::Quit) => Flow::Quit,
@@ -157,14 +231,13 @@ impl App {
                 };
                 self.apply(flow);
             }
-            Msg::Tick => {
-                self.ctx.page = top;
-                if let Some((_, page)) = self.pages.last_mut() {
-                    let flow = page.tick(&mut self.ctx);
-                    self.apply(flow);
-                }
+            Msg::Tick => self.tick(top),
+            Msg::Followed(run) => {
+                self.followed(run);
+                self.tick(top);
             }
             Msg::Resize | Msg::Held(_) => {}
+            Msg::Desktop(desktop) => self.ctx.follow(desktop),
             Msg::Done(id) => self.deliver(id, |page, ctx| page.done(ctx)),
             Msg::Run(id, event) => self.deliver(id, |page, ctx| page.run(event, ctx)),
             Msg::Fresh(fresh) => self.fresh(fresh),
@@ -172,6 +245,16 @@ impl App {
             Msg::Usage(usage) => self.ctx.usage = Some(usage),
             Msg::Copied => self.ctx.copied = Some(std::time::Instant::now()),
             Msg::Quit => self.quit = true,
+            Msg::Show(target, _) => self.show(target),
+            Msg::Elsewhere(area) => {
+                // That of the connector is told by itself.
+                let area = area.filter(|_| self.ctx.followed.as_ref().is_none_or(|r| !r.going()));
+                let before = std::mem::replace(&mut self.ctx.elsewhere, area);
+                if before.is_some() && area.is_none() {
+                    self.ctx.reload();
+                }
+            }
+            Msg::Packages => self.ctx.reload(),
             Msg::Paste(text) => {
                 self.ctx.page = top;
                 let (_, page) = self.pages.last_mut().expect("the start page stays");
@@ -186,6 +269,37 @@ impl App {
         if self.ctx.due() {
             let asked = self.ctx.reload.take().unwrap_or_default();
             self.reload(&asked);
+        }
+        self.remind();
+    }
+
+    /// The page another start asked for, over the start page, unless the person would lose what
+    /// is under way.
+    fn show(&mut self, target: Option<Target>) {
+        if self.pages.iter().any(|(_, page)| page.engaged()) {
+            return;
+        }
+        // Read anew, as by a start of its own. The update page shows that it checks, as the
+        // other program may know of an update that it does not.
+        match target {
+            Some(Target::Upgrade) => self.ctx.recheck(ops::upgrade::LIST.op),
+            _ => self.ctx.reload(),
+        }
+        if let Some(target) = target {
+            self.pages.truncate(1);
+            // A preview goes with its page.
+            self.ctx.dress();
+            for page in target.open(&mut self.ctx) {
+                self.push(page);
+            }
+        }
+    }
+
+    fn tick(&mut self, top: PageId) {
+        self.ctx.page = top;
+        if let Some((_, page)) = self.pages.last_mut() {
+            let flow = page.tick(&mut self.ctx);
+            self.apply(flow);
         }
     }
 
@@ -238,11 +352,13 @@ impl App {
             self.ctx.shown = (*id, std::time::Instant::now());
         }
         self.ctx.cursor.set(None);
+        self.ctx.bar.set(None);
         if page.bare() {
             frame.buffer_mut().set_style(area, self.ctx.style.base());
             page.draw(area, frame.buffer_mut(), &mut self.ctx);
         } else {
-            let content = draw::frame(area, frame.buffer_mut(), &self.ctx, &path);
+            let path = page.headed().then_some(&path[..]);
+            let content = draw::frame(area, frame.buffer_mut(), &self.ctx, path);
             page.draw(content, frame.buffer_mut(), &mut self.ctx);
             let mut hints = page.hints(&self.ctx);
             // Back to the start page leads to the menu, and says so.
@@ -255,6 +371,7 @@ impl App {
             }
             draw::footer(area, frame.buffer_mut(), &self.ctx, &hints);
         }
+        self.ctx.drag.set(None);
         // The terminal's own cursor where a text box was drawn, hidden everywhere else.
         if let Some(at) = self.ctx.cursor.get() {
             frame.set_cursor_position(at);
@@ -378,10 +495,7 @@ impl App {
             Fresh::Updates(r) => {
                 s.updates = Loaded::from(r);
                 // Installed, here or elsewhere: a notification still about them goes.
-                if s.updates
-                    .ready()
-                    .is_some_and(|p| p.updates.is_empty() && p.failed.is_empty())
-                {
+                if s.updates.ready().is_some_and(Pending::none) {
                     super::fetch::serial(crate::integration::withdraw);
                 }
             }
@@ -472,6 +586,90 @@ fn sample(tx: SyncSender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
     });
 }
 
+/// Listens for the run of the connector, also while that is off: a run begun before goes on.
+fn listen(send: impl Fn(Msg) -> bool + Send + 'static) {
+    std::thread::spawn(move || {
+        if let Err(e) = client::follow(|run| send(Msg::Followed(run))) {
+            crate::warn!("the run of the connector is not shown: {e}");
+            send(Msg::Followed(None));
+        }
+    });
+}
+
+/// Where pacman keeps what is installed, and its lock while it works.
+const PACMAN: &str = "/var/lib/pacman";
+
+/// Looks for what changes the system beside this program, until the app is gone.
+fn watch(send: impl Fn(Msg) -> bool + Send + 'static) {
+    let pacman = std::path::Path::new(PACMAN);
+    let packages = move || {
+        let installed = std::fs::metadata(pacman.join("local")).ok()?;
+        // In the middle of its work every package would count.
+        let locked = pacman.join("db.lck").exists();
+        installed.modified().ok().filter(|_| !locked)
+    };
+    std::thread::spawn(move || {
+        let mut outside = Outside::new(packages());
+        loop {
+            let news = match run::running() {
+                true => outside.own(),
+                false => outside.look(read::elsewhere(), packages()),
+            };
+            if !news.into_iter().all(&send) {
+                return;
+            }
+            std::thread::sleep(USAGE);
+        }
+    });
+}
+
+/// What was seen of the changes from outside.
+struct Outside {
+    /// The area of the run of another manager.
+    run: Option<&'static str>,
+    /// When the packages changed last.
+    packages: Option<std::time::SystemTime>,
+    /// A run explains the next change of the packages, and its end reads them anew.
+    explained: bool,
+}
+
+impl Outside {
+    fn new(packages: Option<std::time::SystemTime>) -> Outside {
+        Outside {
+            run: None,
+            packages,
+            explained: false,
+        }
+    }
+
+    /// A run goes on here.
+    fn own(&mut self) -> Vec<Msg> {
+        self.explained = true;
+        Vec::new()
+    }
+
+    fn look(
+        &mut self,
+        run: Option<&'static str>,
+        packages: Option<std::time::SystemTime>,
+    ) -> Vec<Msg> {
+        let mut news = Vec::new();
+        if run != self.run {
+            self.run = run;
+            self.explained = true;
+            news.push(Msg::Elsewhere(run));
+        }
+        // None while pacman works.
+        if run.is_none() && packages.is_some() {
+            if packages != self.packages && !self.explained {
+                news.push(Msg::Packages);
+            }
+            (self.packages, self.explained) = (packages, false);
+        }
+        news
+    }
+}
+
 /// Of the foreign packages, those the AUR does not know.
 fn load_dropped(foreign: &[String]) -> Result<Vec<String>, Failure> {
     let args: Vec<&str> = foreign.iter().map(String::as_str).collect();
@@ -534,6 +732,8 @@ mod tests {
             next: 0,
             ctx: Ctx::detached(),
             quit: false,
+            unfocused: false,
+            reminder: None,
         }
     }
 
@@ -615,5 +815,239 @@ mod tests {
         assert_eq!(app.ctx.started(), []);
         assert_eq!(app.ctx.generation, before + 1);
         assert!(!app.ctx.busy());
+    }
+
+    #[test]
+    fn what_a_followed_run_changed_is_read_once_it_ended() {
+        let run = |state: &str| {
+            let run = serde_json::json!({
+                "id": 7, "operation": "services user", "title": "x", "state": state,
+            });
+            Msg::Followed(client::crossed(run))
+        };
+        let mut app = app();
+        app.push(Box::new(pages::home::HomePage::new()));
+        // One that had ended before changed nothing since the start.
+        for state in ["failed", "running", "stopping"] {
+            app.handle(run(state));
+            assert_eq!(app.ctx.generation, 0, "{state}");
+        }
+        app.handle(run("done"));
+        assert_eq!(app.ctx.generation, 1);
+        app.ctx.started();
+        app.handle(Msg::Followed(None));
+        assert_eq!(app.ctx.generation, 1);
+        // The service died with its run.
+        app.handle(run("running"));
+        app.handle(Msg::Followed(None));
+        assert_eq!(app.ctx.generation, 2);
+    }
+
+    /// A page as busy as told, and named.
+    struct Engaged(bool);
+
+    impl Page for Engaged {
+        fn title(&self) -> String {
+            "before".into()
+        }
+        fn draw(&mut self, _: ratatui::layout::Rect, _: &mut ratatui::buffer::Buffer, _: &mut Ctx) {
+        }
+        fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
+            Vec::new()
+        }
+        fn key(&mut self, _: Key, _: &mut Ctx) -> Flow {
+            Flow::Ignored
+        }
+        fn engaged(&self) -> bool {
+            self.0
+        }
+        fn question(&self) -> Option<String> {
+            self.0.then(|| "Import it?".into())
+        }
+    }
+
+    #[test]
+    fn the_path_stands_above_every_page_but_the_card() {
+        let mut app = app();
+        app.push(Box::new(pages::home::HomePage::new()));
+        app.push(Box::new(pages::settings::SettingsPage::new(None)));
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut rows = |app: &mut App| {
+            let shown = terminal.draw(|frame| app.draw(frame)).unwrap().buffer;
+            let rows = shown.content().chunks(100);
+            rows.map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect::<Vec<String>>()
+        };
+        let before = rows(&mut app);
+        assert!(
+            before[1].contains("System Manager › Settings"),
+            "{before:?}"
+        );
+        app.push(Box::new(pages::settings::AboutPage::new()));
+        let card = rows(&mut app);
+        assert!(card[..4].concat().trim().is_empty(), "{card:?}");
+        assert!(card[28].contains("esc back"), "{card:?}");
+        assert!(card[28].trim_end().ends_with(crate::version()), "{card:?}");
+        app.handle(Msg::Key(Key::Esc));
+        assert_eq!(rows(&mut app)[..4], before[..4]);
+    }
+
+    #[test]
+    fn another_start_shows_its_page_unless_the_person_is_engaged() {
+        let show = |engaged, target| {
+            let mut app = app();
+            app.push(Box::new(pages::home::HomePage::new()));
+            app.push(Box::new(Engaged(engaged)));
+            let (took, _) = std::sync::mpsc::sync_channel(1);
+            app.handle(Msg::Show(target, took));
+            let titles = app.pages.iter().skip(1).map(|(_, page)| page.title());
+            titles.collect::<Vec<_>>()
+        };
+        assert_eq!(show(false, Some(Target::News)), ["News"]);
+        assert_eq!(show(true, Some(Target::News)), ["before"]);
+        assert_eq!(show(false, None), ["before"]);
+    }
+
+    #[test]
+    fn another_start_takes_back_what_the_choice_it_closes_previewed() {
+        let mut app = app();
+        app.push(Box::new(pages::home::HomePage::new()));
+        for target in [Target::TextSize, Target::Theme] {
+            for page in target.open(&mut app.ctx) {
+                app.push(page);
+            }
+            let before = (app.ctx.text, app.ctx.style.background);
+            let (_, page) = app.pages.last_mut().unwrap();
+            app.ctx.shown(&mut **page);
+            app.handle(Msg::Key(Key::Down));
+            assert_ne!((app.ctx.text, app.ctx.style.background), before);
+            let (took, _) = std::sync::mpsc::sync_channel(1);
+            app.handle(Msg::Show(Some(Target::News), took));
+            assert_eq!((app.ctx.text, app.ctx.style.background), before);
+        }
+    }
+
+    /// Another program may know of an update this one has not seen.
+    #[test]
+    fn another_start_reads_everything_anew_unless_the_person_is_engaged() {
+        for (engaged, target, reads, checks) in [
+            (false, Some(Target::Upgrade), true, true),
+            (false, Some(Target::News), true, false),
+            (false, None, true, false),
+            (true, Some(Target::Upgrade), false, false),
+        ] {
+            let mut app = app();
+            app.ctx.shared.updates = Loaded::Ready(Pending::default());
+            app.push(Box::new(pages::home::HomePage::new()));
+            app.push(Box::new(Engaged(engaged)));
+            let (took, _) = std::sync::mpsc::sync_channel(1);
+            app.handle(Msg::Show(target, took));
+            assert_eq!(app.ctx.generation, u64::from(reads), "{target:?}");
+            assert_eq!(app.ctx.checking(), checks, "{target:?}");
+            let (_, page) = app.pages.last_mut().unwrap();
+            let shown = app.ctx.shown(&mut **page);
+            assert!(!shown.contains("up to date"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_page_nobody_touched_makes_way_for_another_start() {
+        for &target in crate::target::HOME.concat().iter() {
+            // It asks as soon as it opens.
+            if target == Target::Reboot {
+                continue;
+            }
+            let mut ctx = Ctx::detached();
+            for page in target.open(&mut ctx) {
+                assert!(!page.engaged(), "{target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_is_unseen_only_in_a_window_without_the_focus() {
+        for (asks, focus, unseen) in [
+            (true, None, false),
+            (true, Some(true), false),
+            (true, Some(false), true),
+            (false, Some(false), false),
+        ] {
+            let mut app = app();
+            app.push(Box::new(Engaged(asks)));
+            focus.into_iter().for_each(|focused| app.focus(focused));
+            assert_eq!(app.unseen().is_some(), unseen, "{asks} {focus:?}");
+        }
+    }
+
+    #[test]
+    fn the_run_of_another_manager_shows_until_it_ended_and_is_read_anew() {
+        let mut app = app();
+        app.push(Box::new(pages::home::HomePage::new()));
+        app.handle(Msg::Elsewhere(Some("cleanup")));
+        assert!(!app.ctx.updating());
+        app.handle(Msg::Elsewhere(Some("upgrade")));
+        assert!(app.ctx.updating());
+        let mut home = pages::home::HomePage::new();
+        assert!(app.ctx.shown(&mut home).contains("running"));
+        assert_eq!(app.ctx.generation, 0);
+        app.handle(Msg::Elsewhere(None));
+        assert!(!app.ctx.updating());
+        assert_eq!(app.ctx.generation, 1);
+
+        // The connector tells of its own, and of its end.
+        let run = serde_json::json!({
+            "id": 7, "operation": "upgrade run", "title": "x", "state": "running",
+        });
+        app.ctx.started();
+        app.ctx.followed = client::crossed(run);
+        app.handle(Msg::Elsewhere(Some("upgrade")));
+        app.handle(Msg::Elsewhere(None));
+        assert_eq!(app.ctx.generation, 1);
+        app.handle(Msg::Packages);
+        assert_eq!(app.ctx.generation, 2);
+    }
+
+    #[test]
+    fn packages_another_program_changed_are_told_once_it_is_done() {
+        let at = |s| Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(s));
+        let told = |news: Vec<Msg>| {
+            let word = |msg: &Msg| match msg {
+                Msg::Elsewhere(Some(_)) => "run",
+                Msg::Elsewhere(None) => "end",
+                Msg::Packages => "packages",
+                _ => unreachable!(),
+            };
+            news.iter().map(word).collect::<Vec<_>>()
+        };
+        let mut outside = Outside::new(at(1));
+        assert!(told(outside.look(None, at(1))).is_empty());
+        // Its lock is there, then gone.
+        assert!(told(outside.look(None, None)).is_empty());
+        assert_eq!(told(outside.look(None, at(2))), ["packages"]);
+        assert!(told(outside.look(None, at(2))).is_empty());
+        // What a run changed is read at its end.
+        assert_eq!(told(outside.look(Some("upgrade"), at(3))), ["run"]);
+        assert!(told(outside.look(Some("upgrade"), at(4))).is_empty());
+        assert_eq!(told(outside.look(None, at(5))), ["end"]);
+        assert!(told(outside.look(None, at(5))).is_empty());
+        outside.own();
+        assert!(told(outside.look(None, at(6))).is_empty());
+        assert_eq!(told(outside.look(None, at(7))), ["packages"]);
+    }
+
+    #[test]
+    fn closing_the_window_leaves_a_followed_run_without_a_question() {
+        let run = serde_json::json!({
+            "id": 7, "operation": "upgrade run", "title": "x", "state": "running",
+        });
+        let run = client::crossed(run).unwrap();
+        for (msg, quits) in [(Msg::Key(Key::Ctrl('c')), false), (Msg::Close, true)] {
+            let mut app = app();
+            app.push(Box::new(pages::home::HomePage::new()));
+            app.push(Box::new(pages::follow::FollowPage::new(run.clone())));
+            app.handle(msg);
+            assert_eq!(app.done(), quits);
+        }
     }
 }

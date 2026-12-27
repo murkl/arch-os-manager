@@ -12,19 +12,26 @@ const ICON: &str = "home/.local/share/icons/hicolor/scalable/apps/system-manager
 
 const SYMBOLIC: &str = "home/.local/share/icons/hicolor/symbolic/apps/system-manager-symbolic.svg";
 
-/// What `desktop apply` lays out for a program, announcing every so often.
-fn laid_out(program: &str, every: &str) -> Vec<(String, String)> {
+/// What `desktop apply` lays out for a program.
+fn laid_out(program: &str) -> Vec<(String, String)> {
     let about = "[Unit]\nDescription=Announce system updates\n";
-    let service =
-        format!("{about}\n[Service]\nType=oneshot\nExecStart=\"{program}\" notify --new\n");
+    let service = format!(
+        "{about}ConditionFileIsExecutable={program}\n\n[Service]\nType=oneshot\n\
+         ExecStart=\"{program}\" notify --new\n"
+    );
     let timer = format!(
-        "{about}\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec={every}\n\n[Install]\n\
+        "{about}\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=1h\n\n[Install]\n\
          WantedBy=timers.target\n"
     );
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=System Manager\nIcon=system-manager\n\
          Exec=\"{program}\" --window\nTerminal=false\nCategories=System;\n\
-         StartupWMClass=system-manager\n"
+         StartupWMClass=system-manager\nSingleMainWindow=true\n\
+         X-GNOME-UsesNotifications=true\n\
+         Comment=Update, maintain and repair Arch Linux\n\
+         Comment[de]=Arch Linux aktualisieren, pflegen und reparieren\n\
+         Keywords=update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;\n\
+         Keywords[de]=Update;Aktualisierung;Paket;Pacman;AUR;Flatpak;Spiegelserver;Bereinigung;\n"
     );
     let icon = include_str!("../../assets/desktop-icon.svg");
     let symbolic = include_str!("../../assets/desktop-icon-symbolic.svg");
@@ -82,7 +89,7 @@ fn the_menu_entry_and_the_timer_follow_the_program() {
         first.calls,
         systemctl(&["show-environment", reload, known, start])
     );
-    let installed = laid_out(program, "1h");
+    let installed = laid_out(program);
     assert_eq!(sandbox.tree(), installed);
 
     // A start that changes nothing touches nothing.
@@ -119,32 +126,16 @@ fn the_menu_entry_and_the_timer_follow_the_program() {
         sandbox.restore(&installed);
         aged(&sandbox, THEME, true);
     };
-    let weekly = [program, "on", "weekly", "off"];
-    other();
-    let slower = sandbox.op_of("desktop apply", &weekly, &[]);
-    assert_eq!((slower.code, &*slower.out), (Some(0), ""));
-    assert_eq!(slower.events, NONE);
-    assert_eq!(
-        slower.calls,
-        systemctl(&["show-environment", reload, known, start])
-    );
-    assert_eq!(sandbox.tree(), laid_out(program, "1w"));
-    assert!(aged(&sandbox, THEME, false));
-    let daily = [program, "on", "daily", "off"];
-    other();
-    let slowest = sandbox.op_of("desktop apply", &daily, &[]);
-    assert_eq!((slowest.code, &*slowest.out), (Some(0), ""));
-    assert_eq!(slowest.events, NONE);
-    assert_eq!(
-        slowest.calls,
-        [
-            "systemctl --user show-environment",
-            "systemctl --user daemon-reload",
-            "systemctl --user cat system-manager-notify.timer",
-            "systemctl --user start system-manager-notify.timer"
-        ]
-    );
-    assert_eq!(sandbox.tree(), laid_out(program, "1d"));
+    // The program itself keeps to a longer interval.
+    for interval in ["daily", "weekly"] {
+        other();
+        let slower = sandbox.op_of("desktop apply", &[program, "on", interval, "off"], &[]);
+        assert_eq!((slower.code, &*slower.out), (Some(0), ""));
+        assert_eq!(slower.events, NONE);
+        assert_eq!(slower.calls, systemctl(&["show-environment", known, start]));
+        assert_eq!(sandbox.tree(), installed, "{interval}");
+        assert!(aged(&sandbox, THEME, false));
+    }
 
     let off = [program, "off", "off", "off"];
     other();
@@ -223,7 +214,7 @@ fn the_timer_waits_for_a_service_manager_that_reads_it() {
     let program = "/opt/system-manager";
     let timer = "system-manager-notify.timer";
     let known = &*format!("cat {timer}");
-    let installed = laid_out(program, "1h");
+    let installed = laid_out(program);
     let fresh = || sandbox.restore(&[]);
     let there = || sandbox.restore(&installed);
     let (on, off) = (
@@ -510,7 +501,7 @@ fn a_notification_tells_its_handle_and_what_was_chosen() {
         assert_eq!(sandbox.tree(), []);
         outcome
     };
-    let button = sent("--action=open=Update ");
+    let button = sent("--action=default=Update --action=open=Update ");
     let usual = [ASKED[0], ASKED[1], &button];
     let shown = |id: u32| json!({"Shown": format!("bus1 :1.42 {id}")});
     let chosen = |action: &str| json!({"Chosen": action});
@@ -635,7 +626,9 @@ fn a_notification_takes_the_place_of_the_one_standing() {
     sandbox.stand_in("busctl", &refuses);
     let after = notify("bus1 :1.42 16");
     assert_eq!((after.code, told(&after.out)), (Some(0), standing.to_vec()));
-    assert_eq!(after.calls, replaced.calls);
+    let shell = closed("16").replacen("org.freedesktop.Notifications", "org.gnome.Shell", 1);
+    let calls = [&replaced.calls[..3], &[shell], &replaced.calls[3..]].concat();
+    assert_eq!(after.calls, calls);
 }
 
 #[test]
@@ -711,7 +704,35 @@ fn a_standing_notification_is_closed_where_its_server_still_runs() {
         (failed.code, &failed.events[..]),
         (Some(1), &["fail\t1".to_string()][..])
     );
-    assert_eq!(failed.calls, standing.calls);
+    // GNOME closes one only for the program that showed it, but its shell for every program.
+    let shell = closed("16").replacen("org.freedesktop.Notifications", "org.gnome.Shell", 1);
+    let both = [&standing.calls[..], &[shell]].concat();
+    assert_eq!(failed.calls, both);
+    let refuses =
+        format!("{SERVER}\ncase \"$*\" in *'call org.freedesktop.Notifications'*) exit 1 ;; esac");
+    sandbox.stand_in("busctl", &refuses);
+    let shown_by_another = close(&["bus1 :1.42 16"]);
+    assert_eq!(shown_by_another.code, Some(0));
+    assert_eq!(shown_by_another.calls, both);
+}
+
+#[test]
+fn a_connection_is_metered_only_where_the_portal_says_so() {
+    let sandbox = Sandbox::new("desktop-metered");
+    let asked = "busctl --user --timeout=5s call org.freedesktop.portal.Desktop \
+                 /org/freedesktop/portal/desktop org.freedesktop.portal.NetworkMonitor GetMetered";
+    for (answer, metered) in [
+        ("echo 'b true'", "true"),
+        ("echo 'b false'", "false"),
+        ("exit 1", "false"),
+        ("echo 'b true'; exit 1", "false"),
+    ] {
+        sandbox.stand_in("busctl", answer);
+        let told = sandbox.op("desktop metered", &[]);
+        assert_eq!((told.code, told.out.trim_end()), (Some(0), metered));
+        assert_eq!(told.calls, [asked]);
+        assert_eq!(told.events, NONE);
+    }
 }
 
 #[test]

@@ -11,7 +11,7 @@ mod session;
 pub mod sudo;
 
 pub use interactive::Run;
-pub use progress::{Phase, Progress};
+pub use progress::{Phase, Progress, share};
 pub use prompt::Prompt;
 pub use query::{query, query_bytes, query_bytes_up_to, query_bytes_within, query_each};
 pub use session::{Event, QUEUE, running, wait};

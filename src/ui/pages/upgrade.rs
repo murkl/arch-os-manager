@@ -3,6 +3,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use super::follow::FollowPage;
 use super::news::{NewsPage, unread};
 use super::run::{Builds, Job, start};
 use crate::data::updates::{Source, Update};
@@ -14,6 +15,14 @@ use crate::ui::widgets::detail::{Act, Block, Detail, done, recheck};
 use crate::ui::widgets::input::Input;
 use crate::ui::widgets::list::{Lead, changes};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
+
+/// The update another program started, while it goes on, else what one would bring.
+pub fn open(ctx: &Ctx) -> Box<dyn Page> {
+    match ctx.update() {
+        Some(run) => Box::new(FollowPage::new(run.clone())),
+        None => Box::new(UpgradePage::new()),
+    }
+}
 
 pub struct UpgradePage {
     detail: Detail,
@@ -32,13 +41,22 @@ impl UpgradePage {
 
     /// Whether there are updates to filter.
     fn filterable(ctx: &Ctx) -> bool {
-        ctx.shared
-            .updates
-            .ready()
-            .is_some_and(|p| !p.updates.is_empty())
+        let pending = ctx.shared.updates.ready().filter(|_| !ctx.updating());
+        pending.is_some_and(|p| !p.updates.is_empty())
     }
 
     fn build(&mut self, ctx: &Ctx) {
+        // The list is half of the truth, and a second run would only fail.
+        if ctx.updating() {
+            self.filter = None;
+            let text = t("Another operation running\nWait until it finishes.");
+            let (headline, below) = text.split_once('\n').unwrap_or((text, ""));
+            let body = vec![
+                Block::Text(headline.into(), Tone::Normal),
+                Block::Text(below.into(), Tone::Muted),
+            ];
+            return self.detail.set(body, Vec::new());
+        }
         if let Some((input, shown)) = &mut self.filter {
             let mut body = sections(ctx, &input.text.trim().to_lowercase());
             if body.is_empty() {
@@ -96,7 +114,7 @@ impl UpgradePage {
                     body.push(Block::Text(text, Tone::Warn));
                     body.push(Block::Blank);
                 }
-                if pending.updates.is_empty() && pending.failed.is_empty() {
+                if pending.none() {
                     known_current = true;
                     body.push(done(t("The system is up to date.")));
                 }
@@ -198,12 +216,19 @@ impl Page for UpgradePage {
         self.detail.key(key, ctx)
     }
 
+    fn tick(&mut self, ctx: &mut Ctx) -> Flow {
+        match ctx.update() {
+            Some(_) => Flow::Replace(open(ctx)),
+            None => Flow::Stay,
+        }
+    }
+
     fn typing(&self) -> bool {
         self.filter.is_some()
     }
 
     fn animating(&self, ctx: &Ctx) -> bool {
-        matches!(ctx.shared.updates, Loaded::Loading) || ctx.checking()
+        !ctx.updating() && (matches!(ctx.shared.updates, Loaded::Loading) || ctx.checking())
     }
 }
 

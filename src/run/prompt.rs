@@ -81,19 +81,20 @@ impl Prompt {
         None
     }
 
-    /// The answer given without asking, where the person already said yes before the run.
+    /// The answer given without asking: yes where the person said so before the run, and the
+    /// default of an AUR helper for what only the build needed, which the clean-up offers.
     pub fn automatic(&self) -> Option<&'static str> {
         let Prompt::YesNo { question, .. } = self else {
             return None;
         };
-        [
-            "Proceed with installation?",
-            "Proceed with download?",
-            "Do you want to remove these packages?",
-        ]
-        .iter()
-        .any(|q| question.starts_with(q))
-        .then_some("y")
+        let known = [
+            ("Proceed with installation?", "y"),
+            ("Proceed with download?", "y"),
+            ("Do you want to remove these packages?", "y"),
+            ("Remove make dependencies after install?", "n"),
+        ];
+        let asked = known.iter().find(|(q, _)| question.starts_with(q));
+        asked.map(|(_, answer)| *answer)
     }
 }
 
@@ -284,5 +285,8 @@ mod tests {
         let conflict =
             Prompt::detect(":: foo and bar are in conflict. Remove bar? [y/N] ", &[]).unwrap();
         assert_eq!(conflict.automatic(), None);
+        let leftover = ":: Remove make dependencies after install? [y/N] ";
+        let leftover = Prompt::detect(leftover, &[]).unwrap();
+        assert_eq!(leftover.automatic(), Some("n"));
     }
 }

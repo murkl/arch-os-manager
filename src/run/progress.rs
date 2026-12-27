@@ -95,10 +95,11 @@ impl Progress {
             };
         }
     }
+}
 
-    pub fn fraction(&self) -> Option<f64> {
-        (self.total > 0).then(|| f64::from(self.done.min(self.total)) / f64::from(self.total))
-    }
+/// How much of `total` is through, none without a count.
+pub fn share(done: u32, total: u32) -> Option<f64> {
+    (total > 0).then(|| f64::from(done.min(total)) / f64::from(total))
 }
 
 /// `( 3/45) rest` as 3, 45 and the rest.

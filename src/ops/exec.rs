@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use dbus::Message;
+use dbus::arg::{PropMap, Variant};
+use dbus::channel::{BusType, Channel};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
@@ -143,11 +146,13 @@ pub struct Cx {
     pub(super) pinned: Option<Scratch>,
     /// Kept while the operation lives, and by no program it starts.
     _lock: Option<File>,
+    /// The portal holds a logout off for as long.
+    _stay: Option<Channel>,
 }
 
 impl Cx {
     /// What comes before every operation: a closed terminal stops none, a run holds its lock
-    /// and shutdown off, and sudo has the password before the first program asks.
+    /// and shutdown and a logout off, and sudo has the password before the first program asks.
     pub fn enter(op: Op) -> Result<Cx> {
         // SAFETY: sets the disposition of one signal before any thread starts.
         // Ignored, not handled, so every program of the run inherits it: sudo passes pacman no
@@ -168,6 +173,7 @@ impl Cx {
             taken: false,
             pinned: None,
             _lock: None,
+            _stay: None,
         };
         if !cx.given.holds.is_empty() {
             if let Some(path) = lock_path(op.area.name) {
@@ -177,6 +183,7 @@ impl Cx {
                 cx._lock = Some(file);
             }
             inhibit(&cx.given.holds);
+            cx._stay = stay(&cx.given.holds);
         }
         match password {
             Some((Some(password), Some(renewal))) => cx.elevate(password, renewal)?,
@@ -900,6 +907,28 @@ fn inhibit(why: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+/// Holds a logout off while the connection lives, as it would kill pacman in the middle of its
+/// work. Nothing does where no portal answers, nor over SSH, where that logout ends no run.
+fn stay(why: &str) -> Option<Channel> {
+    if std::env::var_os("SSH_CONNECTION").is_some() {
+        return None;
+    }
+    let bus = Channel::get_private(BusType::Session).ok()?;
+    const LOGOUT: u32 = 1;
+    let options = PropMap::from([("reason".into(), Variant(Box::new(why.to_string()) as _))]);
+    let mut hold = Message::call_with_args(
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Inhibit",
+        "Inhibit",
+        ("", LOGOUT, options),
+    );
+    hold.set_no_reply(true);
+    bus.send(hold).ok()?;
+    bus.flush();
+    Some(bus)
 }
 
 #[cfg(test)]

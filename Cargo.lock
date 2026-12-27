@@ -1973,6 +1973,7 @@ dependencies = [
  "fontdue",
  "jiff",
  "libc",
+ "libm",
  "ratatui",
  "roxmltree",
  "rustix 1.1.6",

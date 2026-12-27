@@ -161,6 +161,10 @@ impl Editor {
             return;
         }
         self.page = rows;
+        if let Some(top) = ctx.dragged(area) {
+            self.top = top;
+            self.move_to(self.row.clamp(top, top + rows - 1));
+        }
         self.top = self.top.clamp(self.row.saturating_sub(rows - 1), self.row);
         let signs = signs(&self.lines[self.row], s.glyphs);
         let cursor: usize = signs.iter().take(self.col).map(|sign| sign.cells).sum();

@@ -19,6 +19,7 @@ mod upgrade;
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -115,6 +116,20 @@ fn event(told: &Value) -> String {
     }
 }
 
+/// Who runs what refuses root, as the tests of the pipeline run as root.
+const NOBODY: u32 = 65534;
+
+/// Has root start the program as someone else, whose the folder is then.
+fn handed(program: &mut Command, folder: &Path) {
+    if rustix::process::geteuid().is_root() {
+        let owner = format!("{NOBODY}:{NOBODY}");
+        let mut chown = Command::new("/usr/bin/chown");
+        chown.args(["-R", &owner]).arg(folder);
+        assert!(chown.status().unwrap().success());
+        program.uid(NOBODY).gid(NOBODY);
+    }
+}
+
 impl Sandbox {
     fn new(name: &str) -> Sandbox {
         let dir = std::env::temp_dir().join(format!("sm-ops-{name}-{}", std::process::id()));
@@ -193,7 +208,11 @@ impl Sandbox {
     }
 
     fn run(&self, command: &[String], env: &[(&str, &str)], given: &str) -> Outcome {
-        let out = self.command(command, env, given).output().unwrap();
+        self.outcome(&mut self.command(command, env, given))
+    }
+
+    fn outcome(&self, command: &mut Command) -> Outcome {
+        let out = command.output().unwrap();
         let text = |file: &str| std::fs::read_to_string(self.path(file)).unwrap();
         Outcome {
             code: out.status.code(),

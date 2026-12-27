@@ -14,7 +14,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
 | `system-manager connector` | Serves other programs on the session bus, which starts it by itself |
 | `system-manager report` | Writes a bug report from the end of the log |
-| `system-manager --help` | Lists the commands, also `-h` |
+| `system-manager --help` | Lists the pages and commands, also `-h` |
 | `system-manager --version` | Prints the version, also `-V` |
 
 `check` exits 2 without updates, 1 if none shows and a source failed. `check` and `notify` wait up to an hour for a running update.
@@ -40,7 +40,23 @@ Each page names its keys in the footer.
 
 In the details of a run, every key but `ctrl+c` goes to the program.
 
-The mouse marks text. In a terminal, copy with the terminal's own shortcut, and hold `shift` to mark in the details of a live run.
+The mouse marks text, in the window it also drags the scrollbar. In a terminal, copy with the terminal's own shortcut, and hold `shift` to mark in the details of a live run.
+
+## Window
+
+A session has one window. A second start calls for attention in the open one and ends, on GNOME with a notification that brings it to the front.
+
+| Case | Behaviour |
+|---|---|
+| Start with a page | The open window goes to it, but not during a run, a question, a review or text input |
+| Closed during a run | The run goes on, the next start opens a new window |
+| Closed at an open question of a run | Asks whether to stop the run |
+| No answer within 3 s | A second window opens, the first has the session again once that is closed |
+| No session bus, or `SM_HOME` set | Every start has a window of its own |
+| Text size of the desktop changed, such as **Large Text** in GNOME | Text follows at once, unless **Settings › Text size** names another |
+| Light, dark or accent of the desktop changed | Colours follow at once, as far as **Settings › Theme** takes them from the desktop |
+
+Packages another program changed are read anew within a few seconds.
 
 ## Main Menu
 
@@ -67,7 +83,16 @@ A run shows its step and pacman's progress, `tab` the running command and its te
 | Text input of a helper | Text box, empty keeps the default |
 | sudo | Password |
 
-Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep, except over SSH. A closed terminal does not stop it, a question only the person can answer then does.
+Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed, the upgrade menu of an AUR helper included. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. Build dependencies an AUR helper would ask about stay, **Clean up** offers them.
+
+| Case | Behaviour |
+|---|---|
+| Shutdown, sleep or logout during a run with sudo | Held off, except over SSH. The desktop may offer to log out anyway |
+| Lid closed | Suspends as `LidSwitchIgnoreInhibited` of logind says, by default also during a run |
+| Window or terminal closed | The run goes on, a later question only the person can answer stops it, within a minute at most |
+| Question while the window has no focus | Notification until the answer, needs `libnotify` |
+| Failure or stop after the window or terminal closed | Notification with the cause, needs `libnotify` |
+| Update in another System Manager | Shown as `running` in the main menu, the update page offers none, everything is read anew after it |
 
 ## After a Run
 
@@ -109,6 +134,8 @@ An update runs the repositories, the AUR, then Flatpak.
 | Script not a UTF-8 text file, or a link | Build refused for a PKGBUILD, `.install` or `.sh` file |
 | Update with a refused package | Left out with the packages that need it |
 | None of the packages in the AUR | Build refused |
+| Update started by another program through the connector | Shown in its place, also once the connector is off, with progress, questions and output, `esc` leaves it running, `ctrl+c` stops it. It shows as interrupted where the connector ends unexpectedly |
+| AUR review off | Built without showing the files, also in an update another program starts |
 | After the review | Built at the commit shown, a package not shown is refused |
 | AUR package not readable | Repositories and Flatpak can still be updated |
 | Other build running | AUR left out while makepkg runs |
@@ -164,7 +191,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `flatpak` | Updates and cleans up Flatpak apps |
 | `fwupd` | Updates the firmware |
 | `gnome-arch-update` | Shows pending updates in the top bar |
-| `libnotify` | Shows desktop notifications about new updates |
+| `libnotify` | Shows desktop notifications about new updates, questions and failed runs |
 | `meld`, `kdiff3`, `vim` | Merges configuration updates |
 
 ## Settings
@@ -174,7 +201,8 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | Key | Values | Default |
 |---|---|---|
 | `language` | `en`, `de` | from `LC_ALL`, `LC_MESSAGES`, `LANG` |
-| `theme` | a theme id | `nord` |
+| `theme` | `auto`, `light`, `dark` or a theme id, not on the Linux console | `auto` |
+| `text-size` | `auto`, `small`, `medium`, `large`, only in the window | `auto` |
 | `usage` | `true`, `false` | `true` |
 | `status` | `all`, `important`, `none` | `all` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
@@ -190,9 +218,20 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 
 An unparsable file is ignored and named under **Settings › About**. Every start and `init` set up the menu entry and the notification.
 
+| Case | Behaviour |
+|---|---|
+| `notify: hourly` | Checks 2 minutes after the login, then every hour |
+| `notify: daily` or `weekly` | Checks once that time has passed since the last check |
+| Source that failed | Checked again in the next hour. With updates announced, once their notification is closed or the interval is over |
+| Metered connection | No check until it ends, except by `system-manager notify` without `--new` |
+| **Update** in the notification | Updates through the **[➜ Connector](#connector)** where a client shows the run. Else, and with unread or unreachable news or only AUR packages to review, opens the window |
+| Text of the notification clicked | Opens the window |
+
 ## Themes
 
-A file in `~/.arch-os/themes/` with a built-in id replaces it.
+`auto` takes light, dark and the accent from the desktop and follows each change. `light` and `dark` take only the accent. Over SSH, or without the settings portal of the desktop, `auto` is dark and the accent GNOME's blue. The other built-in themes are the files in [`assets/themes/`](../assets/themes). Text and accent meet WCAG AA on their background.
+
+The file `~/.arch-os/themes/<id>.yaml` adds a theme or replaces the built-in one of its id, except `auto`, `light` and `dark`.
 
 ```yaml
 name: Nord
@@ -216,7 +255,7 @@ colors:
 | `accent` | Cursor, title, progress, pending updates |
 | `success`, `warning`, `error` | States |
 
-The built-in themes in [`assets/themes/`](../assets/themes) meet WCAG AA. Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
+Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 colours and ASCII.
 
 ## Connector
 
@@ -226,6 +265,9 @@ Off by default, switched on under **Settings › Connector**. Any program of the
 |---|---|
 | Name, interface | `io.github.murkl.SystemManager1` |
 | Path | `/io/github/murkl/SystemManager1` |
+| Name of a client | `io.github.murkl.SystemManager1.Client` |
+
+A program that shows every run, asks its questions and tells how it failed, whoever started it, takes the name of a client while it does so. Several queue for it. A program that asks without the name asks beside its holder, and the first answer counts.
 
 Texts come in the language of the settings. A record is `a{sv}` without the keys that have no value, a list `av`, a whole number `x`.
 
@@ -249,6 +291,10 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 |---|---|
 | `Version` `s` | Version of the program |
 | `Run` `a{sv}` | The run, empty without one, `PropertiesChanged` tells of it at most every 200 ms |
+
+| Signal | Tells |
+|---|---|
+| `Changed` | A run of the interface with sudo began, or any ended, `Check` may read something else. Sent by the interface, not by the owner of the name |
 
 ### Records
 
@@ -287,7 +333,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `default` | Preselected answer, with `confirm` and `choice` |
 | `options` | Records with `value` and `label`, with `choice` |
 
-`confirm` takes `y` or `n`, `choice` a `value` or the default, `text` one line or nothing for the default of the program that asks. A question left open for 10 minutes ends the run.
+`confirm` takes `y` or `n`, `choice` a `value` or the default, `text` one line or nothing for the default of the program that asks. A question left open for 10 minutes ends the run as `failed`.
 
 ### Password
 
@@ -353,7 +399,7 @@ While `review` is `true`, a run builds an AUR package only as it was shown, an A
 
 | Error | When |
 |---|---|
-| `io.github.murkl.SystemManager1.Error.Failed` | Reading failed: headline, then the explanation on the next line |
+| `io.github.murkl.SystemManager1.Error.Failed` | `Read`, `Start` or `Password` failed: headline, then the explanation on the next line |
 | `io.github.murkl.SystemManager1.Error.Disabled` | The connector is off. A run that goes on is still answered |
 | `io.github.murkl.SystemManager1.Error.Busy` | A run is going on |
 | `io.github.murkl.SystemManager1.Error.Stale` | The run or the question is over |
@@ -436,7 +482,7 @@ loop.run();
 |---|---|
 | `~/.arch-os/settings.yaml` | Settings |
 | `~/.arch-os/themes/<id>.yaml` | Own themes |
-| `~/.arch-os/state.yaml` | News read, updates announced |
+| `~/.arch-os/state.yaml` | News read, updates announced, time of the last check |
 | `~/.arch-os/logs/system-manager.log` | Log, rotated at 2 MiB to `system-manager.log.1` |
 | `~/.arch-os/logs/report.txt` | Last bug report |
 | `~/.arch-os/news.json` | News seen, for offline |

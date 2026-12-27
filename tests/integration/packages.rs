@@ -740,13 +740,13 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         [
             "pacman -Qu",
             "pgrep -x makepkg",
-            "paru --skipreview -S -- aur/a aur/b",
+            "paru --skipreview --noupgrademenu -S -- aur/a aur/b",
             "pins none"
         ]
     );
     assert_eq!(built.code, Some(0));
     let asked = ["pacman -Qu", "pgrep -x makepkg"];
-    let sync = "paru --skipreview -S -- aur/a aur/b";
+    let sync = "paru --skipreview --noupgrademenu -S -- aur/a aur/b";
     assert_eq!(built.calls[..2], asked);
     assert_eq!(built.calls[2..], [sync, "pins none"]);
     assert_eq!(
@@ -761,13 +761,13 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         [
             "pacman -Qu",
             "pgrep -x makepkg",
-            "yay --answerclean None --answerdiff None --answeredit None -S -- aur/a",
+            "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None -S -- aur/a",
             "pins none"
         ]
     );
     assert_eq!(
         yay.calls[2],
-        "yay --answerclean None --answerdiff None --answeredit None -S -- aur/a"
+        "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None -S -- aur/a"
     );
 
     // In verbose output the person answers the helper on the terminal of the run.
@@ -804,7 +804,7 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         [
             "cmd\tpacman -Qu",
             "cmd\tpgrep -x makepkg",
-            "cmd\tparu --skipreview -S -- aur/a",
+            "cmd\tparu --skipreview --noupgrademenu -S -- aur/a",
             "fail\t5"
         ]
     );
@@ -813,12 +813,15 @@ fn packages_are_installed_from_their_source_on_a_system_up_to_date() {
         [
             "pacman -Qu",
             "pgrep -x makepkg",
-            "paru --skipreview -S -- aur/a"
+            "paru --skipreview --noupgrademenu -S -- aur/a"
         ]
     );
     assert_eq!(
         failed.events[2..],
-        ["cmd\tparu --skipreview -S -- aur/a", "fail\t5"]
+        [
+            "cmd\tparu --skipreview --noupgrademenu -S -- aur/a",
+            "fail\t5"
+        ]
     );
     // No helper chosen.
     let none = sandbox.op("packages install aur a", &[]);
@@ -871,7 +874,7 @@ fn a_change_installs_first_and_removes_only_what_is_still_there() {
         "pacman -Qu",
         "pgrep -x makepkg",
         "sudo pacman -S --needed -- core/a d",
-        "paru --skipreview -S -- aur/b",
+        "paru --skipreview --noupgrademenu -S -- aur/b",
         "pacman -Qq",
         "sudo pacman -Rns -- c x",
     ];
@@ -961,7 +964,7 @@ fn a_change_installs_first_and_removes_only_what_is_still_there() {
             "pacman -Qu",
             "pgrep -x makepkg",
             "sudo pacman -S --needed -- a",
-            "paru --skipreview -S -- aur/b"
+            "paru --skipreview --noupgrademenu -S -- aur/b"
         ]
     );
     assert_eq!(unbuilt.out, "");
@@ -971,7 +974,7 @@ fn a_change_installs_first_and_removes_only_what_is_still_there() {
             "cmd\tpacman -Qu",
             "cmd\tpgrep -x makepkg",
             "cmd\tsudo pacman -S --needed -- a",
-            "cmd\tparu --skipreview -S -- aur/b",
+            "cmd\tparu --skipreview --noupgrademenu -S -- aur/b",
             "fail\t5"
         ]
     );
@@ -1139,7 +1142,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
     assert_eq!(built.code, Some(0), "{}", built.err);
     let work = format!("{dir}/tmp/tmp.*");
     let sync = format!(
-        "paru --skipreview --makepkg {work}/makepkg --redownload=all -S -- aur/foo aur/bar"
+        "paru --skipreview --noupgrademenu --makepkg {work}/makepkg --redownload=all -S -- aur/foo aur/bar"
     );
     assert_eq!(
         built.calls[2..],
@@ -1166,7 +1169,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
     assert_eq!(
         yay.calls[2],
         format!(
-            "yay --answerclean None --answerdiff None --answeredit None \
+            "yay --answerclean None --answerdiff None --answeredit None --answerupgrade None \
              --makepkg {work}/makepkg --redownloadall -S -- aur/foo"
         )
     );
@@ -1206,7 +1209,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
             "pacman -Qu",
             "pgrep -x makepkg",
             &*format!(
-                "paru --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
+                "paru --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
             )
         ]
     );
@@ -1217,7 +1220,7 @@ fn what_was_reviewed_is_laid_out_for_the_helper() {
             "cmd\tpacman -Qu",
             "cmd\tpgrep -x makepkg",
             &*format!(
-                "cmd\tparu --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
+                "cmd\tparu --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
             )
         ]
     );
@@ -1351,7 +1354,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
             "cmd\tpacman -Qu",
             "cmd\tpgrep -x makepkg",
             &*format!(
-                "cmd\tparu --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
+                "cmd\tparu --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
             )
         ]
     );
@@ -1365,7 +1368,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
             "pacman -Qu",
             "pgrep -x makepkg",
             &*format!(
-                "paru --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
+                "paru --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- aur/foo"
             )
         ]
     );
@@ -1418,7 +1421,7 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     ];
     let sync = |packages: &str| {
         format!(
-            "paru --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- {packages}"
+            "paru --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- {packages}"
         )
     };
     let archive = |name: &str| format!("{dir}/aur/build/{name}/{name}-1-1-any.pkg.tar.zst\n");
@@ -1439,7 +1442,10 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     assert_eq!(latest.out, format!("{}unseen\r\n", archive("foo")));
     assert_eq!(latest.calls[5..], [&listed[..], &made].concat());
     assert_eq!(latest.calls[..4], started);
-    assert_eq!(latest.calls[4], "paru --skipreview -S -- aur/foo");
+    assert_eq!(
+        latest.calls[4],
+        "paru --skipreview --noupgrademenu -S -- aur/foo"
+    );
 
     let pinned = install(&["--pin", "foo", &shown, "", "aur", "foo"]);
     assert_eq!(pinned.code, Some(0), "{}", pinned.err);

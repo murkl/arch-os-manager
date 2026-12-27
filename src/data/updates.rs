@@ -30,6 +30,13 @@ pub struct Pending {
     pub failed: Vec<Source>,
 }
 
+impl Pending {
+    /// Nothing is pending, as every source said.
+    pub fn none(&self) -> bool {
+        self.updates.is_empty() && self.failed.is_empty()
+    }
+}
+
 /// checkupdates format for `system-manager check`, an AUR package as `aur/name`, a Flatpak as
 /// `flatpak/id`. An unknown version is `?`, as arch-update counts only lines with a word on each
 /// side of the arrow.

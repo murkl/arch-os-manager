@@ -6,7 +6,9 @@ mod draw;
 mod fetch;
 mod highlight;
 pub(crate) mod icon;
+mod instance;
 mod pages;
+mod portal;
 mod raster;
 mod signs;
 mod style;
@@ -27,6 +29,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::connector::client;
 use crate::data::cleanup::{Part, Plan};
 use crate::data::firmware::Firmware;
 use crate::data::journal::Entry;
@@ -39,6 +42,15 @@ use crate::data::updates::Pending;
 use crate::data::usage::Usage;
 use crate::ops::features::Features;
 use crate::run::{self, Failure};
+use crate::target::Target;
+
+/// What shows the interface. The console is a terminal of sixteen colours and ASCII glyphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Window,
+    Terminal,
+    Console,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -210,6 +222,8 @@ pub enum Msg {
     Held(Key),
     Tick,
     Resize,
+    /// The desktop asks for other looks.
+    Desktop(portal::Desktop),
     /// A job a page started is done: its result waits in the page's own channel.
     Done(PageId),
     Run(PageId, run::Event),
@@ -217,10 +231,20 @@ pub enum Msg {
     /// A reading job sent its value: its load ends.
     Loaded(u64),
     Usage(Usage),
+    /// The run of the connector as it stands now.
+    Followed(Option<client::Run>),
     /// Text pasted into the terminal as one, typed where a text box has the keys.
     Paste(String),
     /// The window copied the marked text.
     Copied,
+    /// The window is asked to close.
+    Close,
+    /// Another start asks for the window and a page. The sender tells it that the window took it.
+    Show(Option<Target>, SyncSender<()>),
+    /// The area of the run another manager has, none once it ended.
+    Elsewhere(Option<&'static str>),
+    /// Another program changed the packages.
+    Packages,
     /// The process is asked to end, or its terminal is gone.
     Quit,
 }
@@ -375,6 +399,10 @@ pub trait Page {
     /// The keys the footer names, as key and what it does.
     fn hints(&self, ctx: &Ctx) -> Vec<(&'static str, Does)>;
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow;
+    /// The window is asked to close, which is ctrl+c where the page has nothing else to say.
+    fn close(&mut self, ctx: &mut Ctx) -> Flow {
+        self.key(Key::Ctrl('c'), ctx)
+    }
     /// A job of this page is done: its result is ready to take.
     fn done(&mut self, _ctx: &mut Ctx) -> Flow {
         Flow::Stay
@@ -389,8 +417,23 @@ pub trait Page {
     fn tick(&mut self, _ctx: &mut Ctx) -> Flow {
         Flow::Stay
     }
-    /// The interface is gone and a run still lives: what the page does without the person.
-    fn unattended(&mut self) {}
+    /// The interface is gone and a run still lives: what the page does without the person, and
+    /// the title and text they have to read once it ended badly.
+    fn unattended(&mut self, _ctx: &mut Ctx) -> Option<(String, String)> {
+        None
+    }
+    /// Holds a run whose end other programs were not told of.
+    fn unannounced(&self) -> bool {
+        false
+    }
+    /// What a run asks the person, while it waits for the answer.
+    fn question(&self) -> Option<String> {
+        None
+    }
+    /// The person is in the middle of something, which a page asked for from outside would end.
+    fn engaged(&self) -> bool {
+        self.typing()
+    }
     /// A text box has the keys, so letters are typed rather than read as commands.
     fn typing(&self) -> bool {
         false
@@ -407,6 +450,10 @@ pub trait Page {
     /// The beat it moves on while animating, the spinner's unless it moves smoothly.
     fn pace(&self) -> Duration {
         BEAT
+    }
+    /// The path to it stands above it. A page without has that room as well.
+    fn headed(&self) -> bool {
+        true
     }
     /// Drawn on the whole screen, without the header and the keys.
     fn bare(&self) -> bool {

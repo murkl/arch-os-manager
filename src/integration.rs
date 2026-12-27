@@ -1,12 +1,13 @@
 //! The app menu entry, the update notification and the update indicator, kept as the
 //! settings and the optional packages say.
 
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use crate::data::updates::Pending;
+use crate::data::updates::{Pending, Update};
 use crate::i18n::{t, tn};
 use crate::ops;
-use crate::ops::desktop::{Applied, Notice};
+use crate::ops::desktop::{Applied, BUTTON, Notice, TEXT};
 use crate::ops::features::Features;
 use crate::run::{self, Failure, query_bytes};
 use crate::settings::Settings;
@@ -32,7 +33,8 @@ pub fn apply(settings: &Settings, features: &Features) -> Result<Applied, Failur
 #[derive(Debug, Default, PartialEq)]
 struct Answer {
     shown: Option<String>,
-    open: bool,
+    /// The button or the text, where the person clicked.
+    chosen: Option<String>,
     /// The time ran out unanswered, and it still stands.
     standing: bool,
 }
@@ -41,7 +43,10 @@ impl Answer {
     fn take(&mut self, notice: Notice) {
         match notice {
             Notice::Shown(handle) => self.shown = Some(handle),
-            Notice::Chosen(action) => self.open |= action == "open",
+            Notice::Chosen(action) if [TEXT, BUTTON].contains(&&*action) => {
+                self.chosen = Some(action);
+            }
+            Notice::Chosen(_) => {}
             Notice::Standing => self.standing = true,
         }
     }
@@ -56,6 +61,29 @@ impl Answer {
             _ => {}
         }
     }
+}
+
+/// How often the timer starts `notify --new`.
+const TIMER: Duration = Duration::from_secs(60 * 60);
+
+/// Whether the interval is over at `now`. The timer comes up to its own time late, which would
+/// add up. A check in the future is from before the clock was set back.
+fn due(checked: Option<i64>, now: i64, every: Duration) -> bool {
+    let passed = checked.and_then(|then| u64::try_from(now.checked_sub(then)?).ok());
+    passed.is_none_or(|passed| Duration::from_secs(passed).saturating_add(TIMER) >= every)
+}
+
+/// Why the timer leaves out a check, which the next hour asks again.
+pub fn held_back(settings: &Settings) -> Option<&'static str> {
+    if !due(State::load().checked, clock(), settings.every()) {
+        return Some("not due");
+    }
+    let metered = run::query(ops::desktop::METERED, &[]).is_ok_and(|metered| metered);
+    metered.then_some("metered connection")
+}
+
+fn clock() -> i64 {
+    jiff::Timestamp::now().as_second()
 }
 
 /// What `notify` prints instead of a notification, when it shows none.
@@ -75,26 +103,38 @@ fn fresh(now: &[String], state: &State) -> bool {
     now.iter().any(|u| !state.notified.contains(u)) || state.notification.is_some()
 }
 
-/// Announces the updates pending, with a button that opens `page`, none where no window can open.
+/// Announces the updates pending, with a button, none where no window can open. It takes `update`,
+/// and `page` where that starts nothing.
 pub fn notify(
     settings: &Settings,
     pending: Pending,
     only_new: bool,
     page: Option<&str>,
+    update: fn(&[Update]) -> bool,
 ) -> Result<(), Failure> {
-    let (list, complete) = (pending.updates, pending.failed.is_empty());
+    let every = settings.every();
+    // A source that failed is asked again in the next hour. The timer keeps to its own interval,
+    // so the file changes with no check of it.
+    let checked = (pending.failed.is_empty() && every > TIMER).then(clock);
+    let count = |s: &mut State| s.checked = checked.or(s.checked);
+    let (none, list) = (pending.none(), pending.updates);
     let now: Vec<String> = list
         .iter()
         .map(|u| format!("{} {}", u.name, u.new))
         .collect();
     let state = State::load();
-    if list.is_empty() && complete {
+    if none {
         withdraw();
     }
     if let Some(status) = quiet(list.len(), fresh(&now, &state), only_new) {
         // Nothing pending forgets what was announced, unless a source could not tell.
-        if list.is_empty() && complete {
-            State::update(|s| s.notified = now);
+        if none || checked.is_some() {
+            State::update(|s| {
+                count(s);
+                if none {
+                    s.notified = now;
+                }
+            });
         }
         crate::info!("notify: {status}");
         println!("{status}");
@@ -108,7 +148,6 @@ pub fn notify(
     );
     // It waits for a click until the timer is due again, which then takes its place. The
     // operation stops waiting by itself, the limit catches one that does not.
-    let every = settings.every();
     let mut answer = Answer::default();
     let shown = run::query_each(
         ops::desktop::NOTIFY,
@@ -123,7 +162,10 @@ pub fn notify(
         // Kept as soon as it shows, so the manager can close it while it waits.
         |notice| {
             if let Notice::Shown(handle) = &notice {
-                State::update(|s| s.notification = Some(handle.clone()));
+                State::update(|s| {
+                    count(s);
+                    s.notification = Some(handle.clone());
+                });
             }
             answer.take(notice);
         },
@@ -131,10 +173,17 @@ pub fn notify(
     let answer = shown.map(|()| answer);
     // Remembered only once shown, so one the desktop missed comes again.
     if let Ok(answer) = &answer {
-        State::update(|s| answer.settle(s, now));
+        State::update(|s| {
+            // One without a handle has not counted yet.
+            if answer.shown.is_none() {
+                count(s);
+            }
+            answer.settle(s, now);
+        });
     }
-    if answer?.open
+    if let Some(clicked) = answer?.chosen
         && let Some(page) = page
+        && !(clicked == BUTTON && update(&list))
     {
         let exe = crate::paths::program().unwrap_or_default();
         let exe = exe.display().to_string();
@@ -143,6 +192,15 @@ pub fn notify(
         }
     }
     Ok(())
+}
+
+/// Closes the notification still standing where a run installed what it is about, and no page is
+/// left to read that.
+pub fn recheck() {
+    let standing = State::load().notification.is_some();
+    if standing && run::query(ops::upgrade::LIST, &[]).is_ok_and(|pending| pending.none()) {
+        withdraw();
+    }
 }
 
 /// Closes the notification still standing, now that no update is pending, and forgets it.
@@ -159,6 +217,52 @@ pub fn withdraw() {
             s.notification = None;
         }
     });
+}
+
+/// Shows what nobody is left to read in the interface, until the person closes it. GNOME takes a
+/// notification away with the program that showed it, so that is a unit of its own, which holds up
+/// neither this end nor a logout.
+pub fn tell(title: &str, text: &str) {
+    let exe = crate::paths::program().unwrap_or_default();
+    let exe = exe.display().to_string();
+    let show = ["op", "desktop", "notify", title, text, "", "0", ""];
+    let args = [&[&*exe], &show[..]].concat();
+    if let Err(f) = run::query_bytes_within(ops::desktop::OPEN, &args, Duration::from_secs(10)) {
+        crate::warn!("end of a run not notified: {}", f.detail);
+    }
+}
+
+/// The notification of a question a run waits with.
+pub struct Reminder(Receiver<String>);
+
+impl Reminder {
+    /// Shows it beside the caller. Without an action a click brings the window, which is the
+    /// desktop's part.
+    pub fn show(question: String) -> Reminder {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        let (tx, handle) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let seconds = DAY.as_secs().to_string();
+            let args = [t("Answer required"), &question, "", &seconds, ""];
+            let limit = DAY + Duration::from_secs(60);
+            let shown = run::query_each(ops::desktop::NOTIFY, &args, limit, |notice| {
+                if let Notice::Shown(handle) = notice {
+                    let _ = tx.send(handle);
+                }
+            });
+            if let Err(f) = shown {
+                crate::warn!("question not notified: {}", f.detail);
+            }
+        });
+        Reminder(handle)
+    }
+
+    /// Closes it, once it shows, which a frozen desktop keeps from happening.
+    pub fn withdraw(self) {
+        if let Ok(handle) = self.0.recv_timeout(Duration::from_secs(30)) {
+            let _ = query_bytes(ops::desktop::CLOSE, &[&handle]);
+        }
+    }
 }
 
 /// What the settings ask for, as far as the system offers it: the entry needs a Wayland session,
@@ -203,12 +307,15 @@ mod tests {
     #[test]
     fn a_notification_is_remembered_while_it_stands() {
         let shown = || Notice::Shown("7".into());
-        let opened = Notice::Chosen("open".into());
         assert_eq!(
             left(vec![shown(), Notice::Standing], &State::default()),
             Some("7".into())
         );
-        assert_eq!(left(vec![shown(), opened], &standing("7", &[])), None);
+        // A click on the text as well as on the button.
+        for action in [TEXT, BUTTON] {
+            let opened = Notice::Chosen(action.into());
+            assert_eq!(left(vec![shown(), opened], &standing("7", &[])), None);
+        }
         // Another run took its place.
         assert_eq!(left(vec![shown()], &standing("8", &[])), Some("8".into()));
     }

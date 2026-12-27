@@ -9,6 +9,12 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
+msgid "Operation interrupted"
+msgstr ""
+
+msgid "The connector ended unexpectedly."
+msgstr ""
+
 msgid ""
 "Another operation running\n"
 "Wait until it finishes."
@@ -33,6 +39,9 @@ msgid "System update"
 msgstr ""
 
 msgid "Update"
+msgstr ""
+
+msgid "Answer required"
 msgstr ""
 
 msgid "Stopped"
@@ -91,18 +100,6 @@ msgstr ""
 msgid "Which package should provide {what}?"
 msgstr ""
 
-msgid "Lists pending updates. Exits with 2 if there are none."
-msgstr ""
-
-msgid "Notifies about pending updates. With --new, only about new ones."
-msgstr ""
-
-msgid "Writes a bug report from the log."
-msgstr ""
-
-msgid "Commands"
-msgstr ""
-
 msgid "Restart"
 msgstr ""
 
@@ -140,6 +137,9 @@ msgid "Language"
 msgstr ""
 
 msgid "Theme"
+msgstr ""
+
+msgid "Text size"
 msgstr ""
 
 msgid "System usage"
@@ -427,8 +427,38 @@ msgstr ""
 msgid "Update now"
 msgstr ""
 
+msgid "Stopping"
+msgstr ""
+
+msgid "Done"
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Back"
+msgstr ""
+
+msgid "Reading the system"
+msgstr ""
+
+msgid "Ends it immediately."
+msgstr ""
+
+msgid "Sends Ctrl+C."
+msgstr ""
+
+msgid "Stop the operation?"
+msgstr ""
+
 #, python-brace-format
 msgid "needs {package}"
+msgstr ""
+
+msgid "answer required"
+msgstr ""
+
+msgid "running"
 msgstr ""
 
 msgid "up to date"
@@ -672,9 +702,6 @@ msgstr ""
 msgid "Every configuration is up to date."
 msgstr ""
 
-msgid "Done"
-msgstr ""
-
 msgid "Loading"
 msgstr ""
 
@@ -778,24 +805,6 @@ msgstr ""
 msgid "Install {names}?"
 msgstr ""
 
-msgid "Password required."
-msgstr ""
-
-msgid "Wrong password."
-msgstr ""
-
-msgid "Enter the sudo password."
-msgstr ""
-
-msgid "Checking"
-msgstr ""
-
-msgid "Failed"
-msgstr ""
-
-msgid "Stopping"
-msgstr ""
-
 #, python-brace-format
 msgid "{done} of {total} done"
 msgstr ""
@@ -812,25 +821,14 @@ msgstr[1] ""
 msgid "Try again"
 msgstr ""
 
-msgid "Back"
-msgstr ""
-
-msgid "Reading the system"
-msgstr ""
-
 msgid "Leave anyway?"
 msgstr ""
 
 msgid "The operation ends in the background."
 msgstr ""
 
-msgid "Stop the operation?"
-msgstr ""
-
-msgid "Ends it immediately."
-msgstr ""
-
-msgid "Sends Ctrl+C."
+#, python-brace-format
+msgid "{title} stopped"
 msgstr ""
 
 #, python-brace-format
@@ -867,9 +865,6 @@ msgid "The next boot has no graphical session."
 msgstr ""
 
 msgid "failed"
-msgstr ""
-
-msgid "running"
 msgstr ""
 
 msgid "starting"
@@ -920,17 +915,23 @@ msgstr ""
 msgid "Enable"
 msgstr ""
 
-msgid "none"
+msgid "Light"
 msgstr ""
 
-#, python-brace-format
-msgid "{name}, automatic"
+msgid "Dark"
+msgstr ""
+
+msgid "none"
 msgstr ""
 
 msgid "on"
 msgstr ""
 
 msgid "off"
+msgstr ""
+
+#, python-brace-format
+msgid "{name}, automatic"
 msgstr ""
 
 msgid "Important"
@@ -943,6 +944,21 @@ msgid "Off"
 msgstr ""
 
 msgid "All"
+msgstr ""
+
+msgid "Small"
+msgstr ""
+
+msgid "Medium"
+msgstr ""
+
+msgid "Large"
+msgstr ""
+
+msgid "Automatic"
+msgstr ""
+
+msgid "follows the desktop"
 msgstr ""
 
 msgid "Verbose"
@@ -965,6 +981,11 @@ msgid "settings.yaml not saved: {error}"
 msgstr ""
 
 msgid ""
+"Disable the AUR review?\n"
+"Not recommended. Anyone can publish in the AUR, and packages are then built without showing their files.\n"
+msgstr ""
+
+msgid ""
 "Enable the connector?\n"
 "Any program of the session can then read the system and start operations. Root access still requires the password.\n"
 msgstr ""
@@ -975,22 +996,22 @@ msgstr ""
 msgid "paru, else yay"
 msgstr ""
 
-msgid "Automatic"
-msgstr ""
-
 msgid "None"
 msgstr ""
 
 msgid "no AUR"
 msgstr ""
 
-msgid "Kernel"
-msgstr ""
-
 msgid "Booted"
 msgstr ""
 
-msgid "Files"
+msgid "Kernel"
+msgstr ""
+
+msgid "Themes"
+msgstr ""
+
+msgid "Commands"
 msgstr ""
 
 #, python-brace-format
@@ -1048,6 +1069,12 @@ msgstr ""
 msgid "Official packages"
 msgstr ""
 
+msgid "window only"
+msgstr ""
+
+msgid "not on the console"
+msgstr ""
+
 #, python-brace-format
 msgid "Log: {path}"
 msgstr ""
@@ -1055,10 +1082,22 @@ msgstr ""
 msgid "Check again"
 msgstr ""
 
+msgid "Checking"
+msgstr ""
+
 msgid "No"
 msgstr ""
 
 msgid "Yes"
+msgstr ""
+
+msgid "Password required."
+msgstr ""
+
+msgid "Wrong password."
+msgstr ""
+
+msgid "Enter the sudo password."
 msgstr ""
 
 msgid "Finding what to clean up"
@@ -1105,6 +1144,9 @@ msgid "Closing the notification"
 msgstr ""
 
 msgid "Opening the manager"
+msgstr ""
+
+msgid "Checking the connection"
 msgstr ""
 
 msgid "Installing the GNOME extension"
@@ -1483,7 +1525,7 @@ msgstr ""
 msgid "Shows pending updates in the top bar."
 msgstr ""
 
-msgid "Shows desktop notifications about new updates."
+msgid "Shows desktop notifications about new updates, questions and failed runs."
 msgstr ""
 
 msgid "Merges configuration updates side by side."
@@ -1514,6 +1556,12 @@ msgid "every day"
 msgstr ""
 
 msgid "every week"
+msgstr ""
+
+msgid "Update, maintain and repair Arch Linux"
+msgstr ""
+
+msgid "update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;"
 msgstr ""
 
 msgid "needs a desktop"

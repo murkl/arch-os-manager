@@ -35,7 +35,7 @@ mod tests {
     use std::path::Path;
 
     /// What each module names of the others, the log by its macros as well. The command line
-    /// starts them all and has no row, so it alone knows the interface and the connector.
+    /// starts them all and has no row.
     const NAMES: &[(&str, &str)] = &[
         ("paths", ""),
         ("process", ""),
@@ -49,10 +49,13 @@ mod tests {
         ("target", "i18n ops"),
         ("run", "process i18n log ops settings"),
         ("integration", "paths i18n data log state ops settings run"),
-        ("connector", "i18n data log state ops settings target run"),
+        (
+            "connector",
+            "i18n data log state ops settings target run integration",
+        ),
         (
             "ui",
-            "paths process i18n data log files state ops settings target run integration",
+            "paths process i18n data log files state ops settings target run integration connector",
         ),
     ];
 

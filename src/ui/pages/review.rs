@@ -637,6 +637,10 @@ impl Page for ReviewPage {
         }
     }
 
+    fn engaged(&self) -> bool {
+        true
+    }
+
     fn typing(&self) -> bool {
         matches!(self.mode, Mode::Editing(..))
     }
@@ -731,7 +735,7 @@ mod tests {
             None,
             state,
             crate::ui::theme::all(),
-            false,
+            crate::ui::Host::Window,
         );
         ctx.generation = reloads;
         ctx

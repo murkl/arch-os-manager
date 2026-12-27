@@ -18,6 +18,7 @@ pub const KEYRING: &str = "\u{f0306}";
 pub const SETTINGS: &str = "\u{f1542}";
 pub const LANGUAGE: &str = "\u{f05ca}";
 pub const THEME: &str = "\u{f0e0c}";
+pub const TEXT_SIZE: &str = "\u{f027f}";
 pub const NOTIFICATION: &str = "\u{f009c}";
 pub const APP_MENU: &str = "\u{f003b}";
 pub const HIDDEN: &str = "\u{f06d1}";
@@ -47,10 +48,6 @@ pub const MEMORY: &str = "\u{f035b}";
 pub const DISK: &str = "\u{f02ca}";
 pub const USAGE: &str = "\u{f029a}";
 pub const STATUS: &str = "\u{f0262}";
-pub const KERNEL: &str = "\u{f0768}";
-pub const DESKTOP: &str = "\u{f0379}";
-pub const BOOT: &str = "\u{f0425}";
-pub const PROJECT: &str = "\u{f02a4}";
 
 /// Whether a symbol is one of these: the plane they lie in holds no text.
 pub fn is(c: char) -> bool {

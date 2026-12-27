@@ -7,24 +7,25 @@ use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style as Cell};
+use ratatui::style::{Color, Modifier};
 
 use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
 use crate::ops::{self, Op};
 use crate::run::sudo::{Proof, proof};
-use crate::run::{self, Failure, Phase, Prompt, Run};
+use crate::run::{self, Failure, Phase, Prompt, Run, share};
 use crate::target::Target;
-use crate::ui::draw::{CARD, card, center, cut, cut_front, put, scrollbar, waiting, width, wrap};
+use crate::ui::draw::{center, cut, cut_front, put, scrollbar, waiting, width};
 use crate::ui::icon;
-use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, show};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, logged, show};
 use crate::ui::widgets::input::Input;
 use crate::ui::widgets::list::Lead;
-use crate::ui::widgets::list::{List, NoYes, Picked, Row};
+use crate::ui::widgets::list::{NoYes, Picked};
+use crate::ui::widgets::question::{Question, Shows, note, password_card};
 use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
 
 /// The pause before a result takes keys: what was typed while waiting must not dismiss it.
-const SETTLE: Duration = Duration::from_millis(618);
+pub(super) const SETTLE: Duration = Duration::from_millis(618);
 /// Lines a notch of the wheel moves the terminal's history, as terminals scroll.
 const NOTCH: isize = 3;
 
@@ -185,82 +186,9 @@ impl Page for ConfirmPage {
             false => Flow::Pop,
         })
     }
-}
 
-/// Why the typed password was not taken.
-fn note(empty: bool, rejected: bool) -> Option<&'static str> {
-    if empty {
-        Some(t("Password required."))
-    } else if rejected {
-        Some(t("Wrong password."))
-    } else {
-        None
-    }
-}
-
-/// The password in a card, the same before a run and within one. Without a box it is checked.
-fn password_card(
-    area: Rect,
-    buf: &mut Buffer,
-    input: Option<&Input>,
-    note: Option<&str>,
-    ctx: &Ctx,
-) {
-    let s = ctx.style;
-    let (heading, text) = (Prompt::Password.friendly(), t("Enter the sudo password."));
-    let indent = if s.glyphs.icons { 3 } else { 0 };
-    let w = area.width.min(CARD);
-    let room = w.saturating_sub(6 + indent) as usize;
-    let lines: Vec<(String, Cell)> = wrap(&heading, room)
-        .into_iter()
-        .map(|l| (l, s.bold(Tone::Normal)))
-        .chain(
-            wrap(text, room)
-                .into_iter()
-                .map(|l| (l, s.tone(Tone::Muted))),
-        )
-        .collect();
-    let inner = card(area, buf, lines.len() as u16 + 6, ctx);
-    let (x, end) = (inner.x + indent, inner.bottom());
-    let room = inner.width.saturating_sub(indent);
-    if indent > 0 {
-        put(
-            buf,
-            inner.x,
-            inner.y + 1,
-            icon::LOCK,
-            1,
-            s.tone(Tone::Accent),
-        );
-    }
-    let mut y = inner.y + 1;
-    for (line, style) in &lines {
-        if y < end {
-            put(buf, x, y, line, room, *style);
-        }
-        y += 1;
-    }
-    y += 1;
-    if y >= end {
-        return;
-    }
-    match input {
-        Some(input) => input.draw(buf, x, y, room, ctx),
-        None => {
-            let after = put(buf, x, y, s.spinner(), 2, s.tone(Tone::Accent));
-            put(
-                buf,
-                after + 1,
-                y,
-                t("Checking"),
-                room.saturating_sub(3),
-                s.tone(Tone::Muted),
-            );
-        }
-    }
-    if let Some(note) = note.filter(|_| y + 1 < end) {
-        let note = cut(note, room as usize, s.glyphs.ellipsis);
-        put(buf, x, y + 1, &note, room, s.tone(Tone::Error));
+    fn engaged(&self) -> bool {
+        true
     }
 }
 
@@ -331,7 +259,7 @@ impl Page for PasswordPage {
         }
         if !self.needed {
             if ctx.page_waited() {
-                password_card(area, buf, None, None, ctx);
+                password_card(area, buf, None, None, None, ctx);
             }
             return;
         }
@@ -345,7 +273,7 @@ impl Page for PasswordPage {
             }
             _ => None,
         };
-        password_card(area, buf, input, note(self.empty, rejected), ctx);
+        password_card(area, buf, input, note(self.empty, rejected), None, ctx);
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
@@ -353,10 +281,11 @@ impl Page for PasswordPage {
     }
 
     /// Nobody is left to type the password sudo waits for.
-    fn unattended(&mut self) {
+    fn unattended(&mut self, _: &mut Ctx) -> Option<(String, String)> {
         if let Some(run) = self.auth.as_ref().filter(|run| run.refused()) {
             run.interrupt();
         }
+        None
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
@@ -382,6 +311,7 @@ impl Page for PasswordPage {
                 // The sudo that refused the one before takes the next.
                 if let Some(run) = &mut self.auth {
                     run.answer(&password);
+                    run::sudo::wipe(password);
                     return Flow::Stay;
                 }
                 // Held for the run, which hands it to sudo through a socket.
@@ -467,6 +397,41 @@ fn split(area: Rect, unboxed: bool) -> (Option<Rect>, Rect) {
     )
 }
 
+/// What a run does right now, in the middle of the page.
+pub(super) struct Now<'a> {
+    pub title: &'a str,
+    pub step: Option<&'a str>,
+    pub phase: Option<&'a str>,
+    pub item: &'a str,
+    pub done: u32,
+    pub total: u32,
+}
+
+impl Now<'_> {
+    pub(super) fn draw(&self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
+        let s = &ctx.style;
+        let (done, total) = (self.done, self.total);
+        let below = waiting(buf, area, self.title, self.step, share(done, total), ctx);
+        let Some(phase) = self.phase else {
+            return;
+        };
+        let text = if total > 0 {
+            let through = tf(
+                "{done} of {total} done",
+                &[("done", &done), ("total", &total)],
+            );
+            // Short of room the count stays, as a progress bar keeps its end.
+            let text = format!("{phase} {} {through}", s.glyphs.separator);
+            cut_front(&text, area.width as usize, s.glyphs.ellipsis)
+        } else {
+            phase.to_string()
+        };
+        let muted = s.tone(Tone::Muted);
+        center(buf, area, below, &text, muted, s.glyphs.ellipsis);
+        center(buf, area, below + 1, self.item, muted, s.glyphs.ellipsis);
+    }
+}
+
 /// The outcome in a word, as the header already names the job: only a recognised cause adds to
 /// it.
 fn headline(outcome: &Result<(), Failure>) -> String {
@@ -480,6 +445,8 @@ fn headline(outcome: &Result<(), Failure>) -> String {
 pub struct RunPage {
     job: Job,
     run: Option<Run>,
+    /// The run told something, and other programs know of it.
+    begun: bool,
     outcome: Option<(Result<(), Failure>, Instant)>,
     /// The terminal view: chosen with tab, or open while the run needs the person there.
     details: bool,
@@ -488,14 +455,7 @@ pub struct RunPage {
     needed: bool,
     /// The view chosen before that need, taken back after it.
     before: bool,
-    choices: List<String>,
-    /// The answer to a yes or no question, from the program's default.
-    yes_no: NoYes,
-    input: Input,
-    /// The question the box holds an answer to.
-    typed_for: Option<Prompt>,
-    /// ⏎ came at the password prompt with nothing typed.
-    empty: bool,
+    question: Question,
     /// The question whether to stop the run, while it is asked.
     cancel: Option<NoYes>,
     size: (u16, u16),
@@ -503,6 +463,8 @@ pub struct RunPage {
     result: Detail,
     /// The terminal after the end, opened from the outcome.
     output: Rc<Flag<bool>>,
+    /// The question it was stopped at, as nobody was left to answer.
+    unanswered: Option<String>,
 }
 
 impl RunPage {
@@ -510,19 +472,17 @@ impl RunPage {
         RunPage {
             job,
             run: None,
+            begun: false,
             outcome: None,
             details: false,
             needed: false,
             before: false,
-            choices: List::default(),
-            yes_no: NoYes::default(),
-            input: Input::new(""),
-            typed_for: None,
-            empty: false,
+            question: Question::default(),
             cancel: None,
             size: (0, 0),
             result: Detail::default(),
             output: Rc::default(),
+            unanswered: None,
         }
     }
 
@@ -586,134 +546,19 @@ impl RunPage {
         }
     }
 
-    /// Fills the answer list when a new question appears.
-    fn prepare(&mut self) {
-        if self.prompt() != self.typed_for.as_ref() {
-            self.input.text.clear();
-            self.typed_for = self.prompt().cloned();
-            if let Some(Prompt::YesNo { yes, .. }) = self.typed_for {
-                self.yes_no = NoYes::on(yes);
-            }
-        }
-        let rows = match self.prompt().cloned() {
-            Some(Prompt::YesNo { .. }) => return,
-            Some(Prompt::Choice {
-                options, default, ..
-            }) => {
-                let rows: Vec<Row<String>> = options
-                    .iter()
-                    .map(|(n, label)| Row::new(n.clone(), label.clone()))
-                    .collect();
-                if self.choices.rows() != rows.as_slice() {
-                    self.choices = List::new(rows);
-                    self.choices.focus(&default);
-                }
-                return;
-            }
-            _ => Vec::new(),
-        };
-        self.choices = List::new(rows);
-    }
-
     fn draw_progress(&self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
-        let s = &ctx.style;
         let run = self.run.as_ref();
-        let progress = run.map(|r| r.progress.clone()).unwrap_or_default();
-        let below = waiting(
-            buf,
-            area,
-            self.job.op.title(),
-            self.stopping()
-                .then(|| t("Stopping"))
-                .or(run.and_then(|r| r.step.as_deref())),
-            progress.fraction(),
-            ctx,
-        );
-        let phase = progress.phase.map(Phase::label);
-        if let Some(phase) = phase {
-            let text = if progress.total > 0 {
-                let through = tf(
-                    "{done} of {total} done",
-                    &[("done", &progress.done), ("total", &progress.total)],
-                );
-                // Short of room the count stays, as a progress bar keeps its end.
-                let text = format!("{phase} {} {through}", s.glyphs.separator);
-                cut_front(&text, area.width as usize, s.glyphs.ellipsis)
-            } else {
-                phase.to_string()
-            };
-            center(
-                buf,
-                area,
-                below,
-                &text,
-                s.tone(Tone::Muted),
-                s.glyphs.ellipsis,
-            );
-            center(
-                buf,
-                area,
-                below + 1,
-                &progress.item,
-                s.tone(Tone::Muted),
-                s.glyphs.ellipsis,
-            );
-        }
-    }
-
-    fn draw_prompt(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
-        let Some(prompt) = self.prompt().cloned() else {
-            return;
+        let step = run.and_then(|r| r.step.as_deref());
+        let told = run.map(|r| r.progress.clone()).unwrap_or_default();
+        let now = Now {
+            title: self.job.op.title(),
+            step: self.stopping().then(|| t("Stopping")).or(step),
+            phase: told.phase.map(Phase::label),
+            item: &told.item,
+            done: told.done,
+            total: told.total,
         };
-        let hides = self.run.as_ref().is_some_and(Run::hides);
-        self.input.masked = prompt == Prompt::Password || hides;
-        self.input.placeholder = prompt.placeholder().to_string();
-        if prompt == Prompt::Password {
-            let rejected = self.run.as_ref().is_some_and(|r| r.rejected);
-            password_card(
-                area,
-                buf,
-                Some(&self.input),
-                note(self.empty, rejected),
-                ctx,
-            );
-            return;
-        }
-        let s = ctx.style;
-        let w = area.width.min(CARD);
-        let question = wrap(&prompt.friendly(), w.saturating_sub(6) as usize);
-        let answers = match &prompt {
-            Prompt::Choice { .. } => self.choices.rows().len() as u16,
-            _ => 1,
-        };
-        let inner = card(area, buf, question.len() as u16 + answers + 5, ctx);
-        // Short of room the question keeps a line for the answers, which scroll.
-        let room = inner.height.saturating_sub(3);
-        let asked = (question.len() as u16).min(room.saturating_sub(answers.min(room / 2).max(1)));
-        let mut y = inner.y + 1;
-        for line in question.iter().take(asked as usize) {
-            put(buf, inner.x, y, line, inner.width, s.bold(Tone::Normal));
-            y += 1;
-        }
-        y += 1;
-        match &prompt {
-            Prompt::YesNo { .. } => self.yes_no.draw(buf, inner.x, y, ctx),
-            Prompt::Choice { .. } => {
-                self.choices.draw(
-                    Rect::new(
-                        inner.x + 2,
-                        y,
-                        inner.width.saturating_sub(2),
-                        answers.min(inner.bottom().saturating_sub(y)),
-                    ),
-                    buf,
-                    ctx,
-                );
-            }
-            Prompt::Password | Prompt::Text { .. } => {
-                self.input.draw(buf, inner.x, y, inner.width, ctx);
-            }
-        }
+        now.draw(area, buf, ctx);
     }
 
     /// The running program in a box with the step in its top border, cut at its end, since the
@@ -765,7 +610,11 @@ impl RunPage {
             self.size = (area.height, area.width);
             run.resize(area.height, area.width);
         }
-        let (back, reach) = run.history();
+        let (mut back, reach) = run.history();
+        if let Some(to) = ctx.dragged(area) {
+            run.scroll(reach.saturating_sub(to) as isize - back as isize);
+            (back, _) = run.history();
+        }
         let s = &ctx.style;
         let screen = run.screen();
         let (rows, cols) = screen.size();
@@ -948,15 +797,6 @@ impl RunPage {
         }
         Flow::Stay
     }
-
-    fn answer(&mut self, text: &str) {
-        if let Some(run) = self.run.as_mut() {
-            run.answer(text);
-        }
-        self.input.text.clear();
-        // The same rows may ask anew, from their own default.
-        self.choices = List::default();
-    }
 }
 
 impl Page for RunPage {
@@ -970,16 +810,16 @@ impl Page for RunPage {
             let terminal = split(area, ctx.settings.terminal()).1;
             self.size = (terminal.height, terminal.width);
             match Run::start(self.job.op, &self.job.args, self.size, ctx.run_sink()) {
-                Ok(mut run) => {
-                    let rgb = |c| match c {
-                        ratatui::style::Color::Rgb(r, g, b) => Some([r, g, b]),
-                        _ => None,
-                    };
-                    run.colours(rgb(ctx.style.text), rgb(ctx.style.background));
-                    self.run = Some(run);
-                }
+                Ok(run) => self.run = Some(run),
                 Err(f) => self.outcome = Some((Err(f), Instant::now())),
             }
+        }
+        if let Some(run) = &mut self.run {
+            let rgb = |c| match c {
+                ratatui::style::Color::Rgb(r, g, b) => Some([r, g, b]),
+                _ => None,
+            };
+            run.colours(rgb(ctx.style.text), rgb(ctx.style.background));
         }
         if self.outcome.is_some() {
             // Done stands once the system is read again, not while the spinner still turns.
@@ -994,7 +834,14 @@ impl Page for RunPage {
             self.draw_details(area, buf, ctx);
         } else if self.prompt().is_some() {
             self.draw_progress(area, buf, ctx);
-            self.draw_prompt(area, buf, ctx);
+            if let Some(run) = &self.run {
+                let shows = Shows {
+                    hides: run.hides(),
+                    rejected: run.rejected,
+                    about: None,
+                };
+                self.question.draw(area, buf, shows, ctx);
+            }
         } else {
             self.draw_progress(area, buf, ctx);
         }
@@ -1042,24 +889,9 @@ impl Page for RunPage {
         if self.details {
             return vec![("tab", details), ("ctrl+c", Does::Stop)];
         }
-        match self.prompt() {
-            Some(Prompt::Password | Prompt::Text { .. }) => {
-                vec![("⏎", Does::Answer), ("tab", details), ("esc", Does::Stop)]
-            }
-            Some(Prompt::YesNo { .. }) => vec![
-                ("←→", Does::Choose),
-                ("⏎", Does::Answer),
-                ("tab", details),
-                ("esc", Does::Stop),
-            ],
-            Some(_) => vec![
-                ("↑↓", Does::Choose),
-                ("⏎", Does::Answer),
-                ("tab", details),
-                ("esc", Does::Stop),
-            ],
-            None => vec![("tab", details), ("esc", Does::Stop)],
-        }
+        let mut hints = self.question.hints();
+        hints.extend([("tab", details), ("esc", Does::Stop)]);
+        hints
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
@@ -1128,40 +960,49 @@ impl Page for RunPage {
             }
             return Flow::Stay;
         }
-        match self.prompt().cloned() {
-            Some(prompt @ (Prompt::Password | Prompt::Text { .. })) => {
-                if key != Key::Enter {
-                    if self.input.key(key) {
-                        self.empty = false;
-                    }
-                } else if prompt == Prompt::Password && self.input.text.is_empty() {
-                    self.empty = true;
-                } else {
-                    let text = self.input.text.clone();
-                    self.answer(&text);
-                }
-            }
-            Some(Prompt::YesNo { .. }) => {
-                if let Picked::Open(yes) = self.yes_no.key(key) {
-                    self.answer(if yes { "y" } else { "n" });
-                }
-            }
-            Some(_) => {
-                if let Picked::Open(id) = self.choices.key(key) {
-                    self.answer(&id);
-                }
-            }
-            None => {}
+        if let Picked::Open(text) = self.question.key(key)
+            && let Some(run) = self.run.as_mut()
+        {
+            run.answer(&text);
+            run::sudo::wipe(text);
+            // The next key answers the next question, never this one again.
+            self.question.set(self.prompt().cloned());
         }
         Flow::Stay
     }
 
-    fn run(&mut self, event: run::Event, _ctx: &mut Ctx) -> Flow {
+    /// The run goes on without the window, unless it needs the person: then closing asks whether
+    /// to stop it.
+    fn close(&mut self, ctx: &mut Ctx) -> Flow {
+        let alone = |run: &Run| !run.handed && (run.stopping() || !run.asks());
+        match self.run.as_ref().is_some_and(alone) {
+            true => Flow::Quit,
+            false => self.key(Key::Ctrl('c'), ctx),
+        }
+    }
+
+    fn question(&self) -> Option<String> {
+        let run = self.run.as_ref()?;
+        let asks = run.asks() && !run.stopping();
+        let known = || run.prompt.as_ref().map(Prompt::friendly);
+        let line = || run.waiting().map(|line| line.trim().to_string());
+        asks.then(|| known().or_else(line).unwrap_or_else(|| self.title()))
+    }
+
+    fn engaged(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    fn run(&mut self, event: run::Event, ctx: &mut Ctx) -> Flow {
+        // It holds its lock before it tells anything, by which `Check` sees it.
+        if self.job.op.operation.sudo && !std::mem::replace(&mut self.begun, true) {
+            ctx.announce();
+        }
         if let Some(run) = self.run.as_mut() {
             run.on_event(event);
         }
         self.follow();
-        self.prepare();
+        self.question.set(self.prompt().cloned());
         Flow::Stay
     }
 
@@ -1181,20 +1022,41 @@ impl Page for RunPage {
         }
     }
 
+    fn unannounced(&self) -> bool {
+        self.run.is_some() && self.outcome.is_none()
+    }
+
     /// What the run answers by itself is still answered. A question for the person stops it, as
     /// nobody is left to answer, and it would hold shutdown off for good.
-    fn unattended(&mut self) {
-        let Some(run) = self.run.as_mut() else {
-            return;
-        };
-        run.tick();
-        if !run.stopping() && run.asks() {
+    fn unattended(&mut self, ctx: &mut Ctx) -> Option<(String, String)> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        self.tick(ctx);
+        if let Some((result, _)) = &self.outcome {
+            let failure = result.as_ref().err()?;
+            let (title, why) = match self.unanswered.take() {
+                Some(question) => {
+                    let title = self.job.op.title();
+                    (tf("{title} stopped", &[("title", &title)]), question)
+                }
+                // What the person ended is no news.
+                None if self.halted(failure).is_some() => return None,
+                None => (failure.headline(), failure.explanation()),
+            };
+            return Some((title, format!("{why}\n{}", logged()).trim_start().into()));
+        }
+        let question = self.question();
+        let run = self.run.as_mut()?;
+        if !run.stopping() && run.stuck() {
             crate::warn!(
                 "{}: stopped at a question nobody is left to answer",
                 self.job.op
             );
             run.stop();
+            self.unanswered = question;
         }
+        None
     }
 
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
@@ -1227,9 +1089,10 @@ impl Page for RunPage {
             self.outcome = Some((result, Instant::now()));
             self.cancel = None;
             ctx.changed(self.job.op.operation.changes);
+            ctx.announce();
         }
         self.follow();
-        self.prepare();
+        self.question.set(self.prompt().cloned());
         Flow::Stay
     }
 
@@ -1260,7 +1123,7 @@ impl Page for RunPage {
 }
 
 /// Leaves the finished run for a page as back leaves it, or opens the pages of a setting above it.
-fn replace_with(target: Target, ctx: &mut Ctx) -> Flow {
+pub(super) fn replace_with(target: Target, ctx: &mut Ctx) -> Flow {
     let mut pages = target.open(ctx);
     match pages.len() {
         0 => Flow::Pop,
@@ -1293,7 +1156,7 @@ fn reinstall(packages: Vec<String>) -> Act {
 
 /// What the system asks for after a run, read from it anew: a restart, configuration updates,
 /// failed services, a clean-up worth doing, further updates. What the run just did is left out.
-fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
+pub(super) fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
     let s = &ctx.shared;
     let mut acts = Vec::new();
     let mut step = |target: Target, (note, tone): (String, Tone)| {
@@ -1437,6 +1300,114 @@ mod tests {
             assert_eq!(ctx.reload.as_deref(), Some(op.operation.changes));
             assert_ne!(op.operation.changes, ops::Reading::ALL);
         }
+    }
+
+    type Events = std::sync::mpsc::Receiver<run::Event>;
+
+    /// A page on a run of `script`, once that `is` as awaited.
+    fn page_on(script: &str, is: impl Fn(&Run) -> bool) -> (RunPage, Ctx, Events) {
+        let mut ctx = Ctx::detached();
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let mut page = RunPage::new(Job::new(ops::services::USER, Vec::new()));
+        page.run = Some(Run::standing_in(ops::services::USER, script, sink));
+        let since = Instant::now();
+        while !page.run.as_ref().is_some_and(&is) {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(10)) {
+                page.run(event, &mut ctx);
+            }
+            page.tick(&mut ctx);
+        }
+        (page, ctx, events)
+    }
+
+    #[test]
+    fn closing_the_window_leaves_a_run_unless_it_asks() {
+        let quits = |page: &mut RunPage, ctx: &mut Ctx| {
+            let quits = matches!(page.close(ctx), Flow::Quit);
+            assert_ne!(quits, page.cancel.is_some());
+            quits
+        };
+        let up = |run: &Run| run.tail(1) == ["up"];
+        let (mut page, mut ctx, _events) = page_on("echo up; read -r x", up);
+        assert!(quits(&mut page, &mut ctx) && !page.stopping());
+        assert_eq!(page.question(), None);
+        page.key(Key::Ctrl('c'), &mut ctx);
+        assert!(page.cancel.take().is_some());
+
+        for (script, asks) in [
+            ("read -r -p ':: Import it? [Y/n] ' x", "Import it?"),
+            ("read -r -p 'Which one, then? ' x", "Which one, then?"),
+        ] {
+            let (mut page, mut ctx, _events) = page_on(script, Run::asks);
+            assert_eq!(page.question().as_deref(), Some(asks));
+            assert!(!quits(&mut page, &mut ctx), "{script}");
+            // The person said that it ends.
+            page.cancel = None;
+            page.run.as_mut().unwrap().stop();
+            assert_eq!(page.question(), None);
+            assert!(quits(&mut page, &mut ctx), "{script}");
+        }
+    }
+
+    /// Nobody can answer any more, and the run would wait for ever.
+    #[test]
+    fn a_question_after_the_window_closed_ends_the_run() {
+        let ask = "/usr/bin/sleep 0.2; read -r -p ':: Import it? [Y/n] ' x";
+        let (mut page, mut ctx, events) = page_on(ask, |_| true);
+        assert!(matches!(page.close(&mut ctx), Flow::Quit));
+        assert_eq!(page.unattended(&mut ctx), None);
+        assert!(!page.stopping());
+        let told = left(&mut page, &mut ctx, &events);
+        assert!(page.stopping());
+        let [(title, text)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*title, format!("{} stopped", page.job.op.title()));
+        assert!(text.starts_with("Import it?\nLog: "), "{text}");
+    }
+
+    /// What the person is told of a run left alone, until it ended.
+    fn left(page: &mut RunPage, ctx: &mut Ctx, events: &Events) -> Vec<(String, String)> {
+        let since = Instant::now();
+        let mut told = Vec::new();
+        while page.unannounced() {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(10)) {
+                page.run(event, ctx);
+            }
+            told.extend(page.unattended(ctx));
+        }
+        told.extend(page.unattended(ctx));
+        told
+    }
+
+    #[test]
+    fn only_a_failure_is_told_once_the_window_closed() {
+        let failed = format!("{} failed", ops::services::USER.title());
+        for (script, title) in [
+            ("exit 0", None),
+            ("exit 1", Some(&*failed)),
+            (
+                "echo 'Could not resolve host: x'; exit 1",
+                Some("No internet connection"),
+            ),
+        ] {
+            let (mut page, mut ctx, events) = page_on(script, |_| true);
+            let told = left(&mut page, &mut ctx, &events);
+            let titles: Vec<&str> = told.iter().map(|(title, _)| &**title).collect();
+            assert_eq!(titles, Vec::from_iter(title), "{script}");
+            assert!(
+                told.iter().all(|(_, text)| text.contains("Log: ")),
+                "{told:?}"
+            );
+        }
+        // The person stopped it, then left.
+        let (mut page, mut ctx, events) =
+            page_on("echo up; read -r x", |run| run.tail(1) == ["up"]);
+        page.run.as_mut().unwrap().stop();
+        assert_eq!(left(&mut page, &mut ctx, &events), []);
     }
 
     #[test]

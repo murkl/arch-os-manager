@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{exceeded, invalid, said};
 use crate::data;
+use crate::data::updates::Pending;
 use crate::i18n::{self, t};
 use crate::ops::features::{Features, Status};
 use crate::ops::{self, Op, Query};
@@ -23,6 +24,7 @@ use crate::target::Target;
 pub const REFUSED: &[Op] = &[
     ops::desktop::APPLY,
     ops::desktop::CLOSE,
+    ops::desktop::METERED.op,
     ops::desktop::NOTIFY.op,
     ops::desktop::OPEN,
     ops::pacnew::MERGE,
@@ -362,6 +364,9 @@ pub fn check(own: Option<&'static str>) -> Value {
         true => sources.known(sources.read(ops::upgrade::LIST, &[])),
         false => None,
     };
+    if updates.as_ref().is_some_and(Pending::none) {
+        crate::integration::withdraw();
+    }
     json!({
         "updates": updates.as_ref().map(|pending| &pending.updates),
         "failed": updates.as_ref().map(|pending| &pending.failed),

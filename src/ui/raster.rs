@@ -150,7 +150,7 @@ impl Fonts {
 pub struct Shown {
     pub grid: Buffer,
     pub cursor: Option<Position>,
-    /// Window width and height, and the scale as bits.
+    /// Window width and height, and the scale of the text as bits.
     pub size: (u32, u32, u64),
     /// The theme's, which also fills the margin around the grid.
     pub background: Color,
@@ -462,6 +462,8 @@ impl Canvas<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     /// A canvas after `blend`, and one after what `mix` gives in float for each pixel of the
@@ -487,6 +489,22 @@ mod tests {
             float.mix(at.0, at.1, a as f32 / 255.0, fg, bg);
         }
         pixels
+    }
+
+    #[test]
+    fn the_font_holds_the_icons_that_are_named_and_no_other() {
+        let source = include_str!("icon.rs").split("\\u{").skip(1);
+        // The bounds of `is` stand in single quotes.
+        let named = source
+            .filter_map(|rest| rest.split_once("}\""))
+            .map(|(code, _)| {
+                let code = u32::from_str_radix(code, 16).unwrap();
+                char::from_u32(code).unwrap()
+            });
+        let named: BTreeSet<char> = named.collect();
+        let font = Font::from_bytes(SYMBOLS, FontSettings::default()).unwrap();
+        let held: BTreeSet<char> = font.chars().keys().copied().collect();
+        assert_eq!(held, named);
     }
 
     #[test]

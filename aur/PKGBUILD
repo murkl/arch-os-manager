@@ -20,7 +20,7 @@ optdepends=(
     'flatpak: updates and cleans up Flatpak apps'
     'reflector: ranks the mirrors by speed'
     'fwupd: updates the firmware of the device'
-    'libnotify: desktop notifications about new updates'
+    'libnotify: desktop notifications about new updates and questions'
     'meld: merges configuration updates side by side'
     'kdiff3: merges configuration updates side by side'
     'vim: merges configuration updates in the terminal'

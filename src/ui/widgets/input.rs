@@ -2,9 +2,11 @@
 
 use ratatui::buffer::Buffer;
 
+use crate::run::sudo;
 use crate::ui::draw::{put, width};
 use crate::ui::{Ctx, Key, Tone};
 
+/// Its text is overwritten when it goes, as it may be a password.
 #[derive(Default)]
 pub struct Input {
     pub text: String,
@@ -14,19 +16,26 @@ pub struct Input {
     after: usize,
 }
 
+impl Drop for Input {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 impl Input {
     pub fn new(placeholder: &str) -> Input {
         Input {
+            text: String::new(),
+            masked: false,
             placeholder: placeholder.to_string(),
-            ..Input::default()
+            after: 0,
         }
     }
 
     pub fn masked(placeholder: &str) -> Input {
-        Input {
-            masked: true,
-            ..Input::new(placeholder)
-        }
+        let mut input = Input::new(placeholder);
+        input.masked = true;
+        input
     }
 
     /// Takes a key that edits the text or moves the cursor. Returns whether it did.
@@ -36,6 +45,9 @@ impl Input {
         let at = len - self.after;
         match key {
             Key::Char(c) if !c.is_control() => {
+                if self.masked {
+                    sudo::guard();
+                }
                 let byte = self.byte(at);
                 self.text.insert(byte, c);
             }
@@ -61,6 +73,10 @@ impl Input {
     pub fn take(&mut self) -> String {
         self.after = 0;
         std::mem::take(&mut self.text)
+    }
+
+    pub fn clear(&mut self) {
+        sudo::wipe(self.take());
     }
 
     /// The byte where letter `at` begins.

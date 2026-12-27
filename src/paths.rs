@@ -16,6 +16,11 @@ pub fn home() -> &'static PathBuf {
     })
 }
 
+/// Whether the files lie apart from those of the session.
+pub fn throwaway() -> bool {
+    std::env::var_os("SM_HOME").is_some_and(|dir| !dir.is_empty())
+}
+
 pub fn settings() -> PathBuf {
     home().join("settings.yaml")
 }

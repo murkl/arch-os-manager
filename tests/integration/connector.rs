@@ -1,9 +1,9 @@
 //! The connector as other programs reach it: the service file, a bus of its own and stand-ins
 //! for what it runs.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, ExitStatus};
 
 use dbus::arg::{AppendAll, ArgType, PropMap, ReadAll, RefArg, Variant};
@@ -41,6 +41,11 @@ const AWAIT: &str = r#"await() { until [ -e "${0%/bin/*}/$1" ]; do
     [ -d "${0%/*}" ] || exit 1
     /usr/bin/sleep 0.02
 done; }"#;
+
+/// A notification server, and the state with a notification it still shows.
+const SERVER: &str =
+    r#"case "$*" in *GetId) echo 's "bus1"' ;; *GetNameOwner*) echo 's ":1.42"' ;; esac"#;
+const STANDING: &str = "notification: 'bus1 :1.42 7'";
 
 struct Bus {
     daemon: Child,
@@ -80,14 +85,7 @@ impl Bus {
         );
         let config = sandbox.file("bus.conf", &config);
         let mut daemon = Command::new("/usr/bin/dbus-daemon");
-        // The service refuses root, which the tests of the pipeline run as.
-        if rustix::process::geteuid().is_root() {
-            const NOBODY: u32 = 65534;
-            let owner = format!("{NOBODY}:{NOBODY}");
-            let mut chown = Command::new("/usr/bin/chown");
-            assert!(chown.args(["-R", &owner, &dir]).status().unwrap().success());
-            daemon.uid(NOBODY).gid(NOBODY);
-        }
+        handed(&mut daemon, &sandbox.dir);
         let mut daemon = daemon
             .arg(format!("--config-file={}", config.display()))
             .args(["--nofork", "--print-address"])
@@ -317,6 +315,7 @@ fn the_service_file_starts_the_connector() {
     assert_eq!(lines, expected);
     let source = include_str!("../../src/connector/mod.rs");
     assert!(source.contains(&format!("const NAME: &str = \"{NAME}\";")));
+    assert!(source.contains(&format!("const CLIENT: &str = \"{CLIENT}\";")));
     let package = include_str!("../../aur/PKGBUILD");
     assert!(package.contains(&format!(" assets/{NAME}.service")));
 }
@@ -389,6 +388,429 @@ fn an_update_runs_from_the_password_to_its_end() {
         assert!(!log.contains(secret), "{log}");
         assert!(!seen.contains(secret));
     }
+}
+
+/// Whether the service runs.
+fn owned(client: &Client) -> bool {
+    let daemon = client
+        .0
+        .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LONG);
+    let owned: Result<(bool,), _> =
+        daemon.method_call("org.freedesktop.DBus", "NameHasOwner", (NAME,));
+    owned.unwrap().0
+}
+
+/// The interface on a terminal of its own.
+struct Screen {
+    program: Child,
+    terminal: std::fs::File,
+    shown: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.program.kill();
+        let _ = self.program.wait();
+    }
+}
+
+impl Screen {
+    fn new(bus: &Bus, page: &str) -> Screen {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC);
+        let master = master.unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let size = rustix::termios::Winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        rustix::termios::tcsetwinsize(&master, size).unwrap();
+        let mut slave = std::fs::File::options();
+        let slave = slave.read(true).write(true);
+        let slave = slave.open(name.to_str().unwrap()).unwrap();
+        let mut program = bus.sandbox.command(&[PROGRAM.into(), page.into()], &[], "");
+        program
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .env("TERM", "xterm-256color")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        handed(&mut program, &bus.sandbox.dir);
+        let terminal = std::fs::File::from(master);
+        let cells = |n| std::num::NonZeroU16::new(n).unwrap();
+        let shown = vt100::Parser::new(cells(size.ws_row), cells(size.ws_col), 0);
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(shown));
+        let (mut from, into) = (terminal.try_clone().unwrap(), shown.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                into.lock().unwrap().process(&buf[..n]);
+            }
+        });
+        Screen {
+            program: program.spawn().unwrap(),
+            terminal,
+            shown,
+        }
+    }
+
+    fn shows(&self, text: &str) {
+        let since = Instant::now();
+        loop {
+            let shown = self.shown.lock().unwrap().screen().contents();
+            if shown.contains(text) {
+                return;
+            }
+            assert!(since.elapsed() < LONG, "no {text:?} in:\n{shown}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn types(&mut self, keys: &str) {
+        self.terminal.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Types the first letter of a password, from which on the kernel has the files of the
+    /// process belong to root.
+    fn guards_from(&mut self, letter: &str) {
+        let memory = format!("/proc/{}/mem", self.program.id());
+        let guarded = || std::fs::metadata(&memory).unwrap().uid() == 0;
+        assert!(!guarded());
+        self.types(letter);
+        wait_until("the guard", guarded);
+    }
+}
+
+#[test]
+fn the_interface_follows_and_answers_an_update_another_program_started() {
+    let bus = Bus::new("follow", UPDATE);
+    let mut screen = Screen::new(&bus, "upgrade");
+    // It looks for the run and does not start the service for that.
+    screen.shows("Update");
+    let client = bus.client();
+    wait_until("the listening", || {
+        let daemon = client
+            .0
+            .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LONG);
+        let names: Result<(Vec<String>,), _> =
+            daemon.method_call("org.freedesktop.DBus", "ListNames", ());
+        // This client and the interface, which listens to the connector and to the desktop.
+        names
+            .unwrap()
+            .0
+            .iter()
+            .filter(|n| n.starts_with(':'))
+            .count()
+            == 3
+    });
+    // A service the bus starts has its name only after a while.
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_millis(500) {
+        assert!(!owned(&client));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let run = client.start("upgrade run", &[]).unwrap();
+    screen.shows("Authentication required");
+    screen.guards_from("w");
+    screen.types("rong\r");
+    screen.shows("Wrong password.");
+    screen.types("right\r");
+    screen.shows("3 of 12 done");
+    bus.go("middle");
+    screen.shows("Import the PGP key ABCD");
+    screen.types("\r");
+    client.until(|run| run["question"].is_null());
+    screen.types("\t");
+    screen.shows("key y");
+    bus.go("end");
+    client.until(|run| run["state"] == "done");
+    screen.shows("Done");
+    let () = client.call("Dismiss", (run,)).unwrap();
+}
+
+#[test]
+fn an_update_whose_service_died_shows_as_interrupted() {
+    let bus = Bus::new("died", UPDATE);
+    let client = bus.client();
+    client.begin("upgrade run", &[]);
+    let screen = Screen::new(&bus, "upgrade");
+    screen.shows("3 of 12 done");
+    signal(bus.service(&client), rustix::process::Signal::KILL);
+    screen.shows("Operation interrupted");
+}
+
+#[test]
+fn a_password_typed_before_a_run_is_guarded_from_its_first_letter() {
+    let bus = Bus::new("guard", "exit 0");
+    let mut screen = Screen::new(&bus, "repair");
+    screen.shows("Package management");
+    screen.types("\r");
+    screen.shows("Authentication required");
+    screen.guards_from("w");
+}
+
+#[test]
+fn an_update_is_followed_after_the_connector_was_switched_off() {
+    let bus = Bus::new("follow-off", UPDATE);
+    let client = bus.client();
+    client.begin("upgrade run", &[]);
+    client.until(|run| run["done"] == 3);
+    bus.sandbox
+        .file("home/.arch-os/settings.yaml", "connector: false");
+    let screen = Screen::new(&bus, "upgrade");
+    screen.shows("3 of 12 done");
+    bus.go("middle");
+    screen.shows("Import the PGP key ABCD");
+}
+
+/// A service of the test in place of the connector fails the first answer and is past the
+/// question at the second.
+#[test]
+fn an_answer_that_failed_is_asked_for_again_and_one_too_late_is_not() {
+    use dbus::channel::{MatchingReceiver, Sender};
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+    let bus = Bus::new("answer-failed", "exit 0");
+    let service = bus.client();
+    service.0.request_name(NAME, false, false, true).unwrap();
+    let answers = Arc::new(AtomicUsize::new(0));
+    let count = answers.clone();
+    let serve = move |call: dbus::Message, bus: &Connection| {
+        let record = |pairs: &[(&str, &str)]| -> PropMap {
+            let held = |text: &str| Variant(Box::new(text.to_string()) as Box<dyn RefArg>);
+            let pairs = pairs.iter().map(|(k, v)| (k.to_string(), held(v)));
+            pairs.collect()
+        };
+        let answer = match call.member().as_deref() {
+            Some("Get") => {
+                let mut question = record(&[
+                    ("kind", "confirm"),
+                    ("text", "Import it?"),
+                    ("default", "y"),
+                ]);
+                question.insert("id".into(), Variant(Box::new(8i64)));
+                let mut run = record(&[
+                    ("operation", "upgrade run"),
+                    ("title", "Updating"),
+                    ("state", "running"),
+                ]);
+                run.insert("id".into(), Variant(Box::new(7i64)));
+                run.insert("question".into(), Variant(Box::new(question)));
+                call.method_return().append1(Variant(run))
+            }
+            _ => {
+                let error = match count.fetch_add(1, Ordering::Relaxed) {
+                    0 => format!("{NAME}.Error.Failed"),
+                    _ => format!("{NAME}.Error.Stale"),
+                };
+                call.error(&error.into(), c"why")
+            }
+        };
+        bus.send(answer).unwrap();
+        true
+    };
+    let calls = dbus::message::MatchRule::new_method_call();
+    service.0.start_receive(calls, Box::new(serve));
+    let mut screen = Screen::new(&bus, "upgrade");
+    // Presses Enter now and then, as one held would answer nothing.
+    let mut presses = |answered: usize| {
+        for _ in 0..5 {
+            screen.types("\r");
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(1) {
+                service.0.process(Duration::from_millis(20)).unwrap();
+            }
+            if answers.load(Ordering::Relaxed) == answered {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(presses(1), "no answer");
+    assert!(presses(2), "not asked again");
+    assert!(!presses(3), "asked again after the question was over");
+}
+
+/// Starts the one failed service in the interface, whose systemctl then does `starts`, and lets
+/// `meanwhile` act on that run. How often its end was announced.
+fn announced(name: &str, on: bool, starts: &str, meanwhile: impl FnOnce(&Bus, Screen)) -> usize {
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+    let bus = Bus::new(name, "exit 0");
+    let settings = format!("connector: {on}");
+    bus.sandbox.file("home/.arch-os/settings.yaml", &settings);
+    let units = r#"case "$*" in
+        *list-unit-files*) echo '[]' ;;
+        "--user list-units"*) echo '[{"unit":"a.service","load":"loaded","active":"failed"}]' ;;
+        *list-units*) echo '[]' ;;
+        "--user start"*) STARTS ;;
+    esac"#;
+    let units = units.replace("STARTS", starts);
+    bus.sandbox
+        .stand_in("systemctl", &format!("{AWAIT}\n{units}"));
+    let client = bus.client();
+    let told = Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    let rule = dbus::message::MatchRule::new_signal(NAME, "Changed").with_path(PATH);
+    let heard = move |(): (), _: &Connection, _: &dbus::Message| {
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    };
+    client.0.add_match(rule, heard).unwrap();
+
+    let mut screen = Screen::new(&bus, "services");
+    screen.shows("Failed");
+    screen.types("\r");
+    screen.shows("Start");
+    // A second Enter this soon would count as the first one held.
+    screen.types("l");
+    wait_until("the run", || bus.called("systemctl --user start"));
+    meanwhile(&bus, screen);
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_millis(500) {
+        client.0.process(Duration::from_millis(20)).unwrap();
+    }
+    assert!(!owned(&client));
+    told.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_run_of_the_interface_is_announced_with_the_connector_on_and_starts_no_service() {
+    for on in [true, false] {
+        let name = format!("announced-{on}");
+        let told = announced(&name, on, "exit 0", |_, screen| screen.shows("Done"));
+        assert_eq!(told, usize::from(on));
+    }
+}
+
+#[test]
+fn an_update_of_the_interface_is_announced_once_a_check_sees_it_and_at_its_end() {
+    let bus = Bus::new("announced-update", "await go");
+    bus.sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let client = bus.client();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    let rule = dbus::message::MatchRule::new_signal(NAME, "Changed").with_path(PATH);
+    let heard = move |(): (), _: &Connection, _: &dbus::Message| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    };
+    client.0.add_match(rule, heard).unwrap();
+    let times = |n: usize| {
+        wait_until("the signal", || {
+            client.0.process(Duration::from_millis(20)).unwrap();
+            told.load(std::sync::atomic::Ordering::Relaxed) == n
+        })
+    };
+    let lock = bus.sandbox.file("runtime/system-manager-upgrade.lock", "");
+    let lock = std::fs::File::open(lock).unwrap();
+    let mut screen = Screen::new(&bus, "upgrade");
+    screen.shows("Install now");
+    screen.types("\r");
+    screen.shows("Password");
+    screen.types("right\r");
+    times(1);
+    let free = rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive);
+    assert!(free.is_err(), "told before the run holds its lock");
+    let before = bus
+        .calls()
+        .iter()
+        .filter(|c| c.contains("checkupdates"))
+        .count();
+    let (status,): (PropMap,) = client.call("Check", ()).unwrap();
+    assert_eq!(status["running"].0.as_str(), Some("upgrade"));
+    assert!(!status.contains_key("updates"));
+    let after = bus
+        .calls()
+        .iter()
+        .filter(|c| c.contains("checkupdates"))
+        .count();
+    assert_eq!(before, after);
+    bus.go("go");
+    screen.shows("Done");
+    times(2);
+}
+
+#[test]
+fn a_run_the_interface_was_left_with_is_announced_at_its_end() {
+    let told = announced("left", true, "await go", |bus, mut screen| {
+        let pid = rustix::process::Pid::from_child(&screen.program);
+        rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
+        screen.shows("waiting for the run to end");
+        bus.go("go");
+        assert!(screen.program.wait().unwrap().success());
+    });
+    assert_eq!(told, 1);
+}
+
+/// No page is left to read what the run installed.
+#[test]
+fn the_end_of_a_run_the_interface_was_left_with_closes_the_notification_of_updates() {
+    for (checked, closes) in [("exit 2", true), ("echo 'foo 1 -> 2'", false)] {
+        announced("left-notified", false, "await go", |bus, mut screen| {
+            let sandbox = &bus.sandbox;
+            sandbox.stand_in("busctl", SERVER);
+            sandbox.stand_in("checkupdates", checked);
+            sandbox.file("home/.arch-os/state.yaml", STANDING);
+            let pid = rustix::process::Pid::from_child(&screen.program);
+            rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
+            screen.shows("waiting for the run to end");
+            let closed = || {
+                bus.calls()
+                    .iter()
+                    .any(|c| c.ends_with("CloseNotification u 7"))
+            };
+            assert!(!closed());
+            bus.go("go");
+            assert!(screen.program.wait().unwrap().success());
+            assert_eq!(closed(), closes, "{checked}");
+        });
+    }
+}
+
+#[test]
+fn the_update_page_offers_none_while_another_manager_updates() {
+    let bus = Bus::new("elsewhere", "exit 0");
+    bus.sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let lock = bus.sandbox.file("runtime/system-manager-upgrade.lock", "");
+    let lock = std::fs::File::open(lock).unwrap();
+    let hold = || rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let screen = Screen::new(&bus, "upgrade");
+    screen.shows("Install now");
+    // On the page that is open, and on the one opened meanwhile.
+    hold();
+    screen.shows("Another operation running");
+    let late = Screen::new(&bus, "upgrade");
+    late.shows("Another operation running");
+    for screen in [&screen, &late] {
+        let shown = screen.shown.lock().unwrap().screen().contents();
+        assert!(
+            !shown.contains("Install now") && !shown.contains("foo"),
+            "{shown}"
+        );
+    }
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock).unwrap();
+    screen.shows("Install now");
+    late.shows("Install now");
+}
+
+/// Its end shows only a moment after the program is gone, for its last output.
+#[test]
+fn a_run_that_ended_right_before_the_interface_is_announced() {
+    let starts = r#"echo $PPID >"${0%/bin/*}/operation""#;
+    let told = announced("ended", true, starts, |bus, mut screen| {
+        let noted = || std::fs::read_to_string(bus.sandbox.path("operation")).ok();
+        let operation = || noted()?.trim().parse::<u32>().ok();
+        wait_until("the operation", || operation().is_some());
+        ends(operation().unwrap());
+        let pid = rustix::process::Pid::from_child(&screen.program);
+        rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
+        assert!(screen.program.wait().unwrap().success());
+    });
+    assert_eq!(told, 1);
 }
 
 #[test]
@@ -618,6 +1040,38 @@ fn an_update_that_leaves_the_aur_to_its_review_is_done() {
 }
 
 #[test]
+fn an_update_without_the_review_asks_for_the_password_alone() {
+    let agree = "read -r -p ':: Proceed with installation? [Y/n] ' yes; [ \"$yes\" = y ]";
+    // What each prints behind the question, as its `ask` or `ContinueTask` does.
+    for (name, tag) in [("paru", "[y/N]: "), ("yay", "[y/N] ")] {
+        let bus = Bus::new(&format!("automatic-{name}"), &format!("{agree} || exit 1"));
+        let settings = format!("connector: true\naur-review: false\naur-helper: {name}");
+        bus.sandbox.file("home/.arch-os/settings.yaml", &settings);
+        bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
+        bus.sandbox.stand_in("pgrep", "exit 1");
+        let remove = format!("read -r -p ':: Remove make dependencies after install? {tag}' yes");
+        let update = format!("{remove}; echo \"removes $yes\"; {agree} && echo built");
+        helper(&bus.sandbox, name, &update, "exit 0", "exit 0");
+        let client = bus.client();
+        client.begin("upgrade run", &[]);
+        // The question answered with the password may still show at first.
+        let end = client.until(|run| {
+            let asked = run["question"]["kind"].as_str().unwrap_or("");
+            assert!(["password", ""].contains(&asked), "{name}: {run}");
+            ["done", "failed"].map(Value::from).contains(&run["state"])
+        });
+        assert_eq!(
+            (&end["state"], &end["headline"]),
+            (&json!("done"), &Value::Null)
+        );
+        let (output,): (Vec<String>,) = client.call("Output", ()).unwrap();
+        for line in ["removes n", "built"] {
+            assert!(output.iter().any(|said| said == line), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn a_check_says_why_the_updates_are_unknown() {
     let bus = Bus::new("unknown", "exit 0");
     bus.sandbox.stand_in("checkupdates", "exit 1");
@@ -627,6 +1081,25 @@ fn a_check_says_why_the_updates_are_unknown() {
         plain(&status["unknown"].0)["upgrade list"],
         "Update check failed\nMirrors unreachable."
     );
+}
+
+#[test]
+fn a_check_without_updates_closes_their_notification() {
+    let bus = Bus::new("withdrawn", "exit 0");
+    let sandbox = &bus.sandbox;
+    sandbox.stand_in("busctl", SERVER);
+    let closed = |updates: &str| {
+        sandbox.file("home/.arch-os/state.yaml", STANDING);
+        sandbox.stand_in("checkupdates", updates);
+        let (_,): (PropMap,) = bus.client().call("Check", ()).unwrap();
+        let state = std::fs::read_to_string(sandbox.path("home/.arch-os/state.yaml")).unwrap();
+        let close = |call: &String| call.contains("CloseNotification u 7");
+        (bus.calls().iter().any(close), !state.contains("bus1"))
+    };
+    assert_eq!(closed("echo 'foo 1 -> 2'"), (false, false));
+    // Out of reach is not up to date.
+    assert_eq!(closed("exit 1"), (false, false));
+    assert_eq!(closed("exit 2"), (true, true));
 }
 
 #[test]
@@ -647,6 +1120,85 @@ fn a_mirror_list_is_saved_as_the_client_sent_it() {
         .unwrap();
     let failed = client.until(|run| run["state"] == "failed");
     assert_eq!(failed["headline"], "Mirror list with other settings");
+}
+
+/// A service of the test in place of the portal, as the desktop has it.
+struct Portal(Client);
+
+impl Portal {
+    fn new(bus: &Bus) -> Portal {
+        let portal = bus.client();
+        let name = "org.freedesktop.portal.Desktop";
+        portal.0.request_name(name, false, false, true).unwrap();
+        Portal(portal)
+    }
+
+    /// The next hold of a logout it is asked for: by whom and why.
+    fn held(&self) -> Option<(String, String)> {
+        let next = || self.0.0.channel().blocking_pop_message(LONG / 20).unwrap();
+        while let Some(call) = next() {
+            if call.member().as_deref() == Some("Inhibit") {
+                let (_, what, options): (String, u32, PropMap) = call.read3().unwrap();
+                assert_eq!(what, 1, "no logout");
+                let why = options["reason"].0.as_str().unwrap().to_string();
+                return Some((call.sender().unwrap().to_string(), why));
+            }
+        }
+        None
+    }
+
+    /// Whether who asked is still on the bus, for which the portal keeps the hold.
+    fn keeps(&self, who: &str) -> bool {
+        let bus = "org.freedesktop.DBus";
+        let daemon = self.0.0.with_proxy(bus, "/org/freedesktop/DBus", LONG);
+        let there: (bool,) = daemon.method_call(bus, "NameHasOwner", (who,)).unwrap();
+        there.0
+    }
+}
+
+#[test]
+fn a_run_that_elevates_holds_a_logout_off_until_it_ends() {
+    let bus = Bus::new("logout", "await go");
+    bus.sandbox.file("stamp", "");
+    let portal = Portal::new(&bus);
+    let start = |also: &[(&str, &str)]| {
+        let op = as_program("packages remove foo");
+        let mut run = bus.sandbox.command(&op, &[RUN, also].concat(), "");
+        run.env("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        handed(&mut run, &bus.sandbox.dir);
+        run.stderr(Stdio::null()).spawn().unwrap()
+    };
+    // Whoever started it may be gone.
+    let mut run = start(&[]);
+    let (who, why) = portal.held().expect("a hold");
+    assert_eq!(why, "Test");
+    wait_until("the program", || bus.called("runs"));
+    assert!(portal.keeps(&who));
+    // Over SSH the logout of the desktop ends nothing.
+    let mut remote = start(&[("SSH_CONNECTION", "a 1 b 22")]);
+    assert_eq!(portal.held(), None);
+    bus.go("go");
+    assert!(run.wait().unwrap().success() && remote.wait().unwrap().success());
+    wait_until("the end of the hold", || !portal.keeps(&who));
+}
+
+#[test]
+fn a_run_of_the_connector_holds_a_logout_off_once() {
+    let bus = Bus::new("logout-once", "await go");
+    let portal = Portal::new(&bus);
+    let client = bus.client();
+    client.begin("packages remove", &["foo"]);
+    client.until(|run| run["state"] == "running");
+    // That of the password check is over.
+    let held: Vec<_> = std::iter::from_fn(|| portal.held()).collect();
+    let held: Vec<_> = held.iter().filter(|(who, _)| portal.keeps(who)).collect();
+    let [(who, why)] = held[..] else {
+        panic!("{held:?}");
+    };
+    assert_eq!(why, "Removing");
+    bus.go("go");
+    client.until(|run| run["state"] == "done");
+    wait_until("the end of the hold", || !portal.keeps(who));
 }
 
 #[test]
@@ -748,4 +1300,97 @@ fn calls_at_random_leave_the_run_alone() {
     assert_eq!(client.run()["state"], "running");
     bus.go("go");
     client.until(|run| run["state"] == "done");
+}
+
+const CLIENT: &str = "io.github.murkl.SystemManager1.Client";
+
+/// Where a click on the notification of an update leads, `update` to the run of the connector and
+/// `window` to the page. A client is there and the news are read, but for what `lay` changes.
+fn clicked(name: &str, action: &str, lay: impl FnOnce(&Bus, &Client)) -> &'static str {
+    let bus = Bus::new(&format!("button-{name}"), "exit 0");
+    let sandbox = &bus.sandbox;
+    let answered = format!("*notify-send*) echo 17 >&4; echo {action} ;;");
+    let passed = r#"*) shift; "$@" ;;"#;
+    sandbox.stand_in(
+        "timeout",
+        &format!("case \"$*\" in {answered} {passed} esac"),
+    );
+    sandbox.stand_in("notify-send", "exit 0");
+    sandbox.stand_in("busctl", SERVER);
+    sandbox.stand_in("systemd-run", "exit 0");
+    sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    helper(sandbox, "paru", "exit 0", "exit 0", "echo 'bar 1 -> 2'");
+    let feed = "<rss><item><link>https://archlinux.org/news/new/</link></item></rss>";
+    sandbox.stand_in("curl", &format!("echo '{feed}'"));
+    let read = "news-read:\n- https://archlinux.org/news/new/\n";
+    sandbox.file("home/.arch-os/state.yaml", read);
+    sandbox.file("runtime/display", "");
+    let client = bus.client();
+    client.0.request_name(CLIENT, false, false, false).unwrap();
+    lay(&bus, &client);
+    let env = [
+        ("DBUS_SESSION_BUS_ADDRESS", &*bus.address),
+        ("WAYLAND_DISPLAY", "display"),
+    ];
+    let mut notify = sandbox.command(&[PROGRAM.into(), "notify".into()], &env, "");
+    handed(&mut notify, &sandbox.dir);
+    let ended = notify.output().unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    let page = format!("systemd-run --user --collect --quiet -- {PROGRAM} upgrade");
+    let started = owned(&client) && client.run()["operation"] == "upgrade run";
+    match (started, bus.calls().contains(&page)) {
+        (true, false) => "update",
+        (false, true) => "window",
+        both => panic!("{name}: {both:?} {:?}", bus.calls()),
+    }
+}
+
+#[test]
+fn the_button_of_a_notification_updates_where_a_client_shows_the_run() {
+    assert_eq!(clicked("client", "open", |_, _| ()), "update");
+    assert_eq!(clicked("text", "default", |_, _| ()), "window");
+}
+
+#[test]
+fn the_button_of_a_notification_opens_the_window_where_the_connector_cannot_update() {
+    let without = clicked("alone", "open", |_, client| {
+        client.0.release_name(CLIENT).unwrap();
+    });
+    assert_eq!(without, "window");
+    let off = clicked("off", "open", |bus, _| {
+        bus.sandbox.file("home/.arch-os/settings.yaml", "");
+    });
+    assert_eq!(off, "window");
+    let busy = clicked("busy", "open", |_, client| {
+        client.start("repair run", &[]).unwrap();
+    });
+    assert_eq!(busy, "window");
+}
+
+#[test]
+fn the_button_of_a_notification_opens_the_window_where_something_is_to_be_read_first() {
+    let only_aur = |bus: &Bus| {
+        bus.sandbox.stand_in("checkupdates", "exit 2");
+    };
+    assert_eq!(clicked("review", "open", |bus, _| only_aur(bus)), "window");
+    let unreviewed = clicked("unreviewed", "open", |bus, _| {
+        only_aur(bus);
+        let settings = "connector: true\naur-review: false";
+        bus.sandbox.file("home/.arch-os/settings.yaml", settings);
+    });
+    assert_eq!(unreviewed, "update");
+    let unread = clicked("news", "open", |bus, _| {
+        bus.sandbox
+            .file("home/.arch-os/state.yaml", "news-read: []\n");
+    });
+    assert_eq!(unread, "window");
+    let unknown = clicked("no-news", "open", |bus, _| {
+        bus.sandbox.stand_in("curl", "exit 22");
+    });
+    assert_eq!(unknown, "window");
+    let slow = clicked("slow-news", "open", |bus, _| {
+        bus.sandbox
+            .stand_in("curl", "/usr/bin/sleep 8; echo '<rss></rss>'");
+    });
+    assert_eq!(slow, "window");
 }

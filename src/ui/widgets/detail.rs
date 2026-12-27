@@ -2,7 +2,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style as Cell;
+use ratatui::style::{Color, Style as Cell};
 
 use super::list::{Lead, List, Row, draw_row};
 use crate::i18n::t;
@@ -31,8 +31,12 @@ pub enum Block {
     Row(Lead, Vec<(String, Tone)>, Vec<(String, Tone)>),
     /// Text beside the lead column, wrapped under itself.
     Note(Lead, String, Tone),
-    /// A field beside the lead column, its value wrapped under itself.
-    Fact(Lead, String, String),
+    /// A text in the middle, bold or not.
+    Centered(String, Tone, bool),
+    /// Lines in the middle, each in a colour of its own.
+    Picture(Vec<(String, Color)>),
+    /// Groups of names and values on both sides of an axis, a blank line between the groups.
+    Card(Vec<Vec<(String, String)>>),
     Blank,
 }
 
@@ -217,6 +221,13 @@ impl Detail {
         let head_height = head.len().min(body_height);
         let rest_height = body_height - head_height;
         self.page = rest_height.saturating_sub(1);
+        let rest = Rect::new(
+            area.x,
+            area.y + head_height as u16,
+            area.width,
+            rest_height as u16,
+        );
+        self.scroll = ctx.dragged(rest).unwrap_or(self.scroll);
         self.scroll = self.scroll.min(lines.len().saturating_sub(rest_height));
         self.overflow = lines.len() > rest_height;
         let column = head
@@ -237,6 +248,9 @@ impl Detail {
                         x = put(buf, x, y, text, area.right().saturating_sub(x), style);
                     }
                 }
+                Line::Picture(line, color) => {
+                    put(buf, area.x, y, line, area.width, s.base().fg(*color));
+                }
                 Line::Row(lead, label, detail) => {
                     fn styled<'a>(pieces: &'a [(String, Tone)], s: &Style) -> Vec<(&'a str, Cell)> {
                         pieces
@@ -256,12 +270,6 @@ impl Detail {
                 }
             }
         }
-        let rest = Rect::new(
-            area.x,
-            area.y + head_height as u16,
-            area.width,
-            rest_height as u16,
-        );
         scrollbar(buf, rest, lines.len(), self.scroll, ctx);
         if !self.acts.is_empty() {
             let rows = (self.acts.len() as u16).min(area.height);
@@ -276,6 +284,7 @@ impl Detail {
 
 enum Line {
     Spans(Vec<Span>),
+    Picture(String, Color),
     Row(Lead, Vec<(String, Tone)>, Vec<(String, Tone)>),
 }
 
@@ -316,7 +325,7 @@ fn rendered<'a>(
 fn label_width(body: &[Block], w: usize) -> usize {
     body.iter()
         .filter_map(|b| match b {
-            Block::Field(l, ..) | Block::Fact(_, l, _) => Some(width(l)),
+            Block::Field(l, ..) => Some(width(l)),
             _ => None,
         })
         .max()
@@ -337,14 +346,17 @@ fn render_part(body: &[Block], w: usize, glyphs: &Glyphs, label_width: usize) ->
                     },
                 ))
             }
-            Block::Fact(lead, label, value) => {
-                let lines = field(label, value, w.saturating_sub(3), label_width, mark);
-                for (i, (head, line)) in lines.into_iter().enumerate() {
-                    let lead = if i == 0 { *lead } else { Lead::None };
-                    let label = vec![(head, Tone::Muted), (line, Tone::Normal)];
-                    out.push(Line::Row(lead, label, Vec::new()));
-                }
-            }
+            Block::Centered(text, tone, bold) => out.extend(
+                wrap(text, w)
+                    .into_iter()
+                    .map(|l| Line::Spans(vec![(centered(&l, w), *tone, *bold)])),
+            ),
+            Block::Picture(lines) => out.extend(
+                lines
+                    .iter()
+                    .map(|(l, color)| Line::Picture(centered(l, w), *color)),
+            ),
+            Block::Card(groups) => out.extend(card(groups, w, mark)),
             Block::Text(text, tone) => out.extend(
                 wrap(text, w)
                     .into_iter()
@@ -384,6 +396,44 @@ fn render_part(body: &[Block], w: usize, glyphs: &Glyphs, label_width: usize) ->
             }
             Block::Blank => out.push(Line::Spans(Vec::new())),
         }
+    }
+    out
+}
+
+fn centered(line: &str, w: usize) -> String {
+    " ".repeat(w.saturating_sub(width(line)) / 2) + line
+}
+
+/// Columns between the name and the value of a card.
+const AXIS: usize = 3;
+
+/// A card's lines, as a whole in the middle of the given width: the names end at the axis, the
+/// values begin behind it. Where the widest of both do not fit side by side, the names stand on
+/// the left and the values wrap.
+fn card(groups: &[Vec<(String, String)>], w: usize, mark: &str) -> Vec<Line> {
+    let rows = || groups.iter().flatten();
+    let label = rows().map(|(l, _)| width(l)).max().unwrap_or(0);
+    let value = rows().map(|(_, v)| width(v)).max().unwrap_or(0);
+    let free = w.checked_sub(label + AXIS + value);
+    let axis = free.map(|free| free / 2 + label);
+    let row = |(name, text): &(String, String)| match axis {
+        Some(axis) => {
+            let indent = " ".repeat(axis - width(name));
+            vec![(format!("{indent}{name}{}", " ".repeat(AXIS)), text.clone())]
+        }
+        None => field(name, text, w, label, mark),
+    };
+    let mut out = Vec::new();
+    for group in groups {
+        if !out.is_empty() {
+            out.push(Line::Spans(Vec::new()));
+        }
+        out.extend(group.iter().flat_map(row).map(|(head, line)| {
+            Line::Spans(vec![
+                (head, Tone::Muted, false),
+                (line, Tone::Normal, false),
+            ])
+        }));
     }
     out
 }
@@ -471,14 +521,14 @@ pub fn failure(f: &Failure) -> Vec<Block> {
         ));
     }
     b.push(Block::Blank);
-    b.push(Block::Text(
-        crate::i18n::tf(
-            "Log: {path}",
-            &[("path", &crate::paths::shown(&crate::paths::log()))],
-        ),
-        Tone::Muted,
-    ));
+    b.push(Block::Text(logged(), Tone::Muted));
     b
+}
+
+/// Where the log has the rest of a failure.
+pub fn logged() -> String {
+    let path = crate::paths::shown(&crate::paths::log());
+    crate::i18n::tf("Log: {path}", &[("path", &path)])
 }
 
 /// The action that reads the page's value, which `op` reads, anew, off while something loads.
@@ -528,7 +578,7 @@ pub fn loaded<'a, T>(
 mod tests {
     use super::*;
     use crate::ui::style::UNICODE;
-    use crate::ui::theme::{DEFAULT, Theme};
+    use crate::ui::theme::{AUTO, Theme};
 
     /// The cells a screen line fills on a grid wider than any page.
     fn cells(line: &[Span]) -> usize {
@@ -558,7 +608,9 @@ mod tests {
                 Span::default(),
                 vec![(file.into(), Tone::Normal, false)],
             )]),
-            Block::Fact(Lead::Bullet, "Fact".into(), text.into()),
+            Block::Centered(text.into(), Tone::Normal, true),
+            Block::Card(vec![vec![("Fact".into(), text.into())]]),
+            Block::Picture(vec![("▄█▄".into(), Color::Red)]),
             Block::Note(Lead::Icon(icon::DONE, Tone::Ok), text.into(), Tone::Normal),
         ];
         let mut detail = Detail::default();
@@ -581,7 +633,7 @@ mod tests {
     #[test]
     fn kept_lines_follow_the_body_the_width_the_head_and_the_theme() {
         let mut ctx = Ctx::detached();
-        let other = |theme: &&Theme| theme.id != DEFAULT;
+        let other = |theme: &&Theme| theme.id != AUTO;
         let other = ctx.themes.iter().find(other).unwrap();
         let colours = Style::new(&other.colors, false);
         let console = Style::new(&other.colors, true);
@@ -628,6 +680,56 @@ mod tests {
         let shown = drawn(&mut kept, 40, &ctx);
         let text: String = shown.content().iter().map(|cell| cell.symbol()).collect();
         assert!(text.contains("kept"), "{text}");
+    }
+
+    /// The names of a card end in one column and the values begin in one, wherever both fit.
+    #[test]
+    fn a_card_stands_around_its_axis_or_on_the_left() {
+        let group = |rows: &[(&str, &str)]| {
+            let row = |(name, value): &(&str, &str)| (name.to_string(), value.to_string());
+            rows.iter().map(row).collect::<Vec<_>>()
+        };
+        let path = "~/.arch-os/logs/system-manager.log";
+        let groups = [
+            group(&[
+                ("Desktop", "GNOME 51.2 · Wayland"),
+                ("Kernel", "7.3.11-zen1-2-zen"),
+                ("Pacman", "7.1.0.r9.g54d9411-4"),
+                ("Gestartet", "2026-12-27 00:28"),
+            ]),
+            group(&[
+                ("Einstellungen", "~/.arch-os/settings.yaml"),
+                ("Themes", "~/.arch-os/themes"),
+                ("Protokoll", path),
+            ]),
+            group(&[("Befehle", "system-manager --help")]),
+        ];
+        let lines = |w| {
+            let spans = |line| match line {
+                Line::Spans(spans) => spans,
+                _ => panic!("no spans"),
+            };
+            let lines = card(&groups, w, "…").into_iter().map(spans);
+            lines.collect::<Vec<Vec<Span>>>()
+        };
+        for w in 50..=100 {
+            let lines = lines(w);
+            assert_eq!(lines.len(), 10);
+            let filled = || lines.iter().filter(|line| !line.is_empty());
+            let axis = width(&filled().next().unwrap()[0].0);
+            assert!(filled().all(|line| width(&line[0].0) == axis && line[0].0.ends_with("   ")));
+            let left = |line: &Vec<Span>| line[0].0.len() - line[0].0.trim_start().len();
+            let left = filled().map(left).min().unwrap();
+            let right = w - filled().map(|line| cells(line)).max().unwrap();
+            assert!(right - left <= 1, "{left} {right} at {w}");
+        }
+        for w in 30..50 {
+            let rows = texts(&lines(w));
+            assert!(rows[0].starts_with("Desktop  "), "{rows:?}");
+            assert!(rows.iter().all(|row| width(row) <= w), "{rows:?}");
+            let shown = rows.concat().replace(' ', "");
+            assert!(shown.contains(path), "{rows:?}");
+        }
     }
 
     #[test]
