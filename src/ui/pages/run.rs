@@ -306,6 +306,7 @@ impl Page for PasswordPage {
                 // The sudo that refused the one before takes the next.
                 if let Some(run) = &mut self.auth {
                     run.answer(&password);
+                    run::sudo::wipe(password);
                     return Flow::Stay;
                 }
                 // Held for the run, which hands it to sudo through a socket.
@@ -948,10 +949,11 @@ impl Page for RunPage {
             }
             return Flow::Stay;
         }
-        if let Some(text) = self.question.key(key)
+        if let Picked::Open(text) = self.question.key(key)
             && let Some(run) = self.run.as_mut()
         {
             run.answer(&text);
+            run::sudo::wipe(text);
             // The next key answers the next question, never this one again.
             self.question.set(self.prompt().cloned());
         }
@@ -981,6 +983,10 @@ impl Page for RunPage {
             }
             _ => false,
         }
+    }
+
+    fn unannounced(&self) -> bool {
+        self.run.is_some() && self.outcome.is_none()
     }
 
     /// What the run answers by itself is still answered. A question for the person stops it, as

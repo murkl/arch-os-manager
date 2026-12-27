@@ -477,13 +477,18 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
             "systemd-inhibit --list",
             "sudo pacman -Syu",
             "pgrep -x makepkg",
-            "paru --skipreview -Sua",
+            "paru --skipreview --noupgrademenu -Sua",
             "pins none",
             "flatpak update --assumeyes --noninteractive"
         ]
     );
     assert_eq!((all.code, &*all.out), (Some(0), ""));
-    let calls = [REPO, BUILDING, "paru --skipreview -Sua", APPS];
+    let calls = [
+        REPO,
+        BUILDING,
+        "paru --skipreview --noupgrademenu -Sua",
+        APPS,
+    ];
     assert_eq!(all.calls[1..4], calls[..3]);
     assert_eq!(all.calls[4..], ["pins none", APPS]);
     assert_eq!(all.events, noted(&calls));
@@ -536,12 +541,12 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
             "systemd-inhibit --list",
             "sudo pacman -Syu",
             "pgrep -x makepkg",
-            "paru --skipreview -S -- aur/foo aur/core/bar",
+            "paru --skipreview --noupgrademenu -S -- aur/foo aur/core/bar",
             "pins none",
             "flatpak update --assumeyes --noninteractive"
         ]
     );
-    let sync = "paru --skipreview -S -- aur/foo aur/core/bar";
+    let sync = "paru --skipreview --noupgrademenu -S -- aur/foo aur/core/bar";
     assert_eq!(named.code, Some(0));
     assert_eq!(named.events, noted(&[REPO, BUILDING, sync, APPS]));
     assert_eq!(named.calls[4], "pins none");
@@ -573,6 +578,10 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
         ]
     );
 
+    let yay = sandbox.op("upgrade run", &[&asking[..2], &[("aur", "yay")]].concat());
+    let asks = "yay --answerclean None --answerdiff None --answeredit None -Sua";
+    assert_eq!((yay.code, &*yay.calls[3]), (Some(0), asks));
+
     // What the repositories or Flatpak fail at fails the update.
     sandbox.stand_in("flatpak", "exit 4");
     let apps = sandbox.op("upgrade run", &env);
@@ -584,7 +593,7 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
             "cmd\tsudo pacman -Syu",
             "cmd\tpgrep -x makepkg",
             "step\taur",
-            "cmd\tparu --skipreview -Sua",
+            "cmd\tparu --skipreview --noupgrademenu -Sua",
             "step\tflatpak",
             "cmd\tflatpak update --assumeyes --noninteractive",
             "fail\t4"
@@ -596,7 +605,7 @@ fn an_update_goes_through_the_repositories_the_aur_and_flatpak() {
             "systemd-inhibit --list",
             "sudo pacman -Syu",
             "pgrep -x makepkg",
-            "paru --skipreview -Sua",
+            "paru --skipreview --noupgrademenu -Sua",
             "pins none",
             "flatpak update --assumeyes --noninteractive"
         ]
@@ -729,7 +738,7 @@ fn an_update_builds_nothing_beside_another_build() {
             "systemd-inhibit --list",
             "sudo pacman -Syu",
             "pgrep -x makepkg",
-            "paru --skipreview -Sua",
+            "paru --skipreview --noupgrademenu -Sua",
             "flatpak update --assumeyes --noninteractive",
             "paru --version",
             "paru -Qua"
@@ -745,7 +754,7 @@ fn a_failed_aur_update_ends_by_what_it_left() {
     sandbox.stand_in("pgrep", "exit 1");
     sandbox.stand_in("flatpak", "exit 0");
     let env = updating();
-    let sync = "paru --skipreview -Sua";
+    let sync = "paru --skipreview --noupgrademenu -Sua";
     let (version, pending) = ("paru --version", "paru -Qua");
     let update = |version: &str, pending: &str| {
         helper(&sandbox, "paru", "echo building; exit 5", version, pending);
@@ -828,7 +837,7 @@ fn a_failed_aur_update_ends_by_what_it_left() {
             "systemd-inhibit --list",
             "sudo pacman -Syu",
             "pgrep -x makepkg",
-            "paru --skipreview -S -- aur/foo",
+            "paru --skipreview --noupgrademenu -S -- aur/foo",
             "flatpak update --assumeyes --noninteractive",
             "paru --version",
             "paru -Qua"
@@ -840,7 +849,7 @@ fn a_failed_aur_update_ends_by_what_it_left() {
         noted(&[
             REPO,
             BUILDING,
-            "paru --skipreview -S -- aur/foo",
+            "paru --skipreview --noupgrademenu -S -- aur/foo",
             APPS,
             version,
             pending
@@ -916,7 +925,7 @@ fn an_update_builds_no_package_named_without_its_review() {
     };
     let sync = |packages: &str| {
         format!(
-            "paru --skipreview --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- {packages}"
+            "paru --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- {packages}"
         )
     };
 

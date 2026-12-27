@@ -27,6 +27,8 @@ pub struct FollowPage {
     question: Question,
     /// The question answered last, over for this page before the service says so.
     answered: Option<u32>,
+    /// Whether that answer arrived, once it is known.
+    answering: Option<Task<bool>>,
     /// The question whether to stop the run, while it is asked.
     cancel: Option<NoYes>,
     details: bool,
@@ -43,6 +45,7 @@ impl FollowPage {
             run,
             question: Question::default(),
             answered: None,
+            answering: None,
             cancel: None,
             details: false,
             output: Vec::new(),
@@ -107,10 +110,22 @@ impl FollowPage {
         };
         self.answered = Some(id);
         self.question.set(None);
-        serial(move || match secret {
+        self.answering = Some(Task::serial(move || match secret {
             true => client::password(id, text),
             false => client::answer(id, &text),
-        });
+        }));
+    }
+
+    /// Asks again where the answer did not arrive.
+    fn look(&mut self) {
+        let Some(arrived) = self.answering.as_mut().and_then(Task::take) else {
+            return;
+        };
+        self.answering = None;
+        if !arrived {
+            self.answered = None;
+            self.question.set(self.prompt());
+        }
     }
 
     fn settled(&self) -> bool {
@@ -282,15 +297,11 @@ impl Page for FollowPage {
             Key::Tab => self.details = !self.details,
             Key::Ctrl('c') if self.run.state == State::Stopping => return Flow::Ignored,
             Key::Ctrl('c') => self.cancel = Some(NoYes::default()),
-            Key::Esc => return Flow::Pop,
-            // The answers by choice leave these to the page.
-            Key::Backspace | Key::Char('q') if !self.typing() => return Flow::Ignored,
-            _ if self.open().is_some() => {
-                if let Some(text) = self.question.key(key) {
-                    self.answer(text);
-                }
-            }
-            _ => return Flow::Ignored,
+            _ => match self.question.key(key) {
+                Picked::Open(text) => self.answer(text),
+                Picked::Used => {}
+                Picked::Ignored => return Flow::Ignored,
+            },
         }
         Flow::Stay
     }
@@ -317,6 +328,7 @@ impl Page for FollowPage {
             _ if self.ended.is_none() => return Flow::Pop,
             _ => {}
         }
+        self.look();
         self.listen(ctx);
         Flow::Stay
     }
@@ -383,7 +395,7 @@ mod tests {
         for text in ["Official packages", "Installing", "3 of 12 done", "foo"] {
             assert!(shown.contains(text), "{text}: {shown}");
         }
-        assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Pop));
+        assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Ignored));
         assert!(page.cancel.is_none());
         // The window closes at once, only ctrl+c is about the run.
         assert!(matches!(page.close(&mut ctx), Flow::Quit));
@@ -418,10 +430,21 @@ mod tests {
         let choice = json!({"question": {"id": 3, "kind": "choice", "text": "Which?",
             "default": "2", "options": [{"value": "1", "label": "jre"}, {"value": "2", "label": "jdk"}]}});
         assert!(goes_on(&mut page, &mut ctx, choice).contains("jdk"));
-        for key in [Key::Char('q'), Key::Backspace] {
-            assert!(matches!(page.key(key, &mut ctx), Flow::Ignored));
+        for key in ['q', 'h']
+            .map(Key::Char)
+            .into_iter()
+            .chain([Key::Backspace])
+        {
+            assert!(matches!(page.key(key, &mut ctx), Flow::Ignored), "{key:?}");
         }
-        assert_eq!(page.question.key(Key::Enter).as_deref(), Some("2"));
+        assert_eq!(page.question.key(Key::Enter), Picked::Open("2".into()));
+        // Between the buttons it chooses, and does not leave.
+        let confirm = json!({"question": {"id": 4, "kind": "confirm", "text": "Import it?",
+            "default": "y"}});
+        goes_on(&mut page, &mut ctx, confirm);
+        assert!(matches!(page.key(Key::Char('h'), &mut ctx), Flow::Stay));
+        assert!(matches!(page.key(Key::Backspace, &mut ctx), Flow::Ignored));
+        assert_eq!(page.question.key(Key::Enter), Picked::Open("n".into()));
     }
 
     #[test]

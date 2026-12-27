@@ -400,6 +400,10 @@ pub trait Page {
     }
     /// The interface is gone and a run still lives: what the page does without the person.
     fn unattended(&mut self) {}
+    /// Holds a run whose end other programs were not told of.
+    fn unannounced(&self) -> bool {
+        false
+    }
     /// A text box has the keys, so letters are typed rather than read as commands.
     fn typing(&self) -> bool {
         false

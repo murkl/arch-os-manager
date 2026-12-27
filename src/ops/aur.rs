@@ -186,8 +186,10 @@ pub fn unreviewed(cx: &Cx) -> bool {
 /// A program that builds what the AUR has.
 pub struct Helper {
     pub name: &'static str,
-    /// What spares its own review, and the question what to leave out.
+    /// What spares its own review.
     spared: &'static [&'static str],
+    /// What spares its menu of updates to leave out, unless it may ask.
+    menu: &'static [&'static str],
     /// What makes it load anew.
     reload: &'static str,
     /// Where it builds, below the cache folder.
@@ -199,6 +201,7 @@ pub const HELPERS: [Helper; 2] = [
     Helper {
         name: "paru",
         spared: &["--skipreview"],
+        menu: &["--noupgrademenu"],
         reload: "--redownload=all",
         builds: "/paru/clone",
     },
@@ -211,9 +214,8 @@ pub const HELPERS: [Helper; 2] = [
             "None",
             "--answeredit",
             "None",
-            "--answerupgrade",
-            "None",
         ],
+        menu: &["--answerupgrade", "None"],
         reload: "--redownloadall",
         builds: "/yay",
     },
@@ -229,7 +231,8 @@ pub fn helper_names() -> [&'static str; HELPERS.len()] {
 #[track_caller]
 pub fn sync<'a, S: AsRef<OsStr>>(cx: &'a Cx, args: impl IntoIterator<Item = S>) -> Result<Cmd<'a>> {
     let known = HELPERS.iter().find(|helper| helper.name == cx.given.aur);
-    let spared = known.map_or(&[][..], |helper| helper.spared);
+    let flags = |helper: &'static Helper| [helper.spared, cx.unasked(helper.menu)].concat();
+    let spared = known.map(flags).unwrap_or_default();
     let mut options: Vec<OsString> = spared.iter().map(OsString::from).collect();
     if let Some(work) = &cx.pinned {
         let unknown = "builds no review";

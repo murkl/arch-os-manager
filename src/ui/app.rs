@@ -21,8 +21,6 @@ pub struct App {
     next: PageId,
     pub ctx: Ctx,
     quit: bool,
-    /// A thread listens for the run of the connector.
-    follows: bool,
 }
 
 /// The pages over the start page: one asked for, as the update from the tray, at once and
@@ -63,12 +61,12 @@ impl App {
             console,
         );
         sample(tx, wake);
+        listen(ctx.sender());
         let mut app = App {
             pages: Vec::new(),
             next: 0,
             ctx,
             quit: false,
-            follows: false,
         };
         app.push(Box::new(pages::home::HomePage::new()));
         for page in opening(start, &mut app.ctx) {
@@ -81,26 +79,9 @@ impl App {
     /// starts hold the first frame back.
     pub fn start(&mut self) {
         self.reload(Reading::ALL);
-        self.follow();
     }
 
-    /// Listens for the run of the connector from the first moment that is on.
-    fn follow(&mut self) {
-        if self.follows || self.ctx.settings.connector != Some(true) {
-            return;
-        }
-        self.follows = true;
-        let send = self.ctx.sender();
-        std::thread::spawn(move || {
-            if let Err(e) = client::follow(|run| send(Msg::Followed(run))) {
-                crate::warn!("the run of the connector is not shown: {e}");
-                send(Msg::Followed(None));
-            }
-        });
-    }
-
-    /// Takes how the run of the connector stands, and reads anew what one that ended changed. Once
-    /// the connector is off its run still goes on, so it still counts.
+    /// Takes how the run of the connector stands, and reads anew what one that ended changed.
     fn followed(&mut self, run: Option<client::Run>) {
         let going = |run: &Option<client::Run>| run.as_ref().filter(|r| r.going()).map(|r| r.id);
         let next = going(&run);
@@ -124,17 +105,16 @@ impl App {
     /// Stays with a run the interface left, through a closed terminal or by choice, until it
     /// ends: its events still reach its page, which goes on without the person.
     pub fn attend(&mut self, rx: &std::sync::mpsc::Receiver<Msg>) {
-        if !run::running() {
-            return;
-        }
-        crate::info!("waiting for the run to end");
-        // Written without a panic where the terminal is gone.
-        if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr(),
-                "system-manager: waiting for the run to end"
-            );
+        if run::running() {
+            crate::info!("waiting for the run to end");
+            // Written without a panic where the terminal is gone.
+            if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "system-manager: waiting for the run to end"
+                );
+            }
         }
         while run::running() {
             if let Ok(msg @ Msg::Run(..)) = rx.recv_timeout(crate::ui::BEAT) {
@@ -144,7 +124,10 @@ impl App {
                 page.unattended();
             }
         }
-        self.ctx.announce();
+        // Also of a run that ended before its page came to tell of it.
+        if self.pages.iter().any(|(_, page)| page.unannounced()) {
+            self.ctx.announce();
+        }
     }
 
     /// When the driver wakes for a tick: on the next beat of what moves, the header's spinner
@@ -469,10 +452,7 @@ impl App {
             Fresh::Cleanup(r) => s.cleanup = Loaded::from(r),
             Fresh::Mirrors(r) => s.mirrors = Loaded::from(r),
             Fresh::Firmware(r) => s.firmware = Loaded::from(r),
-            Fresh::Saved(Ok(())) => {
-                self.ctx.settings_unsaved = None;
-                self.follow();
-            }
+            Fresh::Saved(Ok(())) => self.ctx.settings_unsaved = None,
             Fresh::Saved(Err(e)) => {
                 crate::error!("settings not saved: {e}");
                 self.ctx.settings_unsaved = Some(e);
@@ -517,6 +497,16 @@ fn sample(tx: SyncSender<Msg>, wake: Arc<dyn Fn() + Send + Sync>) {
                 return;
             }
             wake();
+        }
+    });
+}
+
+/// Listens for the run of the connector, also while that is off: a run begun before goes on.
+fn listen(send: impl Fn(Msg) -> bool + Send + 'static) {
+    std::thread::spawn(move || {
+        if let Err(e) = client::follow(|run| send(Msg::Followed(run))) {
+            crate::warn!("the run of the connector is not shown: {e}");
+            send(Msg::Followed(None));
         }
     });
 }
@@ -583,7 +573,6 @@ mod tests {
             next: 0,
             ctx: Ctx::detached(),
             quit: false,
-            follows: false,
         }
     }
 
@@ -691,5 +680,20 @@ mod tests {
         app.handle(run("running"));
         app.handle(Msg::Followed(None));
         assert_eq!(app.ctx.generation, 2);
+    }
+
+    #[test]
+    fn closing_the_window_leaves_a_followed_run_without_a_question() {
+        let run = serde_json::json!({
+            "id": 7, "operation": "upgrade run", "title": "x", "state": "running",
+        });
+        let run = client::crossed(run).unwrap();
+        for (msg, quits) in [(Msg::Key(Key::Ctrl('c')), false), (Msg::Close, true)] {
+            let mut app = app();
+            app.push(Box::new(pages::home::HomePage::new()));
+            app.push(Box::new(pages::follow::FollowPage::new(run.clone())));
+            app.handle(msg);
+            assert_eq!(app.done(), quits);
+        }
     }
 }

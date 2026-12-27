@@ -26,6 +26,8 @@ pub const NAME: &str = "io.github.murkl.SystemManager1";
 const PATH: &str = "/io/github/murkl/SystemManager1";
 /// The signal of the interface that a run of its own ended.
 const CHANGED: &str = "Changed";
+/// The error for a run or a question that is over, below the name.
+const STALE: &str = "Error.Stale";
 /// How often a run is looked at, and told at most.
 const BEAT: Duration = Duration::from_millis(200);
 /// How often a signal to end is looked for while nothing is going on.
@@ -117,7 +119,7 @@ fn disabled() -> MethodErr {
 
 /// The run or the question is over.
 fn stale(what: impl std::fmt::Display) -> MethodErr {
-    error(format!("{NAME}.Error.Stale"), what)
+    error(format!("{NAME}.{STALE}"), what)
 }
 
 fn invalid(why: impl std::fmt::Display) -> MethodErr {

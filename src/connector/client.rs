@@ -10,7 +10,7 @@ use dbus::blocking::Connection;
 use dbus::{Error, Message};
 use serde::Deserialize;
 
-use super::{CHANGED, NAME, PATH, unwrapped};
+use super::{CHANGED, NAME, PATH, STALE, unwrapped};
 use crate::ops::{self, Op};
 use crate::run::sudo;
 
@@ -174,31 +174,31 @@ fn call(method: &str, args: impl AppendAll) -> Result<Message, Error> {
     ask(&Connection::new_session()?, NAME, method, args)
 }
 
-/// What another client was faster with is no failure, the run goes on from there.
-fn told(method: &str, answer: Result<Message, Error>) {
-    if let Err(e) = answer {
-        crate::warn!("connector: {method}: {e}");
-    }
+/// Whether the question or the run is over by the call. What another client was faster with is
+/// no failure, the run goes on from there.
+fn told(method: &str, answer: Result<(), Error>) -> bool {
+    let Err(e) = answer else {
+        return true;
+    };
+    crate::warn!("connector: {method}: {e}");
+    e.name() == Some(&format!("{NAME}.{STALE}"))
 }
 
-pub fn answer(question: u32, text: &str) {
-    told("Answer", call("Answer", (question, text)));
+pub fn answer(question: u32, text: &str) -> bool {
+    told("Answer", call("Answer", (question, text)).map(drop))
 }
 
 pub fn stop(run: u32) {
-    told("Stop", call("Stop", (run,)));
+    told("Stop", call("Stop", (run,)).map(drop));
 }
 
-pub fn password(question: u32, text: String) {
-    sudo::guard();
-    let answer = call("Password", (question,));
-    if let Ok(socket) = answer.as_ref().map(Message::read1::<OwnedFd>)
-        && let Err(e) = send(socket, &text)
-    {
-        crate::warn!("password not handed on: {e}");
-    }
+pub fn password(question: u32, text: String) -> bool {
+    let socket = call("Password", (question,));
+    let sent = socket.and_then(|answer| {
+        send(answer.read1::<OwnedFd>(), &text).map_err(|e| Error::new_failed(&e))
+    });
     sudo::wipe(text);
-    told("Password", answer);
+    told("Password", sent)
 }
 
 fn send(socket: Result<OwnedFd, TypeMismatchError>, text: &str) -> Result<(), String> {

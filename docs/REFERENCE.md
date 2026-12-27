@@ -67,7 +67,7 @@ A run shows its step and pacman's progress, `tab` the running command and its te
 | Text input of a helper | Text box, empty keeps the default |
 | sudo | Password |
 
-Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. A run that elevates holds off shutdown and sleep, except over SSH. A closed terminal does not stop it, a question only the person can answer then does.
+Any other prompt opens the details. `output: verbose` shows runs in the terminal only, every prompt typed, the upgrade menu of an AUR helper included. pacman's own confirmation is asked before the run, conflicts, replacements and keys always. Build dependencies an AUR helper would ask about stay, **Clean up** offers them. A run that elevates holds off shutdown and sleep, except over SSH. A closed terminal does not stop it, a question only the person can answer then does.
 
 ## After a Run
 
@@ -109,7 +109,7 @@ An update runs the repositories, the AUR, then Flatpak.
 | Script not a UTF-8 text file, or a link | Build refused for a PKGBUILD, `.install` or `.sh` file |
 | Update with a refused package | Left out with the packages that need it |
 | None of the packages in the AUR | Build refused |
-| Update started by another program through the connector | Shown in its place with progress, questions and output, `esc` leaves it running, `ctrl+c` stops it |
+| Update started by another program through the connector | Shown in its place, also once the connector is off, with progress, questions and output, `esc` leaves it running, `ctrl+c` stops it |
 | AUR review off | Built without showing the files, also in an update another program starts |
 | After the review | Built at the commit shown, a package not shown is refused |
 | AUR package not readable | Repositories and Flatpak can still be updated |

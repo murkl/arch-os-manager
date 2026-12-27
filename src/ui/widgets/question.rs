@@ -36,7 +36,9 @@ impl Question {
     /// Takes the question that is open, and starts its answer where it is a new one.
     pub fn set(&mut self, prompt: Option<Prompt>) {
         if prompt != self.prompt {
-            self.input.text.clear();
+            self.input.clear();
+            // The first letter may come before a draw, and is guarded all the same.
+            self.input.masked = prompt == Some(Prompt::Password);
             self.empty = false;
             if let Some(Prompt::YesNo { yes, .. }) = prompt {
                 self.yes_no = NoYes::on(yes);
@@ -58,34 +60,36 @@ impl Question {
         }
     }
 
-    /// The answer, once the key gives it.
-    pub fn key(&mut self, key: Key) -> Option<String> {
-        let answer = match self.prompt.as_ref()? {
-            prompt @ (Prompt::Password | Prompt::Text { .. }) => {
+    /// Opens the answer, once the key gives it.
+    pub fn key(&mut self, key: Key) -> Picked<String> {
+        let picked = match &self.prompt {
+            None => Picked::Ignored,
+            Some(prompt @ (Prompt::Password | Prompt::Text { .. })) => {
                 if key != Key::Enter {
-                    if self.input.key(key) {
-                        self.empty = false;
+                    if !self.input.key(key) {
+                        return Picked::Ignored;
                     }
-                    return None;
+                    self.empty = false;
+                    return Picked::Used;
                 }
                 if *prompt == Prompt::Password && self.input.text.is_empty() {
                     self.empty = true;
-                    return None;
+                    return Picked::Used;
                 }
-                self.input.take()
+                Picked::Open(self.input.take())
             }
-            Prompt::YesNo { .. } => match self.yes_no.key(key) {
-                Picked::Open(yes) => if yes { "y" } else { "n" }.to_string(),
-                _ => return None,
+            Some(Prompt::YesNo { .. }) => match self.yes_no.key(key) {
+                Picked::Open(yes) => Picked::Open(if yes { "y" } else { "n" }.to_string()),
+                Picked::Used => Picked::Used,
+                Picked::Ignored => Picked::Ignored,
             },
-            Prompt::Choice { .. } => match self.choices.key(key) {
-                Picked::Open(id) => id,
-                _ => return None,
-            },
+            Some(Prompt::Choice { .. }) => self.choices.key(key),
         };
-        // The same rows may ask anew, from their own default.
-        self.choices = List::default();
-        Some(answer)
+        if let Picked::Open(_) = picked {
+            // The same rows may ask anew, from their own default.
+            self.choices = List::default();
+        }
+        picked
     }
 
     pub fn hints(&self) -> Vec<(&'static str, Does)> {

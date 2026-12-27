@@ -139,7 +139,7 @@ pub struct Ctx {
     pub shared: Shared,
     /// What the machine uses, read anew every few seconds, none before the first reading.
     pub usage: Option<Usage>,
-    /// The run of the connector, while that is on.
+    /// The run of the connector, where it has one.
     pub(super) followed: Option<client::Run>,
     /// Counts the runs, so a page can tell its data may be stale.
     pub generation: u64,

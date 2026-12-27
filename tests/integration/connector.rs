@@ -2,6 +2,7 @@
 //! for what it runs.
 
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ExitStatus};
@@ -481,6 +482,16 @@ impl Screen {
     fn types(&mut self, keys: &str) {
         self.terminal.write_all(keys.as_bytes()).unwrap();
     }
+
+    /// Types the first letter of a password, from which on the kernel has the files of the
+    /// process belong to root.
+    fn guards_from(&mut self, letter: &str) {
+        let memory = format!("/proc/{}/mem", self.program.id());
+        let guarded = || std::fs::metadata(&memory).unwrap().uid() == 0;
+        assert!(!guarded());
+        self.types(letter);
+        wait_until("the guard", guarded);
+    }
 }
 
 #[test]
@@ -514,7 +525,8 @@ fn the_interface_follows_and_answers_an_update_another_program_started() {
 
     let run = client.start("upgrade run", &[]).unwrap();
     screen.shows("Authentication required");
-    screen.types("wrong\r");
+    screen.guards_from("w");
+    screen.types("rong\r");
     screen.shows("Wrong password.");
     screen.types("right\r");
     screen.shows("3 of 12 done");
@@ -528,6 +540,97 @@ fn the_interface_follows_and_answers_an_update_another_program_started() {
     client.until(|run| run["state"] == "done");
     screen.shows("Done");
     let () = client.call("Dismiss", (run,)).unwrap();
+}
+
+#[test]
+fn a_password_typed_before_a_run_is_guarded_from_its_first_letter() {
+    let bus = Bus::new("guard", "exit 0");
+    let mut screen = Screen::new(&bus, "repair");
+    screen.shows("Package management");
+    screen.types("\r");
+    screen.shows("Authentication required");
+    screen.guards_from("w");
+}
+
+#[test]
+fn an_update_is_followed_after_the_connector_was_switched_off() {
+    let bus = Bus::new("follow-off", UPDATE);
+    let client = bus.client();
+    client.begin("upgrade run", &[]);
+    client.until(|run| run["done"] == 3);
+    bus.sandbox
+        .file("home/.arch-os/settings.yaml", "connector: false");
+    let screen = Screen::new(&bus, "upgrade");
+    screen.shows("3 of 12 done");
+    bus.go("middle");
+    screen.shows("Import the PGP key ABCD");
+}
+
+/// A service of the test in place of the connector fails the first answer and is past the
+/// question at the second.
+#[test]
+fn an_answer_that_failed_is_asked_for_again_and_one_too_late_is_not() {
+    use dbus::channel::{MatchingReceiver, Sender};
+    use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+    let bus = Bus::new("answer-failed", "exit 0");
+    let service = bus.client();
+    service.0.request_name(NAME, false, false, true).unwrap();
+    let answers = Arc::new(AtomicUsize::new(0));
+    let count = answers.clone();
+    let serve = move |call: dbus::Message, bus: &Connection| {
+        let record = |pairs: &[(&str, &str)]| -> PropMap {
+            let held = |text: &str| Variant(Box::new(text.to_string()) as Box<dyn RefArg>);
+            let pairs = pairs.iter().map(|(k, v)| (k.to_string(), held(v)));
+            pairs.collect()
+        };
+        let answer = match call.member().as_deref() {
+            Some("Get") => {
+                let mut question = record(&[
+                    ("kind", "confirm"),
+                    ("text", "Import it?"),
+                    ("default", "y"),
+                ]);
+                question.insert("id".into(), Variant(Box::new(8i64)));
+                let mut run = record(&[
+                    ("operation", "upgrade run"),
+                    ("title", "Updating"),
+                    ("state", "running"),
+                ]);
+                run.insert("id".into(), Variant(Box::new(7i64)));
+                run.insert("question".into(), Variant(Box::new(question)));
+                call.method_return().append1(Variant(run))
+            }
+            _ => {
+                let error = match count.fetch_add(1, Ordering::Relaxed) {
+                    0 => format!("{NAME}.Error.Failed"),
+                    _ => format!("{NAME}.Error.Stale"),
+                };
+                call.error(&error.into(), c"why")
+            }
+        };
+        bus.send(answer).unwrap();
+        true
+    };
+    let calls = dbus::message::MatchRule::new_method_call();
+    service.0.start_receive(calls, Box::new(serve));
+    let mut screen = Screen::new(&bus, "upgrade");
+    // Presses Enter now and then, as one held would answer nothing.
+    let mut presses = |answered: usize| {
+        for _ in 0..5 {
+            screen.types("\r");
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(1) {
+                service.0.process(Duration::from_millis(20)).unwrap();
+            }
+            if answers.load(Ordering::Relaxed) == answered {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(presses(1), "no answer");
+    assert!(presses(2), "not asked again");
+    assert!(!presses(3), "asked again after the question was over");
 }
 
 /// Starts the one failed service in the interface, whose systemctl then does `starts`, and lets
@@ -588,6 +691,22 @@ fn a_run_the_interface_was_left_with_is_announced_at_its_end() {
         rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
         screen.shows("waiting for the run to end");
         bus.go("go");
+        assert!(screen.program.wait().unwrap().success());
+    });
+    assert_eq!(told, 1);
+}
+
+/// Its end shows only a moment after the program is gone, for its last output.
+#[test]
+fn a_run_that_ended_right_before_the_interface_is_announced() {
+    let starts = r#"echo $PPID >"${0%/bin/*}/operation""#;
+    let told = announced("ended", true, starts, |bus, mut screen| {
+        let noted = || std::fs::read_to_string(bus.sandbox.path("operation")).ok();
+        let operation = || noted()?.trim().parse::<u32>().ok();
+        wait_until("the operation", || operation().is_some());
+        ends(operation().unwrap());
+        let pid = rustix::process::Pid::from_child(&screen.program);
+        rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
         assert!(screen.program.wait().unwrap().success());
     });
     assert_eq!(told, 1);
@@ -822,26 +941,33 @@ fn an_update_that_leaves_the_aur_to_its_review_is_done() {
 #[test]
 fn an_update_without_the_review_asks_for_the_password_alone() {
     let agree = "read -r -p ':: Proceed with installation? [Y/n] ' yes; [ \"$yes\" = y ]";
-    let bus = Bus::new("automatic", &format!("{agree} || exit 1"));
-    let settings = "connector: true\naur-review: false";
-    bus.sandbox.file("home/.arch-os/settings.yaml", settings);
-    bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
-    bus.sandbox.stand_in("pgrep", "exit 1");
-    let update = format!("{agree} && echo built");
-    helper(&bus.sandbox, "paru", &update, "exit 0", "exit 0");
-    let client = bus.client();
-    client.begin("upgrade run", &[]);
-    // The question answered with the password may still show at first.
-    let end = client.until(|run| {
-        assert!(["password", ""].contains(&run["question"]["kind"].as_str().unwrap_or("")));
-        ["done", "failed"].map(Value::from).contains(&run["state"])
-    });
-    assert_eq!(
-        (&end["state"], &end["headline"]),
-        (&json!("done"), &Value::Null)
-    );
-    let (output,): (Vec<String>,) = client.call("Output", ()).unwrap();
-    assert!(output.iter().any(|line| line == "built"), "{output:?}");
+    // What each prints behind the question, as its `ask` or `ContinueTask` does.
+    for (name, tag) in [("paru", "[y/N]: "), ("yay", "[y/N] ")] {
+        let bus = Bus::new(&format!("automatic-{name}"), &format!("{agree} || exit 1"));
+        let settings = format!("connector: true\naur-review: false\naur-helper: {name}");
+        bus.sandbox.file("home/.arch-os/settings.yaml", &settings);
+        bus.sandbox.stand_in("timeout", r#"shift; "$@""#);
+        bus.sandbox.stand_in("pgrep", "exit 1");
+        let remove = format!("read -r -p ':: Remove make dependencies after install? {tag}' yes");
+        let update = format!("{remove}; echo \"removes $yes\"; {agree} && echo built");
+        helper(&bus.sandbox, name, &update, "exit 0", "exit 0");
+        let client = bus.client();
+        client.begin("upgrade run", &[]);
+        // The question answered with the password may still show at first.
+        let end = client.until(|run| {
+            let asked = run["question"]["kind"].as_str().unwrap_or("");
+            assert!(["password", ""].contains(&asked), "{name}: {run}");
+            ["done", "failed"].map(Value::from).contains(&run["state"])
+        });
+        assert_eq!(
+            (&end["state"], &end["headline"]),
+            (&json!("done"), &Value::Null)
+        );
+        let (output,): (Vec<String>,) = client.call("Output", ()).unwrap();
+        for line in ["removes n", "built"] {
+            assert!(output.iter().any(|said| said == line), "{output:?}");
+        }
+    }
 }
 
 #[test]
