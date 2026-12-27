@@ -9,6 +9,7 @@
 <p>
   <a href="https://aur.archlinux.org/packages/arch-os-manager"><img src="https://img.shields.io/aur/version/arch-os-manager?style=flat-square&label=aur&color=5e81ac" alt="AUR version"></a>
   <a href="https://github.com/murkl/arch-os-manager/releases/latest"><img src="https://img.shields.io/github/v/release/murkl/arch-os-manager?style=flat-square&label=release&color=5e81ac" alt="Latest release"></a>
+  <a href="https://hosted.weblate.org/engage/arch-os/"><img src="https://img.shields.io/weblate/progress/arch-os?style=flat-square&label=weblate&color=5e81ac" alt="Translated on Weblate"></a>
   <a href="../LICENSE"><img src="https://img.shields.io/github/license/murkl/arch-os-manager?style=flat-square&color=5e81ac" alt="License"></a>
 </p>
 
@@ -33,7 +34,7 @@
 - Terminal, console or own window
 - Compact or verbose output
 - [Themes](REFERENCE.md#themes): Nord, Catppuccin, Tokyo Night, Gruvbox or custom
-- English and German
+- English and German, translated on [Weblate](https://hosted.weblate.org/engage/arch-os/)
 
 [Optional packages](REFERENCE.md#optional-packages) add features, installed under **Settings › Optional packages**.
 

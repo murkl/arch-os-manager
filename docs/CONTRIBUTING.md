@@ -60,6 +60,8 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 ### A New Language
 
+Request it on **[➜ Weblate](https://hosted.weblate.org/engage/arch-os/)** and translate there. Weblate opens the pull request.
+
 1. Its translation of `po/system-manager.pot` as `po/<code>.po`
 2. Its line in `LANGUAGES` of `src/i18n.rs`, with the form a number takes as in `Plural-Forms` of the file
 3. Its code under `language` in the **[➜ Reference](REFERENCE.md#settings)**
