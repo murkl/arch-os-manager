@@ -33,7 +33,7 @@
 - Next steps after every run
 - Terminal, console or own window
 - Compact or verbose output
-- [Themes](REFERENCE.md#themes): Nord, Catppuccin, Tokyo Night, Gruvbox or custom
+- [Themes](REFERENCE.md#themes): automatic, light, dark, Catppuccin, Gruvbox, Nord, Dracula or custom
 - English and German, translated on [Weblate](https://hosted.weblate.org/engage/arch-os/)
 
 [Optional packages](REFERENCE.md#optional-packages) add features, installed under **Settings › Optional packages**.

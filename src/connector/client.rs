@@ -1,5 +1,5 @@
 //! The connector from the other side of the bus: the run it has, for the interface to show and
-//! answer. No call starts the service.
+//! answer. Only `update` starts the service.
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
@@ -10,12 +10,20 @@ use dbus::blocking::Connection;
 use dbus::{Error, Message};
 use serde::Deserialize;
 
-use super::{CHANGED, NAME, PATH, STALE, unwrapped};
+use super::{CHANGED, CLIENT, NAME, PATH, STALE, unwrapped};
+use crate::data::news;
+use crate::data::updates::{Source, Update};
+use crate::i18n::t;
 use crate::ops::{self, Op};
 use crate::run::sudo;
+use crate::settings::Settings;
 
 /// How long the service may take for a call. It answers these at once.
 const LIMIT: Duration = Duration::from_secs(10);
+/// How long it may take to start a run, for which it reads the optional packages.
+const START: Duration = Duration::from_secs(180);
+/// How long the news may take after a click, as nothing shows that they load.
+const NEWS: Duration = Duration::from_secs(5);
 
 const BUS: &str = "org.freedesktop.DBus";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -94,6 +102,18 @@ impl Run {
         ops::all().find(|op| op.to_string() == self.operation)
     }
 
+    /// The end of a run whose service is gone, none where it had not begun or was over.
+    fn lost(self) -> Option<Run> {
+        let begun = matches!(self.state, State::Running | State::Stopping);
+        begun.then(|| Run {
+            state: State::Failed,
+            question: None,
+            headline: Some(t("Operation interrupted").into()),
+            explanation: Some(t("The connector ended unexpectedly.").into()),
+            ..self
+        })
+    }
+
     /// None without a run, and for one this version cannot read.
     pub(super) fn read(record: &dyn RefArg) -> Option<Run> {
         let record = unwrapped(record);
@@ -120,6 +140,11 @@ pub fn follow(tell: impl Fn(Option<Run>) -> bool) -> Result<(), Error> {
     bus.add_match_no_cb(&format!(
         "type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{NAME}'"
     ))?;
+    let last = std::cell::RefCell::new(None);
+    let tell = |run: Option<Run>| {
+        *last.borrow_mut() = run.clone();
+        tell(run)
+    };
     let mut open = tell(current(&bus));
     while open {
         while let Some(msg) = bus.channel().pop_message() {
@@ -130,11 +155,14 @@ pub fn follow(tell: impl Fn(Option<Run>) -> bool) -> Result<(), Error> {
                     }
                 }
                 Some("NameOwnerChanged") => {
-                    let run = msg
+                    let there = msg
                         .read3::<&str, &str, &str>()
-                        .is_ok_and(|(_, _, owner)| !owner.is_empty())
-                        .then(|| current(&bus));
-                    open &= tell(run.flatten());
+                        .is_ok_and(|(_, _, owner)| !owner.is_empty());
+                    let run = match there {
+                        true => current(&bus),
+                        false => last.take().and_then(Run::lost),
+                    };
+                    open &= tell(run);
                 }
                 _ => {}
             }
@@ -171,7 +199,55 @@ fn ask(bus: &Connection, on: &str, method: &str, args: impl AppendAll) -> Result
 }
 
 fn call(method: &str, args: impl AppendAll) -> Result<Message, Error> {
+    // A unit test never reaches the service of who runs it.
+    if cfg!(test) {
+        return Err(Error::new_failed("no service in a unit test"));
+    }
     ask(&Connection::new_session()?, NAME, method, args)
+}
+
+/// Starts an update without anything to show it, and tells whether it did. The window is left what
+/// needs it: no client shows the run, a run goes on, or something is to be read before the update,
+/// as every AUR package in review or news that are unread or out of reach.
+pub fn update(updates: &[Update]) -> bool {
+    let (settings, _) = Settings::load();
+    let review = settings.aur_review.unwrap_or(true);
+    let installs = |update: &Update| !review || update.source != Source::Aur;
+    if settings.connector != Some(true) || !updates.iter().any(installs) || !attended() {
+        return false;
+    }
+    let read = crate::state::State::load().news_read;
+    let mut is_read = false;
+    let news = crate::run::query_each(ops::upgrade::NEWS, &[], NEWS, |news| {
+        is_read = news::unread(&news, read.as_deref()).is_empty();
+    });
+    if news.is_err() || !is_read {
+        return false;
+    }
+    let started = start(ops::upgrade::RUN);
+    if let Err(e) = &started {
+        crate::warn!("connector: Start: {e}");
+    }
+    started.is_ok()
+}
+
+/// Whether a program shows the run and has its questions answered.
+fn attended() -> bool {
+    let asked = Connection::new_session().and_then(|bus| {
+        let daemon = bus.with_proxy(BUS, "/org/freedesktop/DBus", LIMIT);
+        daemon.method_call(BUS, "NameHasOwner", (CLIENT,))
+    });
+    asked.is_ok_and(|(owned,): (bool,)| owned)
+}
+
+/// Starts a run without arguments, and the service where there is none yet.
+fn start(op: Op) -> Result<(), Error> {
+    let bus = Connection::new_session()?;
+    let service = bus.with_proxy(NAME, PATH, START);
+    let args = (op.to_string(), Vec::<String>::new());
+    service
+        .method_call(NAME, "Start", args)
+        .map(|(_,): (u32,)| ())
 }
 
 /// Whether the question or the run is over by the call. What another client was faster with is
@@ -192,6 +268,11 @@ pub fn stop(run: u32) {
     told("Stop", call("Stop", (run,)).map(drop));
 }
 
+/// Puts away a run that failed, once the person saw that.
+pub fn dismiss(run: u32) {
+    told("Dismiss", call("Dismiss", (run,)).map(drop));
+}
+
 pub fn password(question: u32, text: String) -> bool {
     let socket = call("Password", (question,));
     let sent = socket.and_then(|answer| {
@@ -209,8 +290,8 @@ fn send(socket: Result<OwnedFd, TypeMismatchError>, text: &str) -> Result<(), St
         .map_err(|e| e.to_string())
 }
 
-/// Tells every program that what `Check` reads may have changed. It comes from here, as the
-/// service knows nothing of a run of the interface, and does not start that.
+/// Tells every program that what `Check` reads may have changed, by a run or its end. It comes
+/// from here, as the service knows nothing of a run of the interface, and does not start that.
 pub fn announce() {
     let told = Connection::new_session().and_then(|bus| {
         let msg = Message::new_signal(PATH, NAME, CHANGED).map_err(|e| Error::new_failed(&e))?;

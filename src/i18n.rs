@@ -110,6 +110,12 @@ pub fn current() -> Lang {
     Lang(CURRENT.load(Ordering::Relaxed))
 }
 
+/// The translations of a text, each with the code of its language, for a file that names them all.
+pub fn translations(msgid: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let first = move |lang: Lang| lang.forms(msgid).and_then(<[String]>::first);
+    Lang::all().filter_map(move |lang| Some((lang.code(), first(lang)?.as_str())))
+}
+
 pub fn t(msgid: &str) -> &str {
     current().text(msgid)
 }
@@ -399,6 +405,9 @@ fn used() -> Vec<(String, Option<String>)> {
     crate::ops::desktop::INTERVALS
         .iter()
         .for_each(|every| add(every.label));
+    crate::ops::desktop::DESCRIBED
+        .iter()
+        .for_each(|(_, described)| add(described));
     crate::ops::features::FACTS
         .iter()
         .for_each(|fact| add(fact.why));

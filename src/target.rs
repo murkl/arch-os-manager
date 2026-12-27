@@ -21,6 +21,7 @@ pub enum Target {
     Settings,
     Language,
     Theme,
+    TextSize,
     Usage,
     Status,
     AurHelper,
@@ -30,8 +31,8 @@ pub enum Target {
     Flatpak,
     Notifications,
     Desktop,
-    Connector,
     Features,
+    Connector,
     About,
 }
 
@@ -54,6 +55,7 @@ pub const SETTINGS: &[&[Target]] = &[
     &[
         Target::Language,
         Target::Theme,
+        Target::TextSize,
         Target::Usage,
         Target::Status,
         Target::Output,
@@ -65,8 +67,8 @@ pub const SETTINGS: &[&[Target]] = &[
         Target::Flatpak,
         Target::Notifications,
         Target::Desktop,
-        Target::Connector,
         Target::Features,
+        Target::Connector,
     ],
     &[Target::About],
 ];
@@ -93,31 +95,6 @@ pub const PAGES: [Target; 12] = [
     Target::Settings,
     Target::Features,
 ];
-
-/// The command line under its heading, each row a command and what it does. An option of a
-/// command stands in what it does, so the command fits the label column of the about page.
-pub fn commands() -> (&'static str, Vec<(&'static str, String)>) {
-    let s = |text: &str| text.to_string();
-    let rows = vec![
-        ("system-manager", s("[--window] [<page>]")),
-        ("<page>", PAGES.map(Target::id).join(", ")),
-        (
-            "system-manager check",
-            s(t("Lists pending updates. Exits with 2 if there are none.")),
-        ),
-        (
-            "system-manager notify",
-            s(t(
-                "Notifies about pending updates. With --new, only about new ones.",
-            )),
-        ),
-        (
-            "system-manager report",
-            s(t("Writes a bug report from the log.")),
-        ),
-    ];
-    (t("Commands"), rows)
-}
 
 /// How much a notice matters, for clients of the connector by its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -146,6 +123,7 @@ impl Target {
             Target::Settings => "settings",
             Target::Language => "language",
             Target::Theme => "theme",
+            Target::TextSize => "text-size",
             Target::Usage => "usage",
             Target::Status => "status",
             Target::AurHelper => "aur-helper",
@@ -181,6 +159,7 @@ impl Target {
             Target::Settings => t("Settings"),
             Target::Language => t("Language"),
             Target::Theme => t("Theme"),
+            Target::TextSize => t("Text size"),
             Target::Usage => t("System usage"),
             Target::Status => t("Main menu status"),
             Target::AurHelper => t("AUR helper"),

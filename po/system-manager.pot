@@ -9,6 +9,12 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
+msgid "Operation interrupted"
+msgstr ""
+
+msgid "The connector ended unexpectedly."
+msgstr ""
+
 msgid ""
 "Another operation running\n"
 "Wait until it finishes."
@@ -33,6 +39,9 @@ msgid "System update"
 msgstr ""
 
 msgid "Update"
+msgstr ""
+
+msgid "Answer required"
 msgstr ""
 
 msgid "Stopped"
@@ -91,18 +100,6 @@ msgstr ""
 msgid "Which package should provide {what}?"
 msgstr ""
 
-msgid "Lists pending updates. Exits with 2 if there are none."
-msgstr ""
-
-msgid "Notifies about pending updates. With --new, only about new ones."
-msgstr ""
-
-msgid "Writes a bug report from the log."
-msgstr ""
-
-msgid "Commands"
-msgstr ""
-
 msgid "Restart"
 msgstr ""
 
@@ -140,6 +137,9 @@ msgid "Language"
 msgstr ""
 
 msgid "Theme"
+msgstr ""
+
+msgid "Text size"
 msgstr ""
 
 msgid "System usage"
@@ -828,6 +828,10 @@ msgid "The operation ends in the background."
 msgstr ""
 
 #, python-brace-format
+msgid "{title} stopped"
+msgstr ""
+
+#, python-brace-format
 msgid "Reinstall {n} package?"
 msgid_plural "Reinstall {n} packages?"
 msgstr[0] ""
@@ -911,17 +915,23 @@ msgstr ""
 msgid "Enable"
 msgstr ""
 
-msgid "none"
+msgid "Light"
 msgstr ""
 
-#, python-brace-format
-msgid "{name}, automatic"
+msgid "Dark"
+msgstr ""
+
+msgid "none"
 msgstr ""
 
 msgid "on"
 msgstr ""
 
 msgid "off"
+msgstr ""
+
+#, python-brace-format
+msgid "{name}, automatic"
 msgstr ""
 
 msgid "Important"
@@ -934,6 +944,21 @@ msgid "Off"
 msgstr ""
 
 msgid "All"
+msgstr ""
+
+msgid "Small"
+msgstr ""
+
+msgid "Medium"
+msgstr ""
+
+msgid "Large"
+msgstr ""
+
+msgid "Automatic"
+msgstr ""
+
+msgid "follows the desktop"
 msgstr ""
 
 msgid "Verbose"
@@ -971,22 +996,22 @@ msgstr ""
 msgid "paru, else yay"
 msgstr ""
 
-msgid "Automatic"
-msgstr ""
-
 msgid "None"
 msgstr ""
 
 msgid "no AUR"
 msgstr ""
 
-msgid "Kernel"
-msgstr ""
-
 msgid "Booted"
 msgstr ""
 
-msgid "Files"
+msgid "Kernel"
+msgstr ""
+
+msgid "Themes"
+msgstr ""
+
+msgid "Commands"
 msgstr ""
 
 #, python-brace-format
@@ -1042,6 +1067,12 @@ msgid "Filter"
 msgstr ""
 
 msgid "Official packages"
+msgstr ""
+
+msgid "window only"
+msgstr ""
+
+msgid "not on the console"
 msgstr ""
 
 #, python-brace-format
@@ -1113,6 +1144,9 @@ msgid "Closing the notification"
 msgstr ""
 
 msgid "Opening the manager"
+msgstr ""
+
+msgid "Checking the connection"
 msgstr ""
 
 msgid "Installing the GNOME extension"
@@ -1491,7 +1525,7 @@ msgstr ""
 msgid "Shows pending updates in the top bar."
 msgstr ""
 
-msgid "Shows desktop notifications about new updates."
+msgid "Shows desktop notifications about new updates, questions and failed runs."
 msgstr ""
 
 msgid "Merges configuration updates side by side."
@@ -1522,6 +1556,12 @@ msgid "every day"
 msgstr ""
 
 msgid "every week"
+msgstr ""
+
+msgid "Update, maintain and repair Arch Linux"
+msgstr ""
+
+msgid "update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;"
 msgstr ""
 
 msgid "needs a desktop"

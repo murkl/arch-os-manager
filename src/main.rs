@@ -49,7 +49,10 @@ mod tests {
         ("target", "i18n ops"),
         ("run", "process i18n log ops settings"),
         ("integration", "paths i18n data log state ops settings run"),
-        ("connector", "i18n data log state ops settings target run"),
+        (
+            "connector",
+            "i18n data log state ops settings target run integration",
+        ),
         (
             "ui",
             "paths process i18n data log files state ops settings target run integration connector",

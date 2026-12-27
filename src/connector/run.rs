@@ -164,19 +164,14 @@ impl Engine {
 
     /// A run is not over.
     pub fn busy(&self) -> bool {
-        self.going().is_some()
-    }
-
-    /// The number and the title of the run while it is not over.
-    pub fn going(&self) -> Option<(u32, &'static str)> {
-        let job = self.job.as_ref();
-        job.filter(|j| !matches!(j.stage, Stage::Over { .. }))
-            .map(|j| (j.id, j.op.title()))
+        self.running().is_some()
     }
 
     /// The area of the run while it is not over.
     pub fn running(&self) -> Option<&'static str> {
-        self.going().and(self.job.as_ref()).map(|j| j.op.area.name)
+        let job = self.job.as_ref();
+        job.filter(|j| !matches!(j.stage, Stage::Over { .. }))
+            .map(|j| j.op.area.name)
     }
 
     /// A client waits for an answer.
@@ -408,7 +403,7 @@ impl Engine {
             _ => {}
         }
         self.enter(Stage::Over {
-            end: json!({"state": "stopped", "headline": silence()}),
+            end: silence(),
             output: Vec::new(),
         });
     }
@@ -503,8 +498,7 @@ impl Engine {
         }
         open.sockets += 1;
         let socket = open.sockets;
-        // The first moment a secret can be here. Before, the portal has to look this process up
-        // through /proc, which the kernel then refuses it.
+        // The first moment a secret can be here.
         sudo::guard();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -695,9 +689,11 @@ fn some(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-fn silence() -> String {
+/// The end of a run nobody answered, which stays until somebody saw it.
+fn silence() -> Value {
     let minutes = PATIENCE.as_secs() / 60;
-    tf("No answer within {n} minutes", &[("n", &minutes)])
+    let headline = tf("No answer within {n} minutes", &[("n", &minutes)]);
+    json!({"state": "failed", "headline": headline})
 }
 
 /// The end of a run whose operation never ran.
@@ -723,7 +719,7 @@ fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
     let mut end = match result {
         Ok(()) => json!({"state": "done"}),
         Err(f) => match run.halted(&f) {
-            Some(_) if unanswered => json!({"state": "stopped", "headline": silence()}),
+            Some(_) if unanswered => silence(),
             Some(word) => json!({"state": "stopped", "headline": word}),
             // Nothing broke, and what is left waits for its review.
             None if f.op == ops::upgrade::RUN && f.code == Some(ops::upgrade::LEFT_OUT) => json!({
@@ -1135,7 +1131,7 @@ mod tests {
             b.asked(0);
             late(&mut b);
             assert_eq!(
-                b.ends("stopped")["headline"],
+                b.ends("failed")["headline"],
                 "No answer within 10 minutes",
                 "{op}"
             );

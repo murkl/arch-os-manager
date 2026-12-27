@@ -2,7 +2,8 @@
 
 use super::pages;
 use super::widgets::list::Row;
-use super::{Ctx, Page, Tone};
+use super::{Ctx, Host, Page, Tone};
+use crate::i18n::t;
 use crate::ops;
 use crate::target::{Level, Target};
 
@@ -40,6 +41,7 @@ impl Target {
             Target::Settings => icon::SETTINGS,
             Target::Language => icon::LANGUAGE,
             Target::Theme => icon::THEME,
+            Target::TextSize => icon::TEXT_SIZE,
             Target::Usage => icon::USAGE,
             Target::Status => icon::STATUS,
             Target::AurHelper => icon::ARCH,
@@ -77,9 +79,15 @@ impl Target {
         }
     }
 
-    /// Why this setting does not apply to this system, untranslated, none when it does.
+    /// Why this setting does not apply here, none when it does.
     pub fn lacks(self, ctx: &Ctx) -> Option<&'static str> {
-        ctx.features()?.lacks(self.fact()?)
+        match self {
+            // A terminal has a font of its own, which no program sizes.
+            Target::TextSize => (ctx.host != Host::Window).then(|| t("window only")),
+            // The console has 16 colours of its own, which no theme changes.
+            Target::Theme => (ctx.host == Host::Console).then(|| t("not on the console")),
+            _ => ctx.features()?.lacks(self.fact()?).map(t),
+        }
     }
 
     /// The pages to push, the settings page first for its own rows.
@@ -108,6 +116,7 @@ impl Target {
             Target::About => Box::new(pages::settings::AboutPage::new()),
             Target::Language
             | Target::Theme
+            | Target::TextSize
             | Target::AurHelper
             | Target::DiffTool
             | Target::Output

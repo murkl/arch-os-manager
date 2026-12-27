@@ -17,7 +17,7 @@ use crate::run::{self, Failure, Phase, Prompt, Run, share};
 use crate::target::Target;
 use crate::ui::draw::{center, cut, cut_front, put, scrollbar, waiting, width};
 use crate::ui::icon;
-use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, show};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, logged, show};
 use crate::ui::widgets::input::Input;
 use crate::ui::widgets::list::Lead;
 use crate::ui::widgets::list::{NoYes, Picked};
@@ -186,6 +186,10 @@ impl Page for ConfirmPage {
             false => Flow::Pop,
         })
     }
+
+    fn engaged(&self) -> bool {
+        true
+    }
 }
 
 /// The password, proven by sudo before the run that needs it, once per session. sudo starts only
@@ -277,10 +281,11 @@ impl Page for PasswordPage {
     }
 
     /// Nobody is left to type the password sudo waits for.
-    fn unattended(&mut self) {
+    fn unattended(&mut self, _: &mut Ctx) -> Option<(String, String)> {
         if let Some(run) = self.auth.as_ref().filter(|run| run.refused()) {
             run.interrupt();
         }
+        None
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
@@ -440,6 +445,8 @@ fn headline(outcome: &Result<(), Failure>) -> String {
 pub struct RunPage {
     job: Job,
     run: Option<Run>,
+    /// The run told something, and other programs know of it.
+    begun: bool,
     outcome: Option<(Result<(), Failure>, Instant)>,
     /// The terminal view: chosen with tab, or open while the run needs the person there.
     details: bool,
@@ -456,6 +463,8 @@ pub struct RunPage {
     result: Detail,
     /// The terminal after the end, opened from the outcome.
     output: Rc<Flag<bool>>,
+    /// The question it was stopped at, as nobody was left to answer.
+    unanswered: Option<String>,
 }
 
 impl RunPage {
@@ -463,6 +472,7 @@ impl RunPage {
         RunPage {
             job,
             run: None,
+            begun: false,
             outcome: None,
             details: false,
             needed: false,
@@ -472,6 +482,7 @@ impl RunPage {
             size: (0, 0),
             result: Detail::default(),
             output: Rc::default(),
+            unanswered: None,
         }
     }
 
@@ -799,16 +810,16 @@ impl Page for RunPage {
             let terminal = split(area, ctx.settings.terminal()).1;
             self.size = (terminal.height, terminal.width);
             match Run::start(self.job.op, &self.job.args, self.size, ctx.run_sink()) {
-                Ok(mut run) => {
-                    let rgb = |c| match c {
-                        ratatui::style::Color::Rgb(r, g, b) => Some([r, g, b]),
-                        _ => None,
-                    };
-                    run.colours(rgb(ctx.style.text), rgb(ctx.style.background));
-                    self.run = Some(run);
-                }
+                Ok(run) => self.run = Some(run),
                 Err(f) => self.outcome = Some((Err(f), Instant::now())),
             }
+        }
+        if let Some(run) = &mut self.run {
+            let rgb = |c| match c {
+                ratatui::style::Color::Rgb(r, g, b) => Some([r, g, b]),
+                _ => None,
+            };
+            run.colours(rgb(ctx.style.text), rgb(ctx.style.background));
         }
         if self.outcome.is_some() {
             // Done stands once the system is read again, not while the spinner still turns.
@@ -960,7 +971,33 @@ impl Page for RunPage {
         Flow::Stay
     }
 
-    fn run(&mut self, event: run::Event, _ctx: &mut Ctx) -> Flow {
+    /// The run goes on without the window, unless it needs the person: then closing asks whether
+    /// to stop it.
+    fn close(&mut self, ctx: &mut Ctx) -> Flow {
+        let alone = |run: &Run| !run.handed && (run.stopping() || !run.asks());
+        match self.run.as_ref().is_some_and(alone) {
+            true => Flow::Quit,
+            false => self.key(Key::Ctrl('c'), ctx),
+        }
+    }
+
+    fn question(&self) -> Option<String> {
+        let run = self.run.as_ref()?;
+        let asks = run.asks() && !run.stopping();
+        let known = || run.prompt.as_ref().map(Prompt::friendly);
+        let line = || run.waiting().map(|line| line.trim().to_string());
+        asks.then(|| known().or_else(line).unwrap_or_else(|| self.title()))
+    }
+
+    fn engaged(&self) -> bool {
+        self.outcome.is_none()
+    }
+
+    fn run(&mut self, event: run::Event, ctx: &mut Ctx) -> Flow {
+        // It holds its lock before it tells anything, by which `Check` sees it.
+        if self.job.op.operation.sudo && !std::mem::replace(&mut self.begun, true) {
+            ctx.announce();
+        }
         if let Some(run) = self.run.as_mut() {
             run.on_event(event);
         }
@@ -991,18 +1028,35 @@ impl Page for RunPage {
 
     /// What the run answers by itself is still answered. A question for the person stops it, as
     /// nobody is left to answer, and it would hold shutdown off for good.
-    fn unattended(&mut self) {
-        let Some(run) = self.run.as_mut() else {
-            return;
-        };
-        run.tick();
-        if !run.stopping() && run.asks() {
+    fn unattended(&mut self, ctx: &mut Ctx) -> Option<(String, String)> {
+        if self.outcome.is_some() {
+            return None;
+        }
+        self.tick(ctx);
+        if let Some((result, _)) = &self.outcome {
+            let failure = result.as_ref().err()?;
+            let (title, why) = match self.unanswered.take() {
+                Some(question) => {
+                    let title = self.job.op.title();
+                    (tf("{title} stopped", &[("title", &title)]), question)
+                }
+                // What the person ended is no news.
+                None if self.halted(failure).is_some() => return None,
+                None => (failure.headline(), failure.explanation()),
+            };
+            return Some((title, format!("{why}\n{}", logged()).trim_start().into()));
+        }
+        let question = self.question();
+        let run = self.run.as_mut()?;
+        if !run.stopping() && run.stuck() {
             crate::warn!(
                 "{}: stopped at a question nobody is left to answer",
                 self.job.op
             );
             run.stop();
+            self.unanswered = question;
         }
+        None
     }
 
     fn tick(&mut self, ctx: &mut Ctx) -> Flow {
@@ -1246,6 +1300,114 @@ mod tests {
             assert_eq!(ctx.reload.as_deref(), Some(op.operation.changes));
             assert_ne!(op.operation.changes, ops::Reading::ALL);
         }
+    }
+
+    type Events = std::sync::mpsc::Receiver<run::Event>;
+
+    /// A page on a run of `script`, once that `is` as awaited.
+    fn page_on(script: &str, is: impl Fn(&Run) -> bool) -> (RunPage, Ctx, Events) {
+        let mut ctx = Ctx::detached();
+        let (tx, events) = std::sync::mpsc::channel();
+        let sink = move |event| drop(tx.send(event));
+        let mut page = RunPage::new(Job::new(ops::services::USER, Vec::new()));
+        page.run = Some(Run::standing_in(ops::services::USER, script, sink));
+        let since = Instant::now();
+        while !page.run.as_ref().is_some_and(&is) {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(10)) {
+                page.run(event, &mut ctx);
+            }
+            page.tick(&mut ctx);
+        }
+        (page, ctx, events)
+    }
+
+    #[test]
+    fn closing_the_window_leaves_a_run_unless_it_asks() {
+        let quits = |page: &mut RunPage, ctx: &mut Ctx| {
+            let quits = matches!(page.close(ctx), Flow::Quit);
+            assert_ne!(quits, page.cancel.is_some());
+            quits
+        };
+        let up = |run: &Run| run.tail(1) == ["up"];
+        let (mut page, mut ctx, _events) = page_on("echo up; read -r x", up);
+        assert!(quits(&mut page, &mut ctx) && !page.stopping());
+        assert_eq!(page.question(), None);
+        page.key(Key::Ctrl('c'), &mut ctx);
+        assert!(page.cancel.take().is_some());
+
+        for (script, asks) in [
+            ("read -r -p ':: Import it? [Y/n] ' x", "Import it?"),
+            ("read -r -p 'Which one, then? ' x", "Which one, then?"),
+        ] {
+            let (mut page, mut ctx, _events) = page_on(script, Run::asks);
+            assert_eq!(page.question().as_deref(), Some(asks));
+            assert!(!quits(&mut page, &mut ctx), "{script}");
+            // The person said that it ends.
+            page.cancel = None;
+            page.run.as_mut().unwrap().stop();
+            assert_eq!(page.question(), None);
+            assert!(quits(&mut page, &mut ctx), "{script}");
+        }
+    }
+
+    /// Nobody can answer any more, and the run would wait for ever.
+    #[test]
+    fn a_question_after_the_window_closed_ends_the_run() {
+        let ask = "/usr/bin/sleep 0.2; read -r -p ':: Import it? [Y/n] ' x";
+        let (mut page, mut ctx, events) = page_on(ask, |_| true);
+        assert!(matches!(page.close(&mut ctx), Flow::Quit));
+        assert_eq!(page.unattended(&mut ctx), None);
+        assert!(!page.stopping());
+        let told = left(&mut page, &mut ctx, &events);
+        assert!(page.stopping());
+        let [(title, text)] = &told[..] else {
+            panic!("{told:?}");
+        };
+        assert_eq!(*title, format!("{} stopped", page.job.op.title()));
+        assert!(text.starts_with("Import it?\nLog: "), "{text}");
+    }
+
+    /// What the person is told of a run left alone, until it ended.
+    fn left(page: &mut RunPage, ctx: &mut Ctx, events: &Events) -> Vec<(String, String)> {
+        let since = Instant::now();
+        let mut told = Vec::new();
+        while page.unannounced() {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            if let Ok(event) = events.recv_timeout(Duration::from_millis(10)) {
+                page.run(event, ctx);
+            }
+            told.extend(page.unattended(ctx));
+        }
+        told.extend(page.unattended(ctx));
+        told
+    }
+
+    #[test]
+    fn only_a_failure_is_told_once_the_window_closed() {
+        let failed = format!("{} failed", ops::services::USER.title());
+        for (script, title) in [
+            ("exit 0", None),
+            ("exit 1", Some(&*failed)),
+            (
+                "echo 'Could not resolve host: x'; exit 1",
+                Some("No internet connection"),
+            ),
+        ] {
+            let (mut page, mut ctx, events) = page_on(script, |_| true);
+            let told = left(&mut page, &mut ctx, &events);
+            let titles: Vec<&str> = told.iter().map(|(title, _)| &**title).collect();
+            assert_eq!(titles, Vec::from_iter(title), "{script}");
+            assert!(
+                told.iter().all(|(_, text)| text.contains("Log: ")),
+                "{told:?}"
+            );
+        }
+        // The person stopped it, then left.
+        let (mut page, mut ctx, events) =
+            page_on("echo up; read -r x", |run| run.tail(1) == ["up"]);
+        page.run.as_mut().unwrap().stop();
+        assert_eq!(left(&mut page, &mut ctx, &events), []);
     }
 
     #[test]

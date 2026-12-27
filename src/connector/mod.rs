@@ -23,6 +23,8 @@ use crate::run::{Failure, QUEUE, Run};
 use run::{Engine, Msg};
 
 pub const NAME: &str = "io.github.murkl.SystemManager1";
+/// The name of a program that shows the run, whoever started it, and has its questions answered.
+const CLIENT: &str = "io.github.murkl.SystemManager1.Client";
 const PATH: &str = "/io/github/murkl/SystemManager1";
 /// The signal of the interface that a run of its own ended.
 const CHANGED: &str = "Changed";
@@ -257,7 +259,6 @@ fn serve() -> Result<(), dbus::Error> {
         at: Instant::now(),
         behind: false,
         untold: false,
-        held: None,
     };
     let ended = loop {
         match service.round() {
@@ -307,8 +308,6 @@ struct Service {
     behind: bool,
     /// A change waits, as the last was told just before.
     untold: bool,
-    /// The run a logout is held off for.
-    held: Option<u32>,
 }
 
 /// Sends, and logs what cannot be sent.
@@ -339,7 +338,6 @@ impl Service {
             self.answer(call);
         }
         self.work();
-        self.hold();
         self.untold = self.tell();
         Ok(!self.untold && engine(&mut self.cr).idle() && self.leave()?)
     }
@@ -387,38 +385,6 @@ impl Service {
         }
         (self.shown, self.at) = (view, Instant::now());
         false
-    }
-
-    /// Holds a logout off while a run is going on, as it would kill pacman in the middle of its
-    /// work. Where no portal answers, nothing does.
-    fn hold(&mut self) {
-        let going = engine(&mut self.cr).going();
-        if self.held == going.map(|(id, _)| id) {
-            return;
-        }
-        const PORTAL: &str = "/org/freedesktop/portal/desktop";
-        let token = |id: u32| format!("system_manager_{id}");
-        let call = |path: String, interface: &str, method: &str| {
-            let to = "org.freedesktop.portal.Desktop";
-            let mut msg = Message::call_with_args(to, path, interface, method, ());
-            msg.set_no_reply(true);
-            msg
-        };
-        if let Some(id) = self.held.take() {
-            // The path of the request follows from the token, so no answer has to be read.
-            let sender = self.bus.unique_name().replace(':', "").replace('.', "_");
-            let path = format!("{PORTAL}/request/{sender}/{}", token(id));
-            let msg = call(path, "org.freedesktop.portal.Request", "Close");
-            let _ = Post(&self.bus).send(msg);
-        }
-        if let Some((id, title)) = going {
-            const LOGOUT: u32 = 1;
-            let options = record(json!({"reason": title, "handle_token": token(id)}));
-            let mut msg = call(PORTAL.into(), "org.freedesktop.portal.Inhibit", "Inhibit");
-            msg.append_all(("", LOGOUT, options));
-            let _ = Post(&self.bus).send(msg);
-            self.held = Some(id);
-        }
     }
 
     /// Gives the name back, so the next call starts the program as installed, and works on what

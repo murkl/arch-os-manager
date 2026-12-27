@@ -18,6 +18,9 @@ pub struct Settings {
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    /// How large the text of the window is, one of `TEXT_SIZES`, as the desktop asks unless chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_size: Option<String>,
     /// The usage under the header of the start page, on unless switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<bool>,
@@ -70,6 +73,21 @@ pub const OUTPUT: [&str; 2] = ["compact", "verbose"];
 /// What the rows of the start page say: everything, only updates, warnings and errors, or
 /// nothing. The first is the default.
 pub const STATUS: [&str; 3] = ["all", "important", "none"];
+
+/// The sizes of text in the window, each with how many times as large it is, none for as the
+/// desktop asks. The first is the default, the last what Large Text of GNOME comes to.
+pub const TEXT_SIZES: [(&str, Option<f64>); 4] = [
+    ("auto", None),
+    ("small", Some(0.85)),
+    ("medium", Some(1.0)),
+    ("large", Some(1.25)),
+];
+
+/// How many times as large the text of a size is, none for as the desktop asks.
+pub fn text_factor(size: &str) -> Option<f64> {
+    let (_, factor) = TEXT_SIZES.iter().find(|(name, _)| *name == size)?;
+    *factor
+}
 
 /// A switch stored only as an exception: absent is on.
 pub fn switch(on: bool) -> Option<bool> {
@@ -157,6 +175,11 @@ impl Settings {
             ),
             ("output", &s.output, &OUTPUT[..]),
             ("status", &s.status, &STATUS[..]),
+            (
+                "text-size",
+                &s.text_size,
+                &TEXT_SIZES.map(|(name, _)| name)[..],
+            ),
         ] {
             if let Some(value) = value
                 && !allowed.contains(&value.as_str())
@@ -194,6 +217,11 @@ impl Settings {
     /// What the rows of the start page say, as one of `STATUS`.
     pub fn status(&self) -> &'static str {
         one_of(&STATUS, &self.status)
+    }
+
+    /// How large the text of the window is, as one of `TEXT_SIZES`.
+    pub fn text_size(&self) -> &'static str {
+        one_of(&TEXT_SIZES.map(|(name, _)| name), &self.text_size)
     }
 
     /// Whether runs use verbose output.
@@ -263,6 +291,7 @@ mod tests {
         let s = Settings {
             language: Some("de".into()),
             theme: Some("nord".into()),
+            text_size: Some("small".into()),
             usage: Some(false),
             status: Some("important".into()),
             aur_helper: Some("yay".into()),
@@ -357,6 +386,7 @@ mod tests {
         assert!(Settings::parse("output: quiet").is_err());
         assert!(Settings::parse("flatpak: updates").is_err());
         assert!(Settings::parse("status: some").is_err());
+        assert!(Settings::parse("text-size: huge").is_err());
         assert!(Settings::parse("cleanup: {trash: true}").is_err());
         assert!(Settings::parse("cleanup: {docker: maybe}").is_err());
         assert_eq!(
@@ -364,6 +394,9 @@ mod tests {
             "weekly"
         );
         assert_eq!(Settings::default().interval().name, "hourly");
+        let large = Settings::parse("text-size: large").unwrap();
+        assert_eq!(text_factor(large.text_size()), Some(1.25));
+        assert_eq!(text_factor(Settings::default().text_size()), None);
         assert!(Settings::parse("output: verbose").unwrap().terminal());
         assert!(!Settings::default().terminal());
     }

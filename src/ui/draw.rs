@@ -153,12 +153,17 @@ pub(super) fn geometry(area: Rect) -> Option<(u16, u16, u16, u16)> {
     Some((x, width, area.y + margin, area.bottom() - 1 - margin))
 }
 
-/// Paints the background and the header, and returns the area left for the page.
-pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
+/// Paints the background and, over a `path`, the header, and returns the area left for the page.
+pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: Option<&[String]>) -> Rect {
     let s = &ctx.style;
     buf.set_style(area, s.base());
     let Some((x, w, top, bottom)) = geometry(area) else {
         return area;
+    };
+    let content_bottom = bottom.saturating_sub(1);
+    let below = |y: u16| Rect::new(x, y, w, content_bottom.saturating_sub(y));
+    let Some(path) = path else {
+        return below(top);
     };
 
     // Header: where we are on the left, on the right whether something loads, and the machine.
@@ -253,14 +258,7 @@ pub fn frame(area: Rect, buf: &mut Buffer, ctx: &Ctx, path: &[String]) -> Rect {
         s.tone(Tone::Muted),
     );
 
-    let content_top = top + 3;
-    let content_bottom = bottom.saturating_sub(1);
-    Rect::new(
-        x,
-        content_top,
-        w,
-        content_bottom.saturating_sub(content_top),
-    )
+    below(top + 3)
 }
 
 /// The keys of the page, dimmed under it, with the version on the right, for a moment that text

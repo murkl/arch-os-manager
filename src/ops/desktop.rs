@@ -38,6 +38,7 @@ pub static AREA: Area = Area {
             },
             Operation::new("close", "Closing the notification", close),
             Operation::new("open", "Opening the manager", open),
+            Operation::new("metered", "Checking the connection", metered),
             Operation {
                 changes: EXTENSION,
                 ..Operation::new(
@@ -67,6 +68,7 @@ pub const APPLY: Op = AREA.op("apply");
 pub const NOTIFY: Query<Notice> = AREA.query("notify");
 pub const CLOSE: Op = AREA.op("close");
 pub const OPEN: Op = AREA.op("open");
+pub const METERED: Query<bool> = AREA.query("metered");
 pub const EXTENSION_INSTALL: Op = AREA.op("extension-install");
 pub const EXTENSION_REMOVE: Op = AREA.op("extension-remove");
 
@@ -81,14 +83,16 @@ pub enum Notice {
     Standing,
 }
 
+/// The actions of a notification. The desktop gives a click on the text this name.
+pub const TEXT: &str = "default";
+pub const BUTTON: &str = "open";
+
 /// How often updates are announced.
 pub struct Interval {
     pub name: &'static str,
     pub label: &'static str,
     /// The time between two, which a notification waits for an answer.
     pub hours: u64,
-    /// The same as systemd reads it, none without a timer.
-    timer: Option<&'static str>,
 }
 
 /// The intervals, `off` for never. The first is the default.
@@ -97,26 +101,34 @@ pub const INTERVALS: [Interval; 4] = [
         name: "hourly",
         label: "every hour",
         hours: 1,
-        timer: Some("1h"),
     },
     Interval {
         name: "daily",
         label: "every day",
         hours: 24,
-        timer: Some("1d"),
     },
     Interval {
         name: "weekly",
         label: "every week",
         hours: 7 * 24,
-        timer: Some("1w"),
     },
     Interval {
-        name: "off",
+        name: OFF,
         label: "off",
         hours: 1,
-        timer: None,
     },
+];
+
+/// The interval without a timer.
+const OFF: &str = "off";
+
+/// What the desktop finds and describes the menu entry by, each in every language.
+pub const DESCRIBED: [(&str, &str); 2] = [
+    ("Comment", "Update, maintain and repair Arch Linux"),
+    (
+        "Keywords",
+        "update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;",
+    ),
 ];
 
 const ICON: &[u8] = include_bytes!("../../assets/desktop-icon.svg");
@@ -209,9 +221,9 @@ fn apply(cx: &mut Cx, args: &[String]) -> Result {
         return exit(10);
     }
     let every = arg(args, 2)?;
-    let Some(every) = INTERVALS.iter().find(|interval| interval.name == every) else {
+    if !INTERVALS.iter().any(|interval| interval.name == every) {
         return unknown(every);
-    };
+    }
     let on = |index| match arg(args, index)? {
         "on" => Ok(true),
         "off" => Ok(false),
@@ -221,7 +233,7 @@ fn apply(cx: &mut Cx, args: &[String]) -> Result {
     let data = base("XDG_DATA_HOME", "/.local/share")?;
     let config = base("XDG_CONFIG_HOME", "/.config")?;
     menu_entry(&data, program, entry)?;
-    timer(cx, &under(&config, "/systemd/user"), program, every.timer)?;
+    timer(cx, &under(&config, "/systemd/user"), program, every != OFF)?;
     if indicator {
         point_indicator(cx, program)?;
     }
@@ -234,11 +246,18 @@ fn menu_entry(data: &OsStr, program: &str, on: bool) -> Result {
     let icon = theme.join("scalable/apps/system-manager.svg");
     let symbolic = theme.join("symbolic/apps/system-manager-symbolic.svg");
     let changed = if on {
-        let text = format!(
+        let mut text = format!(
             "[Desktop Entry]\nType=Application\nName=System Manager\nIcon=system-manager\n\
              Exec=\"{program}\" --window\nTerminal=false\nCategories=System;\n\
-             StartupWMClass=system-manager\n"
+             StartupWMClass=system-manager\nSingleMainWindow=true\n\
+             X-GNOME-UsesNotifications=true\n"
         );
+        for (key, described) in DESCRIBED {
+            text += &format!("{key}={described}\n");
+            for (code, translated) in crate::i18n::translations(described) {
+                text += &format!("{key}[{code}]={translated}\n");
+            }
+        }
         let drawn = put(&icon, ICON)?;
         let changed = put(&symbolic, SYMBOLIC)? || drawn;
         put(&entry, text.as_bytes())?;
@@ -262,8 +281,10 @@ fn menu_entry(data: &OsStr, program: &str, on: bool) -> Result {
     Ok(())
 }
 
-/// The timer that announces updates every so often, with its service, or neither.
-fn timer(cx: &Cx, units: &Path, program: &str, every: Option<&str>) -> Result {
+/// The timer that announces updates, with its service, or neither. It comes every hour, and
+/// `notify --new` keeps to a longer interval: a timer of systemd would start it over with each
+/// login, or count a check that failed.
+fn timer(cx: &Cx, units: &Path, program: &str, on: bool) -> Result {
     let service = units.join("system-manager-notify.service");
     let timer = units.join(TIMER);
     let wants = units.join("timers.target.wants").join(TIMER);
@@ -274,7 +295,7 @@ fn timer(cx: &Cx, units: &Path, program: &str, every: Option<&str>) -> Result {
     // Whether the manager reads the timer from where it was written. A throwaway
     // configuration, as make run sets, lies where it does not look.
     let known = || systemctl(&["cat", TIMER]).mute().quiet().ok();
-    let Some(every) = every else {
+    if !on {
         if !timer.exists() {
             return Ok(());
         }
@@ -286,11 +307,15 @@ fn timer(cx: &Cx, units: &Path, program: &str, every: Option<&str>) -> Result {
             systemctl(&["daemon-reload"]).run()?;
         }
         return Ok(());
-    };
+    }
     let about = "[Unit]\nDescription=Announce system updates\n";
-    let run = format!("{about}\n[Service]\nType=oneshot\nExecStart=\"{program}\" notify --new\n");
+    // The units outlive the package, as they lie in the home.
+    let run = format!(
+        "{about}ConditionFileIsExecutable={program}\n\n[Service]\nType=oneshot\n\
+         ExecStart=\"{program}\" notify --new\n"
+    );
     let due = format!(
-        "{about}\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec={every}\n\n\
+        "{about}\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=1h\n\n\
          [Install]\nWantedBy=timers.target\n"
     );
     let served = put(&service, run.as_bytes())?;
@@ -375,7 +400,8 @@ fn call<'a>(cx: &'a Cx, limit: &str, service: [&str; 3], method: &[&str]) -> Cmd
     cx.cmd("busctl", call.chain(method.iter().copied()))
 }
 
-/// The bus itself, the notification server and the GNOME Shell on it: name, path, interface.
+/// The bus itself, the notification server, the portal for the connection and the GNOME Shell on
+/// it: name, path, interface.
 const DBUS: [&str; 3] = [
     "org.freedesktop.DBus",
     "/org/freedesktop/DBus",
@@ -385,6 +411,11 @@ const NOTIFICATIONS: [&str; 3] = [
     "org.freedesktop.Notifications",
     "/org/freedesktop/Notifications",
     "org.freedesktop.Notifications",
+];
+const CONNECTION: [&str; 3] = [
+    "org.freedesktop.portal.Desktop",
+    "/org/freedesktop/portal/desktop",
+    "org.freedesktop.portal.NetworkMonitor",
 ];
 const SHELL: [&str; 3] = [
     "org.gnome.Shell",
@@ -429,12 +460,15 @@ fn notify(cx: &mut Cx, args: &[String]) -> Result {
     let _ = withdraw(cx, args.get(4).map_or("", String::as_str));
     let server = server(cx);
     let (id, shows) = std::io::pipe().or_fail("pipe")?;
-    let (icon, action) = (format!("--icon={LOGO}"), format!("--action=open={label}"));
+    let icon = format!("--icon={LOGO}");
     let app = ["--app-name=System Manager", &icon];
     let entry = ["--hint=string:desktop-entry:system-manager", "--wait"];
-    let button = (!label.is_empty()).then_some(&*action);
+    let actions = [TEXT, BUTTON].map(|name| format!("--action={name}={label}"));
+    let actions = actions.iter().filter(|_| !label.is_empty());
     let send = [seconds, "notify-send"].into_iter().chain(app).chain(entry);
-    let send = send.chain(button).chain(["--id-fd=4", "--", title, text]);
+    let send = send
+        .chain(actions.map(String::as_str))
+        .chain(["--id-fd=4", "--", title, text]);
     let waiting = cx.cmd("timeout", send).fd(4, shows.into()).allow(&[124]);
     let (shown, (chosen, ended)) = std::thread::scope(|scope| {
         // The id comes once it shows, and the handle with it, while it still waits.
@@ -481,9 +515,20 @@ fn withdraw(cx: &Cx, handle: &str) -> Result {
     let Some(id) = standing(cx, handle) else {
         return Ok(());
     };
-    let close = call(cx, "5s", NOTIFICATIONS, &["CloseNotification", "u", id]);
     // Whatever it prints is no part of what the operation answers.
-    close.mute().run()
+    let close = |service| call(cx, "5s", service, &["CloseNotification", "u", id]).mute();
+    // GNOME refuses while the program that showed it still waits. Its shell, which it hands the
+    // call to, does not.
+    if close(NOTIFICATIONS).allow(&[1]).ok() {
+        return Ok(());
+    }
+    close([SHELL[0], NOTIFICATIONS[1], NOTIFICATIONS[2]]).run()
+}
+
+/// Whether the connection is metered. One nobody knows of is not.
+fn metered(cx: &mut Cx, _: &[String]) -> Result {
+    let (answer, ended) = call(cx, "5s", CONNECTION, &["GetMetered"]).said();
+    METERED.tell(&(ended.is_ok() && answer == "b true"))
 }
 
 /// Started as its own unit, so it outlives the timer's service that asks for it.

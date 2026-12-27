@@ -20,6 +20,8 @@ const HISTORY: usize = 1000;
 /// How long an unfinished line stands still before it counts as a question in unknown words.
 /// Output pauses mid-line for a moment at most, a program waits for its answer far longer.
 const QUIET: Duration = Duration::from_secs(1);
+/// How long it stands still before it ends a run nobody watches.
+const PATIENCE: Duration = Duration::from_secs(60);
 /// How long a stop may take before it is repeated as an interrupt, and then as a hang-up.
 const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
 
@@ -282,9 +284,8 @@ impl Run {
         let all = self.recent.make_contiguous();
         let recent = &all[all.len().saturating_sub(12)..];
         self.prompt = Prompt::detect(&current, recent);
-        // On a terminal shown anyway the person sees every question.
-        if !self.verbose
-            && !self.handed
+        // A program on the whole screen, as an editor, asks in no line.
+        if !self.screen.screen().alternate_screen()
             && self.prompt.is_none()
             && self.asked.is_none()
             && prompt::asks(&current)
@@ -376,9 +377,10 @@ impl Run {
         self.declined.is_some()
     }
 
-    /// A question in words not known here waits on the terminal.
+    /// A question in words not known here waits on the terminal. On one shown anyway the person
+    /// sees it.
     pub fn waiting(&self) -> Option<&str> {
-        self.asked.as_deref()
+        self.asked.as_deref().filter(|_| !self.verbose)
     }
 
     /// What passing time brings: a question that shows only by standing still, a stop to repeat.
@@ -446,6 +448,12 @@ impl Run {
     /// Whether it stands at a question only the person answers, as last looked at.
     pub fn asks(&self) -> bool {
         self.exit.is_none() && (self.prompt.is_some() || self.asked.is_some())
+    }
+
+    /// As `asks`, where nobody is there to tell a question in unknown words from a build that says
+    /// nothing in the middle of a line.
+    pub fn stuck(&self) -> bool {
+        self.asks() && (self.prompt.is_some() || self.heard.elapsed() >= PATIENCE)
     }
 
     pub fn interrupt(&self) {
@@ -765,6 +773,31 @@ mod tests {
             (Some(3), Some("Stopped"))
         );
         assert_eq!((said(&run, "interrupted"), said(&run, "gone")), (2, 1));
+    }
+
+    #[test]
+    fn a_question_in_words_not_known_asks_on_a_terminal_shown_anyway_too() {
+        for (verbose, waiting) in [(false, Some("Which one, then?")), (true, None)] {
+            let (mut run, rx) = run("read -r -p 'Which one, then?' a");
+            // As an AUR helper gets the terminal with verbose output.
+            (run.verbose, run.handed) = (verbose, verbose);
+            until(&mut run, &rx, Run::asks);
+            assert_eq!(run.waiting(), waiting);
+            // It may as well be a build at work.
+            assert!(!run.stuck());
+            run.heard -= PATIENCE;
+            assert!(run.stuck());
+        }
+    }
+
+    #[test]
+    fn a_program_on_the_whole_screen_asks_nothing() {
+        let (mut run, rx) = run("printf '\\e[?1049h:'; read -r a");
+        run.handed = true;
+        until(&mut run, &rx, |run| run.lines.current() == ":");
+        run.heard -= QUIET;
+        run.tick();
+        assert!(!run.asks());
     }
 
     #[test]

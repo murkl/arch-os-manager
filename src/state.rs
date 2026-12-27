@@ -16,6 +16,10 @@ pub struct State {
     /// closes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification: Option<String>,
+    /// When the updates were last read, in seconds since the epoch, for an interval longer than
+    /// the timer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<i64>,
 }
 
 impl State {

@@ -57,6 +57,11 @@ fn handed(program: &mut Command, sandbox: &Sandbox) {
     }
 }
 
+/// A notification server, and the state with a notification it still shows.
+const SERVER: &str =
+    r#"case "$*" in *GetId) echo 's "bus1"' ;; *GetNameOwner*) echo 's ":1.42"' ;; esac"#;
+const STANDING: &str = "notification: 'bus1 :1.42 7'";
+
 struct Bus {
     daemon: Child,
     address: String,
@@ -325,6 +330,7 @@ fn the_service_file_starts_the_connector() {
     assert_eq!(lines, expected);
     let source = include_str!("../../src/connector/mod.rs");
     assert!(source.contains(&format!("const NAME: &str = \"{NAME}\";")));
+    assert!(source.contains(&format!("const CLIENT: &str = \"{CLIENT}\";")));
     let package = include_str!("../../aur/PKGBUILD");
     assert!(package.contains(&format!(" assets/{NAME}.service")));
 }
@@ -507,14 +513,14 @@ fn the_interface_follows_and_answers_an_update_another_program_started() {
             .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LONG);
         let names: Result<(Vec<String>,), _> =
             daemon.method_call("org.freedesktop.DBus", "ListNames", ());
-        // The bus, this client and the interface.
+        // This client and the interface, which listens to the connector and to the desktop.
         names
             .unwrap()
             .0
             .iter()
             .filter(|n| n.starts_with(':'))
             .count()
-            == 2
+            == 3
     });
     // A service the bus starts has its name only after a while.
     let since = Instant::now();
@@ -540,6 +546,17 @@ fn the_interface_follows_and_answers_an_update_another_program_started() {
     client.until(|run| run["state"] == "done");
     screen.shows("Done");
     let () = client.call("Dismiss", (run,)).unwrap();
+}
+
+#[test]
+fn an_update_whose_service_died_shows_as_interrupted() {
+    let bus = Bus::new("died", UPDATE);
+    let client = bus.client();
+    client.begin("upgrade run", &[]);
+    let screen = Screen::new(&bus, "upgrade");
+    screen.shows("3 of 12 done");
+    signal(bus.service(&client), rustix::process::Signal::KILL);
+    screen.shows("Operation interrupted");
 }
 
 #[test]
@@ -685,6 +702,54 @@ fn a_run_of_the_interface_is_announced_with_the_connector_on_and_starts_no_servi
 }
 
 #[test]
+fn an_update_of_the_interface_is_announced_once_a_check_sees_it_and_at_its_end() {
+    let bus = Bus::new("announced-update", "await go");
+    bus.sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let client = bus.client();
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = told.clone();
+    let rule = dbus::message::MatchRule::new_signal(NAME, "Changed").with_path(PATH);
+    let heard = move |(): (), _: &Connection, _: &dbus::Message| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    };
+    client.0.add_match(rule, heard).unwrap();
+    let times = |n: usize| {
+        wait_until("the signal", || {
+            client.0.process(Duration::from_millis(20)).unwrap();
+            told.load(std::sync::atomic::Ordering::Relaxed) == n
+        })
+    };
+    let lock = bus.sandbox.file("runtime/system-manager-upgrade.lock", "");
+    let lock = std::fs::File::open(lock).unwrap();
+    let mut screen = Screen::new(&bus, "upgrade");
+    screen.shows("Install now");
+    screen.types("\r");
+    screen.shows("Password");
+    screen.types("right\r");
+    times(1);
+    let free = rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive);
+    assert!(free.is_err(), "told before the run holds its lock");
+    let before = bus
+        .calls()
+        .iter()
+        .filter(|c| c.contains("checkupdates"))
+        .count();
+    let (status,): (PropMap,) = client.call("Check", ()).unwrap();
+    assert_eq!(status["running"].0.as_str(), Some("upgrade"));
+    assert!(!status.contains_key("updates"));
+    let after = bus
+        .calls()
+        .iter()
+        .filter(|c| c.contains("checkupdates"))
+        .count();
+    assert_eq!(before, after);
+    bus.go("go");
+    screen.shows("Done");
+    times(2);
+}
+
+#[test]
 fn a_run_the_interface_was_left_with_is_announced_at_its_end() {
     let told = announced("left", true, "await go", |bus, mut screen| {
         let pid = rustix::process::Pid::from_child(&screen.program);
@@ -694,6 +759,57 @@ fn a_run_the_interface_was_left_with_is_announced_at_its_end() {
         assert!(screen.program.wait().unwrap().success());
     });
     assert_eq!(told, 1);
+}
+
+/// No page is left to read what the run installed.
+#[test]
+fn the_end_of_a_run_the_interface_was_left_with_closes_the_notification_of_updates() {
+    for (checked, closes) in [("exit 2", true), ("echo 'foo 1 -> 2'", false)] {
+        announced("left-notified", false, "await go", |bus, mut screen| {
+            let sandbox = &bus.sandbox;
+            sandbox.stand_in("busctl", SERVER);
+            sandbox.stand_in("checkupdates", checked);
+            sandbox.file("home/.arch-os/state.yaml", STANDING);
+            let pid = rustix::process::Pid::from_child(&screen.program);
+            rustix::process::kill_process(pid, rustix::process::Signal::HUP).unwrap();
+            screen.shows("waiting for the run to end");
+            let closed = || {
+                bus.calls()
+                    .iter()
+                    .any(|c| c.ends_with("CloseNotification u 7"))
+            };
+            assert!(!closed());
+            bus.go("go");
+            assert!(screen.program.wait().unwrap().success());
+            assert_eq!(closed(), closes, "{checked}");
+        });
+    }
+}
+
+#[test]
+fn the_update_page_offers_none_while_another_manager_updates() {
+    let bus = Bus::new("elsewhere", "exit 0");
+    bus.sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let lock = bus.sandbox.file("runtime/system-manager-upgrade.lock", "");
+    let lock = std::fs::File::open(lock).unwrap();
+    let hold = || rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let screen = Screen::new(&bus, "upgrade");
+    screen.shows("Install now");
+    // On the page that is open, and on the one opened meanwhile.
+    hold();
+    screen.shows("Another operation running");
+    let late = Screen::new(&bus, "upgrade");
+    late.shows("Another operation running");
+    for screen in [&screen, &late] {
+        let shown = screen.shown.lock().unwrap().screen().contents();
+        assert!(
+            !shown.contains("Install now") && !shown.contains("foo"),
+            "{shown}"
+        );
+    }
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock).unwrap();
+    screen.shows("Install now");
+    late.shows("Install now");
 }
 
 /// Its end shows only a moment after the program is gone, for its last output.
@@ -983,6 +1099,25 @@ fn a_check_says_why_the_updates_are_unknown() {
 }
 
 #[test]
+fn a_check_without_updates_closes_their_notification() {
+    let bus = Bus::new("withdrawn", "exit 0");
+    let sandbox = &bus.sandbox;
+    sandbox.stand_in("busctl", SERVER);
+    let closed = |updates: &str| {
+        sandbox.file("home/.arch-os/state.yaml", STANDING);
+        sandbox.stand_in("checkupdates", updates);
+        let (_,): (PropMap,) = bus.client().call("Check", ()).unwrap();
+        let state = std::fs::read_to_string(sandbox.path("home/.arch-os/state.yaml")).unwrap();
+        let close = |call: &String| call.contains("CloseNotification u 7");
+        (bus.calls().iter().any(close), !state.contains("bus1"))
+    };
+    assert_eq!(closed("echo 'foo 1 -> 2'"), (false, false));
+    // Out of reach is not up to date.
+    assert_eq!(closed("exit 1"), (false, false));
+    assert_eq!(closed("exit 2"), (true, true));
+}
+
+#[test]
 fn a_mirror_list_is_saved_as_the_client_sent_it() {
     let kept = r#"if [ "$1" = install ]; then /usr/bin/cp -- "${@: -2:1}" "${0%/bin/*}/saved"; fi"#;
     let bus = Bus::new("mirrors", kept);
@@ -1000,6 +1135,85 @@ fn a_mirror_list_is_saved_as_the_client_sent_it() {
         .unwrap();
     let failed = client.until(|run| run["state"] == "failed");
     assert_eq!(failed["headline"], "Mirror list with other settings");
+}
+
+/// A service of the test in place of the portal, as the desktop has it.
+struct Portal(Client);
+
+impl Portal {
+    fn new(bus: &Bus) -> Portal {
+        let portal = bus.client();
+        let name = "org.freedesktop.portal.Desktop";
+        portal.0.request_name(name, false, false, true).unwrap();
+        Portal(portal)
+    }
+
+    /// The next hold of a logout it is asked for: by whom and why.
+    fn held(&self) -> Option<(String, String)> {
+        let next = || self.0.0.channel().blocking_pop_message(LONG / 20).unwrap();
+        while let Some(call) = next() {
+            if call.member().as_deref() == Some("Inhibit") {
+                let (_, what, options): (String, u32, PropMap) = call.read3().unwrap();
+                assert_eq!(what, 1, "no logout");
+                let why = options["reason"].0.as_str().unwrap().to_string();
+                return Some((call.sender().unwrap().to_string(), why));
+            }
+        }
+        None
+    }
+
+    /// Whether who asked is still on the bus, for which the portal keeps the hold.
+    fn keeps(&self, who: &str) -> bool {
+        let bus = "org.freedesktop.DBus";
+        let daemon = self.0.0.with_proxy(bus, "/org/freedesktop/DBus", LONG);
+        let there: (bool,) = daemon.method_call(bus, "NameHasOwner", (who,)).unwrap();
+        there.0
+    }
+}
+
+#[test]
+fn a_run_that_elevates_holds_a_logout_off_until_it_ends() {
+    let bus = Bus::new("logout", "await go");
+    bus.sandbox.file("stamp", "");
+    let portal = Portal::new(&bus);
+    let start = |also: &[(&str, &str)]| {
+        let op = as_program("packages remove foo");
+        let mut run = bus.sandbox.command(&op, &[RUN, also].concat(), "");
+        run.env("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        handed(&mut run, &bus.sandbox);
+        run.stderr(Stdio::null()).spawn().unwrap()
+    };
+    // Whoever started it may be gone.
+    let mut run = start(&[]);
+    let (who, why) = portal.held().expect("a hold");
+    assert_eq!(why, "Test");
+    wait_until("the program", || bus.called("runs"));
+    assert!(portal.keeps(&who));
+    // Over SSH the logout of the desktop ends nothing.
+    let mut remote = start(&[("SSH_CONNECTION", "a 1 b 22")]);
+    assert_eq!(portal.held(), None);
+    bus.go("go");
+    assert!(run.wait().unwrap().success() && remote.wait().unwrap().success());
+    wait_until("the end of the hold", || !portal.keeps(&who));
+}
+
+#[test]
+fn a_run_of_the_connector_holds_a_logout_off_once() {
+    let bus = Bus::new("logout-once", "await go");
+    let portal = Portal::new(&bus);
+    let client = bus.client();
+    client.begin("packages remove", &["foo"]);
+    client.until(|run| run["state"] == "running");
+    // That of the password check is over.
+    let held: Vec<_> = std::iter::from_fn(|| portal.held()).collect();
+    let held: Vec<_> = held.iter().filter(|(who, _)| portal.keeps(who)).collect();
+    let [(who, why)] = held[..] else {
+        panic!("{held:?}");
+    };
+    assert_eq!(why, "Removing");
+    bus.go("go");
+    client.until(|run| run["state"] == "done");
+    wait_until("the end of the hold", || !portal.keeps(who));
 }
 
 #[test]
@@ -1101,4 +1315,97 @@ fn calls_at_random_leave_the_run_alone() {
     assert_eq!(client.run()["state"], "running");
     bus.go("go");
     client.until(|run| run["state"] == "done");
+}
+
+const CLIENT: &str = "io.github.murkl.SystemManager1.Client";
+
+/// Where a click on the notification of an update leads, `update` to the run of the connector and
+/// `window` to the page. A client is there and the news are read, but for what `lay` changes.
+fn clicked(name: &str, action: &str, lay: impl FnOnce(&Bus, &Client)) -> &'static str {
+    let bus = Bus::new(&format!("button-{name}"), "exit 0");
+    let sandbox = &bus.sandbox;
+    let answered = format!("*notify-send*) echo 17 >&4; echo {action} ;;");
+    let passed = r#"*) shift; "$@" ;;"#;
+    sandbox.stand_in(
+        "timeout",
+        &format!("case \"$*\" in {answered} {passed} esac"),
+    );
+    sandbox.stand_in("notify-send", "exit 0");
+    sandbox.stand_in("busctl", SERVER);
+    sandbox.stand_in("systemd-run", "exit 0");
+    sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    helper(sandbox, "paru", "exit 0", "exit 0", "echo 'bar 1 -> 2'");
+    let feed = "<rss><item><link>https://archlinux.org/news/new/</link></item></rss>";
+    sandbox.stand_in("curl", &format!("echo '{feed}'"));
+    let read = "news-read:\n- https://archlinux.org/news/new/\n";
+    sandbox.file("home/.arch-os/state.yaml", read);
+    sandbox.file("runtime/display", "");
+    let client = bus.client();
+    client.0.request_name(CLIENT, false, false, false).unwrap();
+    lay(&bus, &client);
+    let env = [
+        ("DBUS_SESSION_BUS_ADDRESS", &*bus.address),
+        ("WAYLAND_DISPLAY", "display"),
+    ];
+    let mut notify = sandbox.command(&[PROGRAM.into(), "notify".into()], &env, "");
+    handed(&mut notify, sandbox);
+    let ended = notify.output().unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    let page = format!("systemd-run --user --collect --quiet -- {PROGRAM} upgrade");
+    let started = owned(&client) && client.run()["operation"] == "upgrade run";
+    match (started, bus.calls().contains(&page)) {
+        (true, false) => "update",
+        (false, true) => "window",
+        both => panic!("{name}: {both:?} {:?}", bus.calls()),
+    }
+}
+
+#[test]
+fn the_button_of_a_notification_updates_where_a_client_shows_the_run() {
+    assert_eq!(clicked("client", "open", |_, _| ()), "update");
+    assert_eq!(clicked("text", "default", |_, _| ()), "window");
+}
+
+#[test]
+fn the_button_of_a_notification_opens_the_window_where_the_connector_cannot_update() {
+    let without = clicked("alone", "open", |_, client| {
+        client.0.release_name(CLIENT).unwrap();
+    });
+    assert_eq!(without, "window");
+    let off = clicked("off", "open", |bus, _| {
+        bus.sandbox.file("home/.arch-os/settings.yaml", "");
+    });
+    assert_eq!(off, "window");
+    let busy = clicked("busy", "open", |_, client| {
+        client.start("repair run", &[]).unwrap();
+    });
+    assert_eq!(busy, "window");
+}
+
+#[test]
+fn the_button_of_a_notification_opens_the_window_where_something_is_to_be_read_first() {
+    let only_aur = |bus: &Bus| {
+        bus.sandbox.stand_in("checkupdates", "exit 2");
+    };
+    assert_eq!(clicked("review", "open", |bus, _| only_aur(bus)), "window");
+    let unreviewed = clicked("unreviewed", "open", |bus, _| {
+        only_aur(bus);
+        let settings = "connector: true\naur-review: false";
+        bus.sandbox.file("home/.arch-os/settings.yaml", settings);
+    });
+    assert_eq!(unreviewed, "update");
+    let unread = clicked("news", "open", |bus, _| {
+        bus.sandbox
+            .file("home/.arch-os/state.yaml", "news-read: []\n");
+    });
+    assert_eq!(unread, "window");
+    let unknown = clicked("no-news", "open", |bus, _| {
+        bus.sandbox.stand_in("curl", "exit 22");
+    });
+    assert_eq!(unknown, "window");
+    let slow = clicked("slow-news", "open", |bus, _| {
+        bus.sandbox
+            .stand_in("curl", "/usr/bin/sleep 8; echo '<rss></rss>'");
+    });
+    assert_eq!(slow, "window");
 }

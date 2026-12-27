@@ -11,16 +11,33 @@ use crate::i18n;
 use crate::ops;
 use crate::run::{self, Failure, query, query_bytes_within};
 use crate::settings::Settings;
-use crate::target::{PAGES, Target, commands};
+use crate::target::{PAGES, Target};
 
+/// How to start the program, in English as every answer in the terminal.
 fn help() -> String {
-    let (title, rows) = commands();
-    let width = rows.iter().map(|(arg, _)| arg.len()).max().unwrap_or(0) + 2;
-    let mut help = format!("{title}\n");
-    for (arg, what) in rows {
-        help += &format!("  {arg:<width$} {what}\n");
-    }
-    help + "\n"
+    // Two lines, as one is too long for a small terminal.
+    let (first, last) = PAGES.split_at(PAGES.len().div_ceil(2));
+    let [first, last] = [first, last].map(|pages| {
+        let ids: Vec<_> = pages.iter().map(|page| page.id()).collect();
+        ids.join(", ")
+    });
+    format!(
+        "\
+Usage
+  system-manager [--window] [<page>]
+  system-manager <command>
+
+Pages
+  {first}
+  {last}
+
+Commands
+  check    Lists pending updates. Exits with 2 if there are none.
+  notify   Notifies about pending updates. With --new, only about new ones.
+  report   Writes a bug report from the log.
+
+"
+    )
 }
 
 /// Prints an answer and ends as `code` says, or fails where it is lost. A reader that has read
@@ -361,10 +378,15 @@ fn check() -> ExitCode {
 
 fn notify(only_new: bool) -> ExitCode {
     let settings = settings();
+    if only_new && let Some(why) = crate::integration::held_back(&settings) {
+        crate::info!("notify: {why}");
+        return say(&format!("updates: {why}\n"), ExitCode::SUCCESS);
+    }
     let read = pending(&settings);
     let page = crate::ui::window::can_open().then(|| Target::Upgrade.id());
-    let shown =
-        read.and_then(|pending| crate::integration::notify(&settings, pending, only_new, page));
+    let update = crate::connector::client::update;
+    let shown = read
+        .and_then(|pending| crate::integration::notify(&settings, pending, only_new, page, update));
     match shown {
         Ok(()) => ExitCode::SUCCESS,
         Err(f) => {

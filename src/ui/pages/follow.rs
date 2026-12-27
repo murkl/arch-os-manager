@@ -36,6 +36,8 @@ pub struct FollowPage {
     reading: Option<Task<Option<Vec<String>>>>,
     read: Option<Instant>,
     ended: Option<Instant>,
+    /// Its failure showed here.
+    seen: bool,
     result: Detail,
 }
 
@@ -52,6 +54,7 @@ impl FollowPage {
             reading: None,
             read: None,
             ended: None,
+            seen: false,
             result: Detail::default(),
         };
         page.question.set(page.prompt());
@@ -169,6 +172,7 @@ impl FollowPage {
     }
 
     fn draw_end(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
+        self.seen = self.run.state == State::Failed;
         let run = &self.run;
         let headline = |word: &str| run.headline.clone().unwrap_or_else(|| word.into());
         let lead = |icon, tone, word| {
@@ -206,6 +210,17 @@ impl FollowPage {
         acts.push(back.does(Does::Back));
         self.result.set(body, acts);
         self.result.draw(area, buf, ctx);
+    }
+}
+
+/// The service keeps a failure until somebody saw it. The page goes in many ways, by back, by
+/// what follows and with the window.
+impl Drop for FollowPage {
+    fn drop(&mut self) {
+        if self.seen {
+            let id = self.run.id;
+            serial(move || client::dismiss(id));
+        }
     }
 }
 
@@ -333,6 +348,10 @@ impl Page for FollowPage {
         Flow::Stay
     }
 
+    fn engaged(&self) -> bool {
+        self.ended.is_none()
+    }
+
     fn typing(&self) -> bool {
         self.ended.is_none()
             && matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. }))
@@ -456,11 +475,16 @@ mod tests {
         for text in ["Package manager running", "Try again later.", "Repair"] {
             assert!(shown.contains(text), "{text}: {shown}");
         }
+        assert!(page.seen);
         ctx.followed = None;
         assert!(matches!(page.tick(&mut ctx), Flow::Stay));
 
         let (mut page, mut ctx) = followed(json!({"state": "starting"}));
         ctx.followed = None;
         assert!(matches!(page.tick(&mut ctx), Flow::Pop));
+        assert!(!page.seen);
+        let (mut page, mut ctx) = followed(json!({}));
+        goes_on(&mut page, &mut ctx, json!({"state": "done"}));
+        assert!(!page.seen);
     }
 }

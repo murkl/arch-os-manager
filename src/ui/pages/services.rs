@@ -130,6 +130,14 @@ impl Page for ServicesPage {
         })
     }
 
+    /// The filter is always there, and counts only with something in it.
+    fn engaged(&self) -> bool {
+        self.list
+            .filter
+            .as_ref()
+            .is_some_and(|f| !f.text.is_empty())
+    }
+
     fn typing(&self) -> bool {
         self.list.typing()
     }

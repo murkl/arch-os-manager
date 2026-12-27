@@ -10,7 +10,7 @@ use ratatui::style::Color;
 
 use crate::i18n::t;
 use crate::ui::draw::{cut, geometry, put, width};
-use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
+use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Style, Tone};
 
 const NAME: &str = "System Manager";
 
@@ -79,17 +79,21 @@ const STEPS: [&[&str]; 3] = [
 ];
 
 /// The mark in the largest step that takes at most a third of `height` and fits `width`, else
-/// the smallest, as `#` without the `blocks` of the font.
-fn logo(blocks: bool, width: u16, height: u16) -> Vec<String> {
+/// the smallest, as `#` without the blocks of the font. The lower lines go toward the text colour.
+pub fn logo(s: &Style, width: u16, height: u16) -> Vec<(String, Color)> {
     let fits = |step: &&&[&str]| {
         step.len() * 3 <= height as usize && step[0].chars().count() <= width as usize
     };
     let step = STEPS.iter().rev().find(fits).unwrap_or(&STEPS[0]);
-    let line = |line: &&str| match blocks {
-        true => line.to_string(),
-        false => line.replace(['▄', '█', '▀'], "#"),
+    let line = |(i, line): (usize, &&str)| {
+        let line = match s.glyphs.blocks {
+            true => line.to_string(),
+            false => line.replace(['▄', '█', '▀'], "#"),
+        };
+        let share = i as f64 / (step.len() * 3) as f64;
+        (line, mix(s.accent, s.text, share))
     };
-    step.iter().map(line).collect()
+    step.iter().enumerate().map(line).collect()
 }
 
 pub struct SplashPage {
@@ -145,20 +149,19 @@ impl Page for SplashPage {
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         let s = &ctx.style;
         let at = self.at();
-        let logo = logo(s.glyphs.blocks, area.width, area.height);
+        let logo = logo(s, area.width, area.height);
         let rows = logo.len() as u16;
         // The logo, the gap, the name and the version as one block in the middle.
         let top = area.y + area.height.saturating_sub(rows + GAP + 2) / 2;
-        let logo_width = logo[0].chars().count() as u16;
+        let logo_width = width(&logo[0].0) as u16;
         let x = area.x + area.width.saturating_sub(logo_width) / 2;
-        for (i, line) in logo.iter().enumerate() {
+        for (i, (line, target)) in logo.iter().enumerate() {
             let begin = i as u64 * LINE;
             if at < begin {
                 break;
             }
-            // Each line fades in from the background, the lower ones toward the text colour.
-            let target = mix(s.accent, s.text, i as f64 / (logo.len() * 3) as f64);
-            let color = mix(s.background, target, (at - begin) as f64 / FADE as f64);
+            // Each line fades in from the background.
+            let color = mix(s.background, *target, (at - begin) as f64 / FADE as f64);
             put(buf, x, top + i as u16, line, logo_width, s.base().fg(color));
         }
         let type_at = u64::from(rows) * LINE;
@@ -279,7 +282,7 @@ mod tests {
         ctx.generation += 1;
         let small = Rect::new(0, 0, 60, 20);
         // The name is still being typed.
-        let rows = logo(ctx.style.glyphs.blocks, small.width, small.height).len() as u64;
+        let rows = logo(&ctx.style, small.width, small.height).len() as u64;
         let (shown, ended) = ends(&mut page, rows * LINE, small, &mut ctx);
         assert!(!shown.contains(NAME) && !ended);
         let end = page.end.unwrap();

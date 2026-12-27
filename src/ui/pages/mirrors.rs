@@ -203,6 +203,10 @@ impl Page for EditPage {
         }
     }
 
+    fn engaged(&self) -> bool {
+        self.discard.is_some() || self.typing()
+    }
+
     fn typing(&self) -> bool {
         matches!(self.editor, Loaded::Ready(_)) && self.discard.is_none()
     }

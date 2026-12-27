@@ -135,7 +135,7 @@ pub static OPTIONAL: &[(&str, &[Optional])] = &[
                 fact: Some("desktop"),
                 ..Optional::new(
                     "libnotify",
-                    "Shows desktop notifications about new updates.",
+                    "Shows desktop notifications about new updates, questions and failed runs.",
                     |cx| answers(cx, &["notify-send", "--version"]),
                 )
             },

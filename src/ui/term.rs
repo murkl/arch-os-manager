@@ -16,11 +16,14 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Size};
 
 use crate::target::Target;
-use crate::ui::{App, FRAME, Key, Msg};
+use crate::ui::{App, FRAME, Host, Key, Msg};
 
 pub fn run(start: Option<Target>) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(crate::run::QUEUE);
-    let console = std::env::var("TERM").is_ok_and(|t| t == "linux");
+    let host = match std::env::var("TERM").is_ok_and(|t| t == "linux") {
+        true => Host::Console,
+        false => Host::Terminal,
+    };
     let keys = tx.clone();
     std::thread::spawn(move || {
         let mut last = None;
@@ -51,7 +54,7 @@ pub fn run(start: Option<Target>) -> io::Result<()> {
         }
     });
     crate::ui::end_on_signals(tx.clone(), Arc::new(|| {}));
-    let mut app = App::new(tx, Arc::new(|| {}), console, start);
+    let mut app = App::new(tx, Arc::new(|| {}), host, start);
     // A start that fails halfway has taken the terminal already.
     let mut terminal = ratatui::try_init()
         .and_then(|_| Terminal::new(Screen::new(CrosstermBackend::new(io::stdout()))))
@@ -115,7 +118,7 @@ pub fn run(start: Option<Target>) -> io::Result<()> {
     }
     release();
     ratatui::restore();
-    app.attend(&rx);
+    app.attend(rx);
     result
 }
 

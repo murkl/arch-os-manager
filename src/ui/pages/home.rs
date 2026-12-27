@@ -59,7 +59,7 @@ impl HomePage {
     /// The row that is probably meant: a running update, a pending restart,
     /// then pending updates.
     fn suggested(ctx: &Ctx) -> Option<Target> {
-        if ctx.update().is_some() {
+        if ctx.updating() {
             return Some(Target::Upgrade);
         }
         if ctx.shared.system.ready().is_some_and(|s| s.reboot) {
@@ -164,6 +164,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
         return (text, tone, false);
     }
     match target {
+        Target::Upgrade if ctx.updating() => (t("running").into(), Tone::Accent, false),
         Target::Upgrade => state(
             &s.updates,
             |p| match p.updates.len() {
