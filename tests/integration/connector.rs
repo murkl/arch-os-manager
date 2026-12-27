@@ -4,7 +4,6 @@
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, ExitStatus};
 
 use dbus::arg::{AppendAll, ArgType, PropMap, ReadAll, RefArg, Variant};
@@ -42,20 +41,6 @@ const AWAIT: &str = r#"await() { until [ -e "${0%/bin/*}/$1" ]; do
     [ -d "${0%/*}" ] || exit 1
     /usr/bin/sleep 0.02
 done; }"#;
-
-/// Who runs what refuses root, as the tests of the pipeline run as root.
-const NOBODY: u32 = 65534;
-
-/// Has root start the program as someone else, whose the sandbox is then.
-fn handed(program: &mut Command, sandbox: &Sandbox) {
-    if rustix::process::geteuid().is_root() {
-        let owner = format!("{NOBODY}:{NOBODY}");
-        let mut chown = Command::new("/usr/bin/chown");
-        chown.args(["-R", &owner]).arg(&sandbox.dir);
-        assert!(chown.status().unwrap().success());
-        program.uid(NOBODY).gid(NOBODY);
-    }
-}
 
 /// A notification server, and the state with a notification it still shows.
 const SERVER: &str =
@@ -100,7 +85,7 @@ impl Bus {
         );
         let config = sandbox.file("bus.conf", &config);
         let mut daemon = Command::new("/usr/bin/dbus-daemon");
-        handed(&mut daemon, &sandbox);
+        handed(&mut daemon, &sandbox.dir);
         let mut daemon = daemon
             .arg(format!("--config-file={}", config.display()))
             .args(["--nofork", "--print-address"])
@@ -454,7 +439,7 @@ impl Screen {
             .stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(slave);
-        handed(&mut program, &bus.sandbox);
+        handed(&mut program, &bus.sandbox.dir);
         let terminal = std::fs::File::from(master);
         let cells = |n| std::num::NonZeroU16::new(n).unwrap();
         let shown = vt100::Parser::new(cells(size.ws_row), cells(size.ws_col), 0);
@@ -1180,7 +1165,7 @@ fn a_run_that_elevates_holds_a_logout_off_until_it_ends() {
         let op = as_program("packages remove foo");
         let mut run = bus.sandbox.command(&op, &[RUN, also].concat(), "");
         run.env("DBUS_SESSION_BUS_ADDRESS", &bus.address);
-        handed(&mut run, &bus.sandbox);
+        handed(&mut run, &bus.sandbox.dir);
         run.stderr(Stdio::null()).spawn().unwrap()
     };
     // Whoever started it may be gone.
@@ -1348,7 +1333,7 @@ fn clicked(name: &str, action: &str, lay: impl FnOnce(&Bus, &Client)) -> &'stati
         ("WAYLAND_DISPLAY", "display"),
     ];
     let mut notify = sandbox.command(&[PROGRAM.into(), "notify".into()], &env, "");
-    handed(&mut notify, sandbox);
+    handed(&mut notify, &sandbox.dir);
     let ended = notify.output().unwrap();
     assert!(ended.status.success(), "{ended:?}");
     let page = format!("systemd-run --user --collect --quiet -- {PROGRAM} upgrade");

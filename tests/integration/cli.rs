@@ -1,14 +1,10 @@
 //! The command line against a throwaway home.
 
 use std::fs::File;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use super::{PROGRAM, Sandbox, helper};
-
-/// The user `nobody` on Arch Linux.
-const NOBODY: u32 = 65534;
+use super::{PROGRAM, Sandbox, handed, helper};
 
 struct Home(PathBuf);
 
@@ -30,15 +26,7 @@ impl Home {
             .env("HOME", &self.0)
             .env("LANG", "de_DE.UTF-8")
             .env("XDG_CURRENT_DESKTOP", "GNOME");
-        // The program refuses root, which the container of the CI is.
-        if rustix::process::geteuid().is_root() {
-            let chown = Command::new("chown")
-                .args(["-R", &format!("{NOBODY}:{NOBODY}")])
-                .arg(&self.0)
-                .status();
-            assert!(chown.unwrap().success());
-            cmd.uid(NOBODY).gid(NOBODY);
-        }
+        handed(&mut cmd, &self.0);
         cmd
     }
 }
@@ -176,7 +164,9 @@ fn the_timer_checks_once_an_interval_and_not_on_a_metered_connection() {
     let notify = |args: &[&str]| {
         let command = [&[PROGRAM, "notify"], args].concat();
         let command: Vec<String> = command.iter().map(|word| word.to_string()).collect();
-        let outcome = sandbox.run(&command, &[], "");
+        let mut command = sandbox.command(&command, &[], "");
+        handed(&mut command, &sandbox.dir);
+        let outcome = sandbox.outcome(&mut command);
         assert_eq!(outcome.err, "");
         let asked = outcome
             .calls
