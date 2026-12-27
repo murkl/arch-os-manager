@@ -162,10 +162,8 @@ impl Settings {
             let ids: Vec<&str> = Part::ALL.into_iter().map(Part::id).collect();
             return Err(format!("cleanup: {part} is not one of {}", ids.join(", ")));
         }
-        let languages: Vec<&str> = Lang::all().map(Lang::code).collect();
         let helpers = [&helper_names()[..], &["none"]].concat();
         for (key, value, allowed) in [
-            ("language", &s.language, &languages[..]),
             ("aur-helper", &s.aur_helper, &helpers[..]),
             ("diff-tool", &s.diff_tool, &diff_tool_names()[..]),
             (
@@ -377,9 +375,17 @@ mod tests {
     }
 
     #[test]
+    fn a_language_that_is_gone_costs_no_other_setting() {
+        let gone = "language: xx\ntheme: nord\n";
+        let (read, written) = taken_over("settings-language", gone);
+        assert_eq!(read.theme.as_deref(), Some("nord"));
+        assert_eq!(read.language(), Lang::detect());
+        assert_eq!(written, gone, "for when it is back");
+    }
+
+    #[test]
     fn rejects_unknown_keys_and_values() {
         assert!(Settings::parse("colour: red").is_err());
-        assert!(Settings::parse("language: fr").is_err());
         assert!(Settings::parse("aur-helper: pikaur").is_err());
         assert!(Settings::parse("diff-tool: emacs").is_err());
         assert!(Settings::parse("notify: often").is_err());

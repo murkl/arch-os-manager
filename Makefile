@@ -11,7 +11,7 @@ all: build
 
 # What the AUR package depends on and builds with, and the linters.
 deps:
-	source aur/PKGBUILD && sudo pacman -S --needed --noconfirm "$${depends[@]}" "$${makedepends[@]}" shellcheck shfmt
+	source aur/PKGBUILD && sudo pacman -S --needed --noconfirm "$${depends[@]}" "$${makedepends[@]}" gettext shellcheck shfmt
 
 # Every crate names its file where it can panic, below cargo's folder in the home of who
 # builds. A neutral folder stands for it, after the flags the environment brings.
@@ -44,6 +44,7 @@ lint:
 	shfmt -d aur/release.sh
 	cargo clippy --all-targets --locked -- -D warnings
 	shellcheck -S style aur/release.sh
+	for po in po/*.po; do msgfmt -o /dev/null "$$po"; done
 
 # The AUR package of the pushed tag VERSION in dist/aur, and its program for the release page.
 package:
