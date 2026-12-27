@@ -151,10 +151,11 @@ fn a_lock_whose_holder_is_unknown_stays() {
 fn a_quit_ends_the_operation_and_leaves_nothing() {
     let mut sandbox = Sandbox::new("quit");
     let env = aur_package(&mut sandbox, "echo a >PKGBUILD; commit");
-    // bash ignores it, a program it gives way to does not.
+    // bash ignores it, a program it gives way to does not. Only a limit of 1 keeps the kernel from
+    // reporting a crash, 0 still logs one.
     let quit = r#"kill -QUIT "$PPID"
 (/usr/bin/sleep 0.2; kill -QUIT $$) &
-exec /usr/bin/sleep 5"#;
+exec /usr/bin/prlimit --core=1 /usr/bin/sleep 5"#;
     sandbox.stand_in("git", quit);
     let ran = sandbox.op("packages pkgbuild foo", &with(&env, &[]));
     assert_eq!(ran.code, Some(131));
