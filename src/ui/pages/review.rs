@@ -527,7 +527,13 @@ impl Page for ReviewPage {
                 editor.draw(below, buf, ctx);
                 if let Some(answer) = discard {
                     let follows = t("The changes are lost.");
-                    answer.ask(area, buf, t("Discard changes?"), follows, ctx);
+                    answer.ask(
+                        area,
+                        buf,
+                        t("Discard changes?"),
+                        (follows, Tone::Muted),
+                        ctx,
+                    );
                 }
             }
         }

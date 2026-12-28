@@ -307,9 +307,21 @@ impl Sandbox {
             CacheDir) printf '%s\n' DIR/pkg/ DIR/missing/ ;;
             DBPath) echo DIR/db/ ;;
             GPGDir) echo DIR/gnupg/ ;;
+            RootDir) echo DIR/ ;;
+            LogFile) echo DIR/pacman.log ;;
         esac"#;
         let dir = self.dir.display().to_string();
         self.stand_in("pacman-conf", &folders.replace("DIR", &dir))
+    }
+
+    /// linux installed, but not the kernel that runs, and the end of the log of pacman.
+    fn kernel(&self, logged: &[&str]) -> &Sandbox {
+        self.file("usr/lib/modules/7/pkgbase", "linux\n");
+        let logged = logged
+            .iter()
+            .map(|l| format!("[2026-12-28T00:34:51+0100] [ALPM] {l}\n"));
+        self.file("pacman.log", &logged.collect::<String>());
+        self.configured()
     }
 }
 

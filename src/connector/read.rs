@@ -53,6 +53,7 @@ const RUNS: &[(Op, usize)] = &[
     (ops::pacnew::KEEP, 1),
     (ops::pacnew::TAKE, 1),
     (ops::repair::FILES, 0),
+    (ops::repair::KERNEL, 0),
     (ops::repair::KEYRING, 0),
     (ops::repair::REINSTALL, ANY),
     (ops::repair::RUN, 0),
@@ -338,7 +339,7 @@ pub fn check(own: Option<&'static str>) -> Value {
         at_once.spawn(|| files = sources.read(ops::pacnew::LIST, &[]));
         firmware = sources.read(ops::firmware::LIST, &[]);
     });
-    let reboot = sources.known(state).is_some_and(|state| state.reboot);
+    let state = sources.known(state).unwrap_or_default();
     let news = sources.known(news).unwrap_or_default();
     let news = data::news::unread(&news, State::load().news_read.as_deref()).len();
     let services = services.map(|read| sources.known(read));
@@ -347,7 +348,8 @@ pub fn check(own: Option<&'static str>) -> Value {
     let files = sources.known(files).map_or(0, |all| all.len());
     let firmware = sources.known(firmware).map_or(0, |all| all.len());
     let notices: Vec<Value> = [
-        (Target::Reboot, usize::from(reboot)),
+        (Target::Kernel, usize::from(state.kernel_missing)),
+        (Target::Reboot, usize::from(state.reboot)),
         (Target::News, news),
         (Target::Services, failed),
         (Target::Pacnew, files),
@@ -611,7 +613,7 @@ mod tests {
             told(
                 ops::system::STATE,
                 json!({
-                    "hostname": "a", "reboot": true, "kernel": "7", "booted": 1700000000,
+                    "hostname": "a", "reboot": true, "kernel_missing": false, "kernel": "7", "booted": 1700000000,
                     "pacman": "7", "desktop": "GNOME", "session": "wayland",
                 }),
             ),

@@ -15,6 +15,10 @@ pub static AREA: Area = Area {
         ),
         (12, "Files not checked"),
         (13, OUTDATED),
+        (
+            14,
+            "Kernel not in the repositories\nReinstall its package by hand.\n",
+        ),
     ],
     hints: &[GONE],
     ..Area::new(
@@ -47,6 +51,11 @@ pub static AREA: Area = Area {
                 confirm: Some("Reinstall the packages?\nChanges to their files are lost.\n"),
                 ..Operation::new("reinstall", "Reinstalling the altered packages", reinstall)
             },
+            Operation {
+                sudo: true,
+                confirm: Some("Reinstall the kernel?\nAlso installs all pending updates.\n"),
+                ..Operation::new("kernel", "Reinstalling the kernel", kernel)
+            },
         ],
     )
 };
@@ -55,6 +64,7 @@ pub const RUN: Op = AREA.op("run");
 pub const KEYRING: Op = AREA.op("keyring");
 pub const FILES: Op = AREA.op("files");
 pub const REINSTALL: Op = AREA.op("reinstall");
+pub const KERNEL: Op = AREA.op("kernel");
 
 fn run(cx: &mut Cx, _: &[String]) -> Result {
     // libalpm holds its lock open while it works, whichever front end runs it, so only a lock
@@ -118,6 +128,20 @@ fn keyring(cx: &mut Cx, _: &[String]) -> Result {
     }
     cx.sudo("mv", ["--", &new, &gpg]).run()?;
     cx.sudo("rm", ["-rf", "--", &old]).run()
+}
+
+/// The kernels anew, whose hooks put them back into /boot. With every pending update, as a kernel
+/// of its own from newer package lists leaves the system partly updated.
+fn kernel(cx: &mut Cx, _: &[String]) -> Result {
+    let repo = cx.cmd("pacman", ["-Qqn"]).out()?;
+    let mut kernels = super::system::kernels(cx);
+    kernels.retain(|kernel| repo.lines().any(|name| name == kernel));
+    if kernels.is_empty() {
+        return exit(14);
+    }
+    let kernels = kernels.iter().map(String::as_str);
+    cx.sudo("pacman", ["-Syu", "--"].into_iter().chain(kernels))
+        .run()
 }
 
 /// Finds each package whose files lost content, type or existence as pacman -Qkk checks them,

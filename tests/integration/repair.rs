@@ -301,3 +301,19 @@ fn packages_are_reinstalled_only_on_a_system_up_to_date() {
     assert_eq!(failed.calls, ["pacman -Qu", "sudo pacman -S -- bash"]);
     assert_eq!(failed.events, ["fail\t1"]);
 }
+
+#[test]
+fn the_kernel_comes_with_every_pending_update() {
+    let sandbox = Sandbox::new("repair-kernel");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.kernel(&[]);
+    sandbox.stand_in("pacman", "printf '%s\\n' bash linux");
+    let repaired = sandbox.op("repair kernel", &[]);
+    assert_eq!(repaired.code, Some(0));
+    assert!(repaired.calls.contains(&"sudo pacman -Syu -- linux".into()));
+    // One from elsewhere is not theirs to reinstall.
+    sandbox.stand_in("pacman", "echo bash");
+    let foreign = sandbox.op("repair kernel", &[]);
+    assert_eq!(foreign.code, Some(14));
+    assert!(!foreign.calls.iter().any(|call| call.starts_with("sudo")));
+}

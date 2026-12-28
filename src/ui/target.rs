@@ -28,6 +28,7 @@ impl Target {
         use super::icon;
         match self {
             Target::Upgrade => icon::UPDATE,
+            Target::Kernel => icon::REPAIR,
             Target::Reboot => icon::RESTART,
             Target::News => icon::NEWS,
             Target::Packages => icon::PACKAGE,
@@ -98,6 +99,10 @@ impl Target {
         }
         let page: Box<dyn Page> = match self {
             Target::Upgrade => pages::upgrade::open(ctx),
+            Target::Kernel => pages::run::start(
+                pages::run::Job::new(ops::repair::KERNEL, Vec::new()).named(self.label()),
+                ctx,
+            ),
             Target::Reboot => pages::run::start(
                 pages::run::Job::new(ops::system::REBOOT, Vec::new()).named(self.label()),
                 ctx,

@@ -303,20 +303,31 @@ impl NoYes {
         ]
     }
 
-    /// The question in a card over the page: what is asked, what follows, then the answers.
-    pub fn ask(&self, area: Rect, buf: &mut Buffer, question: &str, follows: &str, ctx: &Ctx) {
+    /// The question in a card over the page: what is asked, what follows and how bad that is,
+    /// then the answers.
+    pub fn ask(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        question: &str,
+        (follows, tone): (&str, Tone),
+        ctx: &Ctx,
+    ) {
         let s = &ctx.style;
         let inner = card(area, buf, 8, ctx);
-        let line = |text, tone| {
-            let text = cut(text, inner.width as usize, s.glyphs.ellipsis);
-            (text, tone)
-        };
-        let lines = [
-            line(question, s.bold(Tone::Normal)),
-            line(follows, s.tone(Tone::Muted)),
-        ];
-        for (y, (text, style)) in (inner.y + 1..).zip(lines) {
-            put(buf, inner.x, y, &text, inner.width, style);
+        let room = usize::from(inner.width);
+        let asked = cut(question, room, s.glyphs.ellipsis);
+        put(
+            buf,
+            inner.x,
+            inner.y + 1,
+            &asked,
+            inner.width,
+            s.bold(Tone::Normal),
+        );
+        // Two rows are free above the answers.
+        for (y, text) in (inner.y + 2..).zip(wrap(follows, room).iter().take(2)) {
+            put(buf, inner.x, y, text, inner.width, s.tone(tone));
         }
         self.draw(buf, inner.x, inner.y + 4, ctx);
     }

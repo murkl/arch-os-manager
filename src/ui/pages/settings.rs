@@ -334,7 +334,7 @@ impl Page for SettingsPage {
             Target::Connector => Flow::Push(Box::new(ConfirmPage::new(
                 target.label().into(),
                 t(
-                    "Enable the connector?\nAny program of the session can then read the system and start operations. Root access still requires the password.\n",
+                    "Enable the connector?\nMainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n",
                 ),
                 Tone::Warn,
                 |ctx| {

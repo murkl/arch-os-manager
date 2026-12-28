@@ -373,8 +373,8 @@ fn an_update_runs_from_the_password_to_its_end() {
         (&json!(run), &json!("upgrade run"))
     );
     let (output,): (Vec<String>,) = client.call("Output", ()).unwrap();
-    assert!(output.contains(&"key y".to_string()), "{output:?}");
-    assert!(bus.calls().contains(&"sudo pacman -Syu".to_string()));
+    assert!(output.iter().any(|line| line == "key y"), "{output:?}");
+    assert!(bus.calls().iter().any(|call| call == "sudo pacman -Syu"));
     let () = client.call("Dismiss", (run,)).unwrap();
     assert_eq!(client.run(), json!({}));
 
@@ -987,14 +987,14 @@ fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
     let listed = r#"if [ "$1" = get-updates ]; then meet firmware; fi"#;
     sandbox.stand_in("fwupdmgr", &format!("{met}\n{listed}; echo '{devices}'"));
     sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    sandbox.stand_in("pacman", "echo 'pacman 7.1.0-2'");
+    let takes = "running '60-mkinitcpio-remove.hook'...";
+    sandbox.kernel(&[takes, "transaction interrupted"]);
     let (status,): (PropMap,) = bus.client().call("Check", ()).unwrap();
     let status = status
         .iter()
         .map(|(key, value)| (key.clone(), plain(&value.0)));
-    let mut status: serde_json::Map<String, Value> = status.collect();
-    // A restart is asked for by the kernel of the machine the test runs on.
-    let notices = status["notices"].as_array_mut().unwrap();
-    notices.retain(|notice| notice["page"] != "reboot");
+    let status: serde_json::Map<String, Value> = status.collect();
     let notice = |page: &str, title: &str, text: &str, level: &str| json!({"page": page, "title": title, "text": text, "level": level});
     let update = json!({
         "source": "repo", "name": "foo", "old": "1", "new": "2", "title": "", "branch": "",
@@ -1005,6 +1005,7 @@ fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
         "review": true,
         "unknown": {"services list": "Listing the services failed"},
         "notices": [
+            notice("kernel", "Reinstall kernel", "required", "error"),
             notice("news", "News", "2 unread", "warning"),
             notice("services", "Services", "1 failed", "error"),
             notice("pacnew", "Config updates", "3 open", "warning"),
@@ -1136,8 +1137,16 @@ impl Portal {
     /// The next hold of a logout it is asked for: by whom and why.
     fn held(&self) -> Option<(String, String)> {
         let next = || self.0.0.channel().blocking_pop_message(LONG / 20).unwrap();
+        let mut named = None;
         while let Some(call) = next() {
+            if call.member().as_deref() == Some("Register") {
+                let who = call.sender().unwrap().to_string();
+                named = Some((who, call.read1::<String>().unwrap()));
+            }
             if call.member().as_deref() == Some("Inhibit") {
+                let who = call.sender().unwrap().to_string();
+                let app = "system-manager".to_string();
+                assert_eq!(named, Some((who, app)), "no menu entry named");
                 let (_, what, options): (String, u32, PropMap) = call.read3().unwrap();
                 assert_eq!(what, 1, "no logout");
                 let why = options["reason"].0.as_str().unwrap().to_string();

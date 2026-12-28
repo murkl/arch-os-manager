@@ -52,6 +52,9 @@ msgstr "Aktualisieren"
 msgid "Answer required"
 msgstr "Antwort nötig"
 
+msgid "The system may not start afterwards."
+msgstr "Das System startet danach womöglich nicht mehr."
+
 msgid "Stopped"
 msgstr "Abgebrochen"
 
@@ -107,6 +110,9 @@ msgstr "PGP-Schlüssel {key} von {owner} importieren?"
 #, python-brace-format
 msgid "Which package should provide {what}?"
 msgstr "Welches Paket soll {what} bereitstellen?"
+
+msgid "Reinstall kernel"
+msgstr "Kernel neu installieren"
 
 msgid "Restart"
 msgstr "Neu starten"
@@ -869,6 +875,9 @@ msgstr "Änderungen an ihren Dateien gehen verloren."
 msgid "Reinstall"
 msgstr "Neu installieren"
 
+msgid "The kernel is missing. Reinstall it before a restart."
+msgstr "Der Kernel fehlt. Vor dem Neustart neu installieren."
+
 msgid "new kernel"
 msgstr "neuer Kernel"
 
@@ -1015,10 +1024,10 @@ msgstr ""
 
 msgid ""
 "Enable the connector?\n"
-"Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+"Mainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n"
 msgstr ""
 "Konnektor aktivieren?\n"
-"Jedes Programm der Sitzung kann dann das System auslesen und Vorgänge starten. Root-Rechte erfordern weiterhin das Passwort.\n"
+"Vor allem für die GNOME-Erweiterung von Arch OS, über D-Bus. Jedes Programm der Sitzung kann dann das System auslesen und Vorgänge starten. Root-Rechte erfordern weiterhin das Passwort.\n"
 
 msgid "first installed"
 msgstr "erstes installiertes"
@@ -1436,6 +1445,16 @@ msgstr ""
 "Pakete neu installieren?\n"
 "Änderungen an ihren Dateien gehen verloren.\n"
 
+msgid "Reinstalling the kernel"
+msgstr "Kernel wird neu installiert"
+
+msgid ""
+"Reinstall the kernel?\n"
+"Also installs all pending updates.\n"
+msgstr ""
+"Kernel neu installieren?\n"
+"Installiert auch alle ausstehenden Updates.\n"
+
 msgid ""
 "Package manager running\n"
 "Wait until it finishes.\n"
@@ -1452,6 +1471,13 @@ msgstr ""
 
 msgid "Files not checked"
 msgstr "Dateien nicht geprüft"
+
+msgid ""
+"Kernel not in the repositories\n"
+"Reinstall its package by hand.\n"
+msgstr ""
+"Kernel nicht in den Paketquellen\n"
+"Sein Paket von Hand neu installieren.\n"
 
 msgid "Listing the services"
 msgstr "Dienste werden gelesen"

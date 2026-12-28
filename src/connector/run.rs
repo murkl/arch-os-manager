@@ -437,6 +437,7 @@ impl Engine {
                     "done": count(p.done),
                     "total": count(p.total),
                     "item": some(&p.item),
+                    "risk": run.risk(),
                 })
             }
             Stage::Over { end, .. } => end.clone(),
@@ -1117,6 +1118,18 @@ mod tests {
         b.engine.stop(run).unwrap();
         assert_eq!(b.engine.view()["state"], "stopping");
         assert_eq!(b.ends("stopped")["headline"], "Stopped");
+    }
+
+    #[test]
+    fn a_run_tells_what_a_stop_risks() {
+        let mut b = bench(
+            "exit 0",
+            "echo ':: Processing package changes...'; echo up; /usr/bin/sleep 30",
+        );
+        let run = b.begin(ops::packages::REMOVE, &["foo"]);
+        b.until(|v| v["risk"].is_string());
+        b.engine.stop(run).unwrap();
+        assert!(b.ends("stopped")["risk"].is_null());
     }
 
     #[test]

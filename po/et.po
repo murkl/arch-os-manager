@@ -49,6 +49,9 @@ msgstr ""
 msgid "Answer required"
 msgstr ""
 
+msgid "The system may not start afterwards."
+msgstr ""
+
 msgid "Stopped"
 msgstr ""
 
@@ -103,6 +106,9 @@ msgstr ""
 
 #, python-brace-format
 msgid "Which package should provide {what}?"
+msgstr ""
+
+msgid "Reinstall kernel"
 msgstr ""
 
 msgid "Restart"
@@ -848,6 +854,9 @@ msgstr ""
 msgid "Reinstall"
 msgstr ""
 
+msgid "The kernel is missing. Reinstall it before a restart."
+msgstr ""
+
 msgid "new kernel"
 msgstr ""
 
@@ -992,7 +1001,7 @@ msgstr ""
 
 msgid ""
 "Enable the connector?\n"
-"Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+"Mainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n"
 msgstr ""
 
 msgid "first installed"
@@ -1369,6 +1378,14 @@ msgid ""
 "Changes to their files are lost.\n"
 msgstr ""
 
+msgid "Reinstalling the kernel"
+msgstr ""
+
+msgid ""
+"Reinstall the kernel?\n"
+"Also installs all pending updates.\n"
+msgstr ""
+
 msgid ""
 "Package manager running\n"
 "Wait until it finishes.\n"
@@ -1380,6 +1397,11 @@ msgid ""
 msgstr ""
 
 msgid "Files not checked"
+msgstr ""
+
+msgid ""
+"Kernel not in the repositories\n"
+"Reinstall its package by hand.\n"
 msgstr ""
 
 msgid "Listing the services"
