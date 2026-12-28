@@ -82,8 +82,8 @@ fn state(cx: &mut Cx, _: &[String]) -> Result {
 
 /// Where each kernel has its modules, in a folder by its release.
 fn modules(cx: &Cx) -> PathBuf {
-    let root = cx.configured_one("RootDir").unwrap_or_else(|_| "/".into());
-    Path::new(&root).join("usr/lib/modules")
+    let root = cx.configured_one("RootDir").unwrap_or_default();
+    format!("{root}/usr/lib/modules").into()
 }
 
 /// The package of the kernel with its modules in this folder.
