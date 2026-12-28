@@ -9,6 +9,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 
+use super::home;
 use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
 use crate::ops::{self, Op};
@@ -731,6 +732,10 @@ impl RunPage {
                     );
                 }
                 let mut acts = Vec::new();
+                if let Some((why, act)) = kernel_missing(ctx) {
+                    body.push(why);
+                    acts.push(act);
+                }
                 if let Some(target) = f.page.and_then(Target::from_id).filter(|_| !stopped) {
                     acts.push(
                         Act::new(target.label(), move |ctx: &mut Ctx| {
@@ -846,16 +851,21 @@ impl Page for RunPage {
             self.draw_progress(area, buf, ctx);
         }
         if let Some(answer) = self.cancel {
+            let risk = self.run.as_ref().and_then(Run::risk);
             let (question, follows) = match self.stopping() {
                 true => (
                     t("Leave anyway?"),
-                    t("The operation ends in the background."),
+                    (t("The operation ends in the background."), Tone::Muted),
                 ),
                 // At the question of sudo `Run::interrupt` sends no Ctrl+C.
-                false if self.run.as_ref().is_some_and(Run::refused) => {
-                    (t("Stop the operation?"), t("Ends it immediately."))
-                }
-                false => (t("Stop the operation?"), t("Sends Ctrl+C.")),
+                false if self.run.as_ref().is_some_and(Run::refused) => (
+                    t("Stop the operation?"),
+                    (t("Ends it immediately."), Tone::Muted),
+                ),
+                false => (
+                    t("Stop the operation?"),
+                    risk.map_or((t("Sends Ctrl+C."), Tone::Muted), |r| (r, Tone::Error)),
+                ),
             };
             answer.ask(area, buf, question, follows, ctx);
         }
@@ -1154,7 +1164,19 @@ fn reinstall(packages: Vec<String>) -> Act {
     .icon(icon::REPAIR)
 }
 
-/// What the system asks for after a run, read from it anew: a restart, configuration updates,
+/// What a run left that keeps the system from starting, and what brings it back.
+pub(super) fn kernel_missing(ctx: &Ctx) -> Option<(Block, Act)> {
+    home::visible(Target::Kernel, ctx).then(|| {
+        let why = t("The kernel is missing. Reinstall it before a restart.");
+        let act = Act::new(Target::Kernel.label(), |ctx: &mut Ctx| {
+            replace_with(Target::Kernel, ctx)
+        });
+        let act = act.icon(Target::Kernel.icon()).does(Does::Open);
+        (Block::Text(why.into(), Tone::Error), act)
+    })
+}
+
+/// What the system asks for after a run, read from it anew: a kernel, a restart, configuration updates,
 /// failed services, a clean-up worth doing, further updates. What the run just did is left out.
 pub(super) fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
     let s = &ctx.shared;
@@ -1169,7 +1191,10 @@ pub(super) fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             .does(Does::Open),
         );
     };
-    if s.system.ready().is_some_and(|x| x.reboot) {
+    if home::visible(Target::Kernel, ctx) {
+        step(Target::Kernel, Target::Kernel.attention(1));
+    }
+    if home::visible(Target::Reboot, ctx) {
         step(Target::Reboot, (t("new kernel").into(), Tone::Warn));
     }
     if let Some(files) = s.pacnew.ready().filter(|f| !f.is_empty()) {
@@ -1255,6 +1280,8 @@ fn slot(color: vt100::Color, s: &crate::ui::Style) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::system::System;
+    use crate::ui::Loaded;
 
     #[test]
     fn only_a_live_program_takes_the_mouse_from_the_terminal() {
@@ -1276,6 +1303,41 @@ mod tests {
         assert!(!page.animating(&ctx));
         page.auth = Some(Run::standing_in(op, "exit 0", |_| {}));
         assert!(page.animating(&ctx));
+    }
+
+    #[test]
+    fn a_kernel_a_stop_left_out_comes_before_another_try() {
+        let stopped = |run: &Run| run.tail(1) == ["up"];
+        let (mut page, mut ctx, events) = page_on("echo up; read -r x", stopped);
+        page.run.as_mut().unwrap().stop();
+        while page.outcome.is_none() {
+            let event = events.recv_timeout(Duration::from_secs(20)).ok();
+            event.into_iter().for_each(|e| drop(page.run(e, &mut ctx)));
+            page.tick(&mut ctx);
+        }
+        std::thread::sleep(SETTLE);
+        ctx.reload = None;
+        let offers = |page: &mut RunPage, ctx: &mut Ctx, missing| {
+            ctx.shared.system = Loaded::Ready(System {
+                reboot: !missing,
+                kernel_missing: missing,
+                ..System::default()
+            });
+            let next = next_steps(ops::upgrade::RUN, ctx).len();
+            (ctx.shown(page), next)
+        };
+        let (shown, next) = offers(&mut page, &mut ctx, true);
+        let at = |text: &str| {
+            shown
+                .find(text)
+                .unwrap_or_else(|| panic!("{text}: {shown}"))
+        };
+        assert!(at("The kernel is missing.") < at("Reinstall kernel"));
+        assert!(at("Reinstall kernel") < at("Try again"));
+        assert_eq!(next, 1);
+        let (shown, next) = offers(&mut page, &mut ctx, false);
+        assert!(!shown.contains("kernel"), "{shown}");
+        assert_eq!(next, 1);
     }
 
     #[test]
@@ -1408,6 +1470,19 @@ mod tests {
             page_on("echo up; read -r x", |run| run.tail(1) == ["up"]);
         page.run.as_mut().unwrap().stop();
         assert_eq!(left(&mut page, &mut ctx, &events), []);
+    }
+
+    #[test]
+    fn a_warning_stands_whole_in_the_narrowest_window() {
+        let ctx = Ctx::detached();
+        let area = Rect::new(0, 0, 40, 12);
+        let mut buf = Buffer::empty(area);
+        let warning = "Das System startet danach womöglich nicht mehr.";
+        NoYes::default().ask(area, &mut buf, "Stop?", (warning, Tone::Error), &ctx);
+        let shown: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        for part in warning.split(' ') {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use super::ago;
 use crate::connector::client;
 use crate::data::journal;
+use crate::data::system::System;
 use crate::i18n::{t, tf, tn};
 use crate::run::share;
 use crate::target::{HOME, Target, all};
@@ -56,14 +57,17 @@ impl HomePage {
         rows
     }
 
-    /// The row that is probably meant: a running update, a pending restart,
+    /// The row that is probably meant: a running update, a missing kernel, a pending restart,
     /// then pending updates.
     fn suggested(ctx: &Ctx) -> Option<Target> {
         if ctx.updating() {
             return Some(Target::Upgrade);
         }
-        if ctx.shared.system.ready().is_some_and(|s| s.reboot) {
-            return Some(Target::Reboot);
+        if let Some(target) = [Target::Kernel, Target::Reboot]
+            .into_iter()
+            .find(|target| visible(*target, ctx))
+        {
+            return Some(target);
         }
         ctx.shared
             .updates
@@ -98,8 +102,15 @@ fn says(shown: &str, detail: &str, tone: Tone, ctx: &Ctx) -> bool {
     }
 }
 
-fn visible(target: Target, ctx: &Ctx) -> bool {
-    target != Target::Reboot || ctx.shared.system.ready().is_some_and(|s| s.reboot)
+/// Whether the system asks for it, where it is no page of its own.
+pub(super) fn visible(target: Target, ctx: &Ctx) -> bool {
+    let system = |is: fn(&System) -> bool| ctx.shared.system.ready().is_some_and(is);
+    match target {
+        Target::Kernel => system(|s| s.kernel_missing),
+        // Not before the kernel is back.
+        Target::Reboot => system(|s| s.reboot),
+        _ => true,
+    }
 }
 
 /// A row's state from its value: what `ready` makes of it, else that it loads, is unknown or
@@ -175,7 +186,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             },
             ctx,
         ),
-        Target::Reboot => {
+        Target::Kernel | Target::Reboot => {
             let (text, tone) = target.attention(1);
             (text, tone, false)
         }

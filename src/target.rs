@@ -8,6 +8,7 @@ use crate::ops;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     Upgrade,
+    Kernel,
     Reboot,
     News,
     Packages,
@@ -38,7 +39,12 @@ pub enum Target {
 
 /// The start page, group by group.
 pub const HOME: &[&[Target]] = &[
-    &[Target::Upgrade, Target::Reboot, Target::News],
+    &[
+        Target::Upgrade,
+        Target::Kernel,
+        Target::Reboot,
+        Target::News,
+    ],
     &[Target::Packages, Target::Services, Target::Log],
     &[
         Target::Cleanup,
@@ -67,8 +73,8 @@ pub const SETTINGS: &[&[Target]] = &[
         Target::Flatpak,
         Target::Notifications,
         Target::Desktop,
-        Target::Features,
         Target::Connector,
+        Target::Features,
     ],
     &[Target::About],
 ];
@@ -81,8 +87,9 @@ pub fn all() -> impl Iterator<Item = Target> {
 }
 
 /// The pages the command line opens, as the help names them.
-pub const PAGES: [Target; 12] = [
+pub const PAGES: [Target; 13] = [
     Target::Upgrade,
+    Target::Kernel,
     Target::News,
     Target::Packages,
     Target::Services,
@@ -110,6 +117,7 @@ impl Target {
     pub fn id(self) -> &'static str {
         match self {
             Target::Upgrade => "upgrade",
+            Target::Kernel => "kernel",
             Target::Reboot => "reboot",
             Target::News => "news",
             Target::Packages => "packages",
@@ -146,6 +154,7 @@ impl Target {
     pub fn label(self) -> &'static str {
         match self {
             Target::Upgrade => t("Update"),
+            Target::Kernel => t("Reinstall kernel"),
             Target::Reboot => t("Restart"),
             Target::News => t("News"),
             Target::Packages => t("Packages"),
@@ -178,6 +187,7 @@ impl Target {
     /// What a number of things to see to there reads as, and how much it matters.
     pub fn notice(self, n: usize) -> (String, Level) {
         match self {
+            Target::Kernel => (t("required").into(), Level::Error),
             Target::Reboot => (t("required").into(), Level::Warning),
             Target::News => (tf("{n} unread", &[("n", &n)]), Level::Warning),
             Target::Services => (tf("{n} failed", &[("n", &n)]), Level::Error),

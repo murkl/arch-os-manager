@@ -226,6 +226,7 @@ impl Cx {
             heard: None,
             merged: false,
             terminal: false,
+            last: false,
         }
     }
 
@@ -241,7 +242,9 @@ impl Cx {
             self.op
         );
         let args = args.into_iter().map(|a| a.as_ref().to_os_string());
-        self.cmd("sudo", std::iter::once(program.into()).chain(args))
+        let mut cmd = self.cmd("sudo", std::iter::once(program.into()).chain(args));
+        cmd.last = program == "pacman";
+        cmd
     }
 
     /// Every request leaving the machine but a clone, bound to https, redirects included.
@@ -388,6 +391,9 @@ pub struct Cmd<'a> {
     heard: Option<File>,
     merged: bool,
     terminal: bool,
+    /// An interrupt ends the operation after it, whatever its code. pacman takes one, leaves out
+    /// what is to come and ends with 0.
+    last: bool,
 }
 
 impl Cmd<'_> {
@@ -426,6 +432,12 @@ impl Cmd<'_> {
     /// until `terminal off`.
     pub fn on_terminal(mut self) -> Self {
         self.terminal = true;
+        self
+    }
+
+    /// Ends the operation after it where an interrupt came meanwhile, whatever code it ends with.
+    pub fn last(mut self) -> Self {
+        self.last = true;
         self
     }
 
@@ -578,7 +590,7 @@ impl Cmd<'_> {
             Ok((status, value)) => {
                 // A program that took the interrupt and went on to its end decides by its
                 // code. One that died of it takes the operation with it.
-                if status.signal() == Some(signal as i32) {
+                if self.last || status.signal() == Some(signal as i32) {
                     ended_by(signal);
                 }
                 (crate::process::code(status), value)
@@ -916,17 +928,22 @@ fn stay(why: &str) -> Option<Channel> {
         return None;
     }
     let bus = Channel::get_private(BusType::Session).ok()?;
+    let portal = |interface, method| {
+        let path = "/org/freedesktop/portal/desktop";
+        Message::new_method_call("org.freedesktop.portal.Desktop", path, interface, method).ok()
+    };
+    // GNOME leaves out who holds it off where it finds no menu entry of that name.
+    let named = portal("org.freedesktop.host.portal.Registry", "Register")?;
     const LOGOUT: u32 = 1;
     let options = PropMap::from([("reason".into(), Variant(Box::new(why.to_string()) as _))]);
-    let mut hold = Message::call_with_args(
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Inhibit",
-        "Inhibit",
-        ("", LOGOUT, options),
-    );
-    hold.set_no_reply(true);
-    bus.send(hold).ok()?;
+    let hold = portal("org.freedesktop.portal.Inhibit", "Inhibit")?;
+    for mut call in [
+        named.append2("system-manager", PropMap::new()),
+        hold.append3("", LOGOUT, options),
+    ] {
+        call.set_no_reply(true);
+        bus.send(call).ok()?;
+    }
     bus.flush();
     Some(bus)
 }

@@ -53,6 +53,8 @@ impl Progress {
             || line.starts_with(":: Running post-transaction hooks")
         {
             *self = section(Phase::Hooks);
+        } else if line.starts_with(":: Processing package changes") {
+            *self = section(Phase::Install);
         } else if let Some(rest) = line.strip_prefix("==> Making package: ") {
             *self = Progress {
                 item: rest.split_whitespace().next().unwrap_or_default().into(),

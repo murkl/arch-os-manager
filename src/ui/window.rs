@@ -23,7 +23,9 @@ use winit::window::{
     CursorIcon, ResizeDirection, UserAttentionType, Window, WindowAttributes, WindowId,
 };
 
-use super::raster::{Faces, Fonts, MARGIN, Shown, damage, layout, least, paint, repaint};
+use super::raster::{
+    Faces, Fonts, MARGIN, OPENING, Shown, damage, layout, least, opening_rows, paint, repaint,
+};
 use crate::target::Target;
 use crate::ui::{App, FRAME, Host, Key, Msg, beats, next_beat};
 
@@ -451,6 +453,7 @@ impl Win {
         };
         let scale = window.scale_factor();
         self.fonts.rescale(scale * self.text);
+        self.app.ctx.rows = opening_rows(&self.fonts, scale);
         let least = least(&self.fonts, scale);
         window.set_min_inner_size(Some(least));
         let now = window.inner_size();
@@ -608,7 +611,7 @@ impl ApplicationHandler<()> for Win {
         let attributes = WindowAttributes::default()
             .with_title("System Manager")
             .with_decorations(false)
-            .with_inner_size(LogicalSize::new(1080.0, 720.0));
+            .with_inner_size(LogicalSize::<u32>::from(OPENING));
         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
             attributes,
             "system-manager",

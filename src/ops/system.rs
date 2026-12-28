@@ -1,9 +1,11 @@
 //! The machine as a whole: its state, sudo, a restart and the errors of this boot.
 
+use std::path::{Path, PathBuf};
+
 use super::exec::{read, which};
 use super::{Area, Cx, Op, Operation, Query, Result, exit};
 use crate::data::journal::{self, Entry};
-use crate::data::system::System;
+use crate::data::system::{System, kernel_missing};
 
 /// The code of a sudo that needs the password.
 pub const PASSWORD: i32 = 10;
@@ -63,21 +65,60 @@ fn state(cx: &mut Cx, _: &[String]) -> Result {
     };
     // An updated kernel removes the running one's modules: nothing new loads until a restart.
     // Where no kernel is installed, as in a container, the running one is not this system's.
-    let modules = std::path::Path::new("/usr/lib/modules");
-    let installed = || {
-        std::fs::read_dir(modules)
-            .is_ok_and(|kernels| kernels.flatten().any(|k| k.path().join("pkgbase").exists()))
-    };
-    let current = modules.join(kernel).is_dir() || !installed();
+    let kernels = kernels(cx);
+    let current = modules(cx).join(kernel).is_dir() || kernels.is_empty();
+    let lost = lost(cx, kernel, booted, &kernels);
     STATE.tell(&System {
         hostname: hostname.trim_end_matches('\n').into(),
-        reboot: !current,
+        reboot: !current && !lost,
+        kernel_missing: lost && !working(cx),
         kernel: kernel.into(),
         booted,
         pacman: pacman.into(),
         desktop,
         session: set("XDG_SESSION_TYPE"),
     })
+}
+
+/// Where each kernel has its modules, in a folder by its release.
+fn modules(cx: &Cx) -> PathBuf {
+    let root = cx.configured_one("RootDir").unwrap_or_else(|_| "/".into());
+    Path::new(&root).join("usr/lib/modules")
+}
+
+/// The package of the kernel with its modules in this folder.
+fn package(modules: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(modules.join("pkgbase")).ok()?;
+    Some(name.trim_end().into())
+}
+
+/// The packages of the installed kernels.
+pub fn kernels(cx: &Cx) -> Vec<String> {
+    let folders = std::fs::read_dir(modules(cx)).into_iter().flatten();
+    folders
+        .filter_map(|folder| package(&folder.ok()?.path()))
+        .collect()
+}
+
+/// Whether the log of pacman leaves a kernel out of /boot, as it also does in the middle of an
+/// update.
+fn lost(cx: &Cx, running: &str, booted: Option<i64>, kernels: &[String]) -> bool {
+    let log = cx.configured_one("LogFile").ok();
+    let log = log.and_then(|path| std::fs::read(path).ok());
+    let running = package(&modules(cx).join(running));
+    let started = booted.zip(running.as_deref());
+    log.is_some_and(|log| kernel_missing(&String::from_utf8_lossy(&log), kernels, started))
+}
+
+/// Whether something works with libalpm. Only root sees who holds the lock, and one that was
+/// killed leaves it behind.
+fn working(cx: &Cx) -> bool {
+    let locked = cx.configured_one("DBPath");
+    locked.is_ok_and(|db| Path::new(&db).join("db.lck").exists())
+        && cx
+            .cmd("pgrep", ["-x", "pacman|pamac-daemon|packagekitd"])
+            .quiet()
+            .ok()
 }
 
 /// Whether sudo goes without the password, or proves the one handed to sudo before. Without a

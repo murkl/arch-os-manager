@@ -358,6 +358,11 @@ impl App {
             page.draw(area, frame.buffer_mut(), &mut self.ctx);
         } else {
             let path = page.headed().then_some(&path[..]);
+            let mut area = area;
+            if path.is_none() {
+                frame.buffer_mut().set_style(area, self.ctx.style.base());
+                area.height = area.height.min(self.ctx.rows);
+            }
             let content = draw::frame(area, frame.buffer_mut(), &self.ctx, path);
             page.draw(content, frame.buffer_mut(), &mut self.ctx);
             let mut hints = page.hints(&self.ctx);
@@ -868,10 +873,11 @@ mod tests {
 
     #[test]
     fn the_path_stands_above_every_page_but_the_card() {
+        use crate::ui::raster::ROWS;
         let mut app = app();
         app.push(Box::new(pages::home::HomePage::new()));
         app.push(Box::new(pages::settings::SettingsPage::new(None)));
-        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let backend = ratatui::backend::TestBackend::new(100, ROWS);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut rows = |app: &mut App| {
             let shown = terminal.draw(|frame| app.draw(frame)).unwrap().buffer;
@@ -887,8 +893,14 @@ mod tests {
         app.push(Box::new(pages::settings::AboutPage::new()));
         let card = rows(&mut app);
         assert!(card[..4].concat().trim().is_empty(), "{card:?}");
-        assert!(card[28].contains("esc back"), "{card:?}");
-        assert!(card[28].trim_end().ends_with(crate::version()), "{card:?}");
+        assert!(card[27].contains("esc back"), "{card:?}");
+        assert!(card[27].trim_end().ends_with(crate::version()), "{card:?}");
+        // A larger window leaves the card and its keys where they are.
+        let backend = ratatui::backend::TestBackend::new(100, 80);
+        let mut large = ratatui::Terminal::new(backend).unwrap();
+        let shown = large.draw(|frame| app.draw(frame)).unwrap().buffer;
+        let shown: String = shown.content().iter().map(|cell| cell.symbol()).collect();
+        assert_eq!(shown.trim_end(), card.concat().trim_end());
         app.handle(Msg::Key(Key::Esc));
         assert_eq!(rows(&mut app)[..4], before[..4]);
     }
@@ -954,8 +966,8 @@ mod tests {
     #[test]
     fn a_page_nobody_touched_makes_way_for_another_start() {
         for &target in crate::target::HOME.concat().iter() {
-            // It asks as soon as it opens.
-            if target == Target::Reboot {
+            // They ask as soon as they open.
+            if [Target::Kernel, Target::Reboot].contains(&target) {
                 continue;
             }
             let mut ctx = Ctx::detached();

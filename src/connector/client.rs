@@ -49,6 +49,7 @@ pub struct Run {
     pub step: Option<String>,
     pub phase: Option<String>,
     pub item: Option<String>,
+    pub risk: Option<String>,
     #[serde(default)]
     pub done: u32,
     #[serde(default)]

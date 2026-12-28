@@ -240,7 +240,8 @@ pub fn sync<'a, S: AsRef<OsStr>>(cx: &'a Cx, args: impl IntoIterator<Item = S>) 
         options.extend(["--makepkg".into(), work.file(MAKEPKG).into(), reload.into()]);
     }
     options.extend(args.into_iter().map(|arg| arg.as_ref().to_os_string()));
-    let helper = cx.cmd(&cx.given.aur, options);
+    // paru ends with 130, not by the signal.
+    let helper = cx.cmd(&cx.given.aur, options).last();
     Ok(if cx.asks() {
         helper.on_terminal()
     } else {

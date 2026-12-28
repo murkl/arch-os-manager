@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::DetailPage;
-use super::run::{Now, SETTLE, next_steps, replace_with};
+use super::run::{Now, SETTLE, kernel_missing, next_steps, replace_with};
 use crate::connector::client::{self, Kind, State};
 use crate::i18n::t;
 use crate::run::Prompt;
@@ -190,6 +190,9 @@ impl FollowPage {
         let mut acts = Vec::new();
         if let Some(op) = run.op().filter(|_| run.state == State::Done) {
             acts.extend(next_steps(op, ctx));
+        } else if let Some((why, act)) = kernel_missing(ctx) {
+            body.push(why);
+            acts.push(act);
         }
         if let Some(target) = run.page.as_deref().and_then(Target::from_id) {
             let go = move |ctx: &mut Ctx| replace_with(target, ctx);
@@ -257,9 +260,10 @@ impl Page for FollowPage {
             self.question.draw(area, buf, shows, ctx);
         }
         if let Some(answer) = self.cancel {
-            let follows = match self.run.state {
-                State::Starting => t("Ends it immediately."),
-                _ => t("Sends Ctrl+C."),
+            let follows = match (&self.run.state, &self.run.risk) {
+                (State::Starting, _) => (t("Ends it immediately."), Tone::Muted),
+                (_, Some(risk)) => (&**risk, Tone::Error),
+                _ => (t("Sends Ctrl+C."), Tone::Muted),
             };
             answer.ask(area, buf, t("Stop the operation?"), follows, ctx);
         }
@@ -420,7 +424,11 @@ mod tests {
         assert!(matches!(page.close(&mut ctx), Flow::Quit));
         assert!(page.cancel.is_none());
         page.key(Key::Ctrl('c'), &mut ctx);
-        assert!(ctx.shown(&mut page).contains("Stop the operation?"));
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("Stop the operation?") && shown.contains("Sends Ctrl+C."));
+        // What the service says it risks.
+        let shown = goes_on(&mut page, &mut ctx, json!({"risk": "Breaks it."}));
+        assert!(shown.contains("Breaks it."), "{shown}");
     }
 
     #[test]

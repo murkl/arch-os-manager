@@ -58,6 +58,33 @@ fn an_interrupt_leaves_the_end_to_the_program_that_runs() {
 }
 
 #[test]
+fn an_interrupt_during_pacman_ends_the_update_after_it() {
+    let sandbox = Sandbox::new("interrupt-pacman");
+    sandbox.stand_in(
+        "sudo",
+        r#"trap : INT; kill -INT "$PPID"; /usr/bin/sleep 0.2"#,
+    );
+    sandbox.stand_in("flatpak", "exit 0");
+    let stopped = sandbox.op("upgrade run", &[("flatpak", "on")]);
+    assert_eq!(stopped.calls, ["sudo pacman -Syu"]);
+    assert_eq!(stopped.code, None);
+    // paru tells it by its code alone.
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in(
+        "paru",
+        r#"trap : INT; kill -INT "$PPID"; /usr/bin/sleep 0.2; exit 130"#,
+    );
+    let stopped = sandbox.op("upgrade run", &[("flatpak", "on"), ("aur", "paru")]);
+    assert!(
+        stopped.calls.last().unwrap().starts_with("paru "),
+        "{:?}",
+        stopped.calls
+    );
+    assert_eq!(stopped.code, None);
+}
+
+#[test]
 fn an_interrupt_leaves_the_renewal_of_the_time_stamp_running() {
     let mut renewal = std::process::Command::new(env!("CARGO_BIN_EXE_system-manager"))
         .args(["sudo-renew", &std::process::id().to_string()])

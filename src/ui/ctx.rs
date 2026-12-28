@@ -144,6 +144,8 @@ pub struct Ctx {
     pub desktop: Desktop,
     /// How many times as large the window shows text, none as the desktop asks.
     pub text: Option<f64>,
+    /// The rows of a window that just opened, which a page without a head keeps in a larger one.
+    pub rows: u16,
     pub host: Host,
     pub shared: Shared,
     /// What the machine uses, read anew every few seconds, none before the first reading.
@@ -210,6 +212,7 @@ impl Ctx {
             worn,
             desktop: Desktop::default(),
             text,
+            rows: super::raster::ROWS,
             host,
             shared: Shared::default(),
             usage: None,

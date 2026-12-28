@@ -451,7 +451,8 @@ pub trait Page {
     fn pace(&self) -> Duration {
         BEAT
     }
-    /// The path to it stands above it. A page without has that room as well.
+    /// The path to it stands above it. A page without has that room as well, and in a larger
+    /// window stands as in one that just opened.
     fn headed(&self) -> bool {
         true
     }

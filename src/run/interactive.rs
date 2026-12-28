@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::lines::Lines;
 use super::session::{Event, Session};
-use super::{Failure, Progress, Prompt, prompt, sudo};
+use super::{Failure, Phase, Progress, Prompt, prompt, sudo};
 use crate::i18n::t;
 use crate::ops::{self, Op};
 
@@ -197,6 +197,7 @@ impl Run {
                     if self.verbose && line.trim_start().starts_with(TRACED) {
                         self.tried = false;
                         self.program += 1;
+                        self.progress = Progress::default();
                     }
                     if line.contains(sudo::REJECTED) {
                         sudo::forget();
@@ -231,6 +232,7 @@ impl Run {
                     crate::log::write("RUN", &format!("{}| {command}", self.op));
                     self.trace(&command);
                     self.command = Some(command);
+                    self.progress = Progress::default();
                     self.tried = false;
                     self.program += 1;
                 }
@@ -397,7 +399,8 @@ impl Run {
     }
 
     pub fn stop(&mut self) {
-        if self.stopping.is_none() {
+        // One that has ended keeps the end it came to.
+        if self.stopping.is_none() && self.exit.is_none() {
             self.interrupt();
             self.stopping = Some((Instant::now(), 0));
         }
@@ -405,6 +408,14 @@ impl Run {
 
     pub fn stopping(&self) -> bool {
         self.stopping.is_some()
+    }
+
+    /// What a stop now may leave behind. pacman then skips its last hooks, which put the kernel
+    /// its first ones removed back into /boot.
+    pub fn risk(&self) -> Option<&'static str> {
+        let changes = [Phase::Install, Phase::Remove, Phase::Hooks];
+        let changing = self.progress.phase.is_some_and(|p| changes.contains(&p));
+        changing.then(|| t("The system may not start afterwards."))
     }
 
     /// A run that ended by the person: stopped, or canceled by a no, where the operation declares
@@ -462,13 +473,11 @@ impl Run {
         if self.refused() {
             return self.session.signal(Signal::KILL);
         }
-        // The interrupt for what the operation's ignored hang-up never reaches, as makepkg, the
-        // hang-up for an editor that reads the interrupt as a key.
+        // As a signal, since a typed ^C passes the operation by while sudo keeps the terminal raw.
+        self.session.signal(Signal::INT);
+        // For an editor that reads the interrupt as a key.
         if self.handed {
-            self.session.signal(Signal::INT);
             self.session.signal(Signal::HUP);
-        } else {
-            self.session.write(&[0x03]);
         }
     }
 
@@ -538,7 +547,8 @@ impl Run {
         if at.elapsed() < SETTLE {
             return None;
         }
-        if code == 0 {
+        // pacman takes a stop, leaves out what is to come and ends with 0.
+        if code == 0 && !self.stopping() {
             return Some(Ok(()));
         }
         let mut failure =
@@ -773,6 +783,66 @@ mod tests {
             (Some(3), Some("Stopped"))
         );
         assert_eq!((said(&run, "interrupted"), said(&run, "gone")), (2, 1));
+    }
+
+    #[test]
+    fn a_stopped_run_is_not_done_whatever_its_code_says() {
+        let (mut run, rx) = run("trap 'exit 0' INT; echo up; while :; do /usr/bin/sleep 0.1; done");
+        until(&mut run, &rx, |r| r.tail(KEEP).iter().any(|l| l == "up"));
+        run.stop();
+        until(&mut run, &rx, |r| r.result().is_some());
+        let failure = run.result().unwrap().unwrap_err();
+        assert_eq!(run.halted(&failure), Some("Stopped"));
+        // One that came after the end changes nothing.
+        let (mut run, rx) = run_to_its_end();
+        run.stop();
+        until(&mut run, &rx, |r| r.result().is_some());
+        assert!(run.result().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_stop_reaches_the_operation_behind_a_raw_terminal() {
+        // As sudo sets it for its command, which alone would get a ^C typed.
+        let (mut run, rx) = run(
+            "/usr/bin/stty raw -echo; trap 'echo interrupted; exit 0' INT
+            echo up; /usr/bin/head -c 1 >/dev/null; echo typed",
+        );
+        until(&mut run, &rx, |r| {
+            r.tail(KEEP).iter().any(|l| l.contains("up"))
+        });
+        run.stop();
+        until(&mut run, &rx, |r| r.result().is_some());
+        let said = run.tail(KEEP).join(" ");
+        assert!(
+            said.contains("interrupted") && !said.contains("typed"),
+            "{said}"
+        );
+    }
+
+    fn run_to_its_end() -> (Run, Receiver<Event>) {
+        let (mut run, rx) = run("");
+        until(&mut run, &rx, |r| !r.running());
+        (run, rx)
+    }
+
+    #[test]
+    fn a_stop_is_a_risk_from_the_first_hook_to_the_end_of_pacman() {
+        let (mut run, _rx) = run("");
+        let mut risk = |line: &str| {
+            run.on_event(Event::Output(format!("{line}\r\n").into_bytes()));
+            run.risk().is_some()
+        };
+        for (line, risky) in [
+            ("(1/3) checking package integrity", false),
+            (":: Running pre-transaction hooks...", true),
+            (":: Processing package changes...", true),
+            ("(1/3) upgrading linux", true),
+            (":: Running post-transaction hooks...", true),
+        ] {
+            assert_eq!(risk(line), risky, "{line}");
+        }
+        run.on_event(Event::Told(ops::Event::Program("flatpak update".into())));
+        assert_eq!(run.risk(), None);
     }
 
     #[test]

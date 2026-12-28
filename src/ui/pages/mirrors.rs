@@ -130,7 +130,13 @@ impl Page for EditPage {
         }
         if let Some(answer) = self.discard {
             let follows = t("The changes are lost.");
-            answer.ask(area, buf, t("Discard changes?"), follows, ctx);
+            answer.ask(
+                area,
+                buf,
+                t("Discard changes?"),
+                (follows, Tone::Muted),
+                ctx,
+            );
         }
     }
 

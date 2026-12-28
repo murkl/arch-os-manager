@@ -8,7 +8,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 |---|---|
 | `system-manager` | Opens the interface in the terminal, else in a window |
 | `system-manager --window` | Opens the interface in a window, also `-w` |
-| `system-manager <page>` | Opens `upgrade`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
+| `system-manager <page>` | Opens `upgrade`, `kernel`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
 | `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
@@ -87,7 +87,8 @@ Any other prompt opens the details. `output: verbose` shows runs in the terminal
 
 | Case | Behaviour |
 |---|---|
-| Shutdown, sleep or logout during a run with sudo | Held off, except over SSH. The desktop may offer to log out anyway |
+| Shutdown, sleep or logout during a run with sudo | Held off, except over SSH. The desktop may offer to log out anyway. Without the menu entry of the settings GNOME does not warn |
+| Stop while packages are installed or removed | Asks with a warning, as the system may not start afterwards |
 | Lid closed | Suspends as `LidSwitchIgnoreInhibited` of logind says, by default also during a run |
 | Window or terminal closed | The run goes on, a later question only the person can answer stops it, within a minute at most |
 | Question while the window has no focus | Notification until the answer, needs `libnotify` |
@@ -102,7 +103,8 @@ A run ends with its outcome and what may follow, each with its reason.
 
 | Offer | When |
 |---|---|
-| Restart | A new kernel waits |
+| Reinstall kernel | A stopped update left no kernel in `/boot`. Installs it anew with every pending update. Read from the log of pacman, with mkinitcpio only |
+| Restart | A new kernel waits, unless it is missing |
 | Config updates | `.pacnew` or `.pacsave` files are open |
 | Services | A service failed |
 | Clean up | Marked unneeded packages or 1 GiB in marked parts |
@@ -259,7 +261,7 @@ Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 col
 
 ## Connector
 
-Off by default, switched on under **Settings › Connector**. Any program of the session then reads and runs what the interface does through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
+Mainly for the Arch OS extension for GNOME, over D-Bus. Off by default, switched on under **Settings › Connector**. Any program of the session then reads and runs what the interface does through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
 
 | Part | Value |
 |---|---|
@@ -304,7 +306,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `failed` | Sources that could not be asked: `aur`, `flatpak` |
 | `running` | Area of a run going on, also of the interface |
 | `review` | Whether AUR packages need a review |
-| `notices` | Records of `page`, which is `reboot` where the system needs one, `title`, `text`, `level`: `info`, `warning`, `error` |
+| `notices` | Records of `page`, which is `reboot` where the system needs one and `kernel` where a stopped update left none, `title`, `text`, `level`: `info`, `warning`, `error` |
 | `unknown` | Record of what could not be read, each operation with its headline, then the explanation on the next line |
 
 | Key of `Operations` | Holds |
@@ -320,6 +322,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `state` | `starting`, `running`, `stopping`, `done`, `stopped`, `failed` |
 | `step`, `phase`, `item` | What it does and the package it is at |
 | `done`, `total` | Progress of the phase |
+| `risk` | What a stop now may leave behind, to show before it |
 | `question` | Open question |
 | `headline`, `explanation` | Why it stopped or failed, or what an update left out |
 | `page` | Page of the interface that fixes the failure |
@@ -365,7 +368,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `services list` | `system` or `user` | Records of `unit`, `description`, `active`, `enabled`, `session`, `user`. The desktop session ends without a unit of `session` |
 | `services log` | `system` or `user`, unit | Last 30 records of `time` in microseconds, `ident`, `message` |
 | `system errors` | | As `services log`, the last 500 |
-| `system state` | | `hostname`, `kernel`, `booted` in seconds, `pacman`, `desktop`, `session`, `reboot` |
+| `system state` | | `hostname`, `kernel`, `booted` in seconds, `pacman`, `desktop`, `session`, `reboot`, `kernel_missing` |
 | `upgrade list` | | `updates` as records of `source`, `name`, `old`, `new`, `title`, `branch`, and `failed` |
 | `upgrade aur` | | As `upgrade list`, only the AUR |
 | `upgrade news` | | Records of `title`, `link`, `date`, `html` |
@@ -386,7 +389,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `mirrors save` | the mirror list as text |
 | `services system`, `services user` | `start`, `stop`, `restart`, `enable` or `disable`, then the unit |
 | `firmware update` | |
-| `repair run`, `repair keyring`, `repair files` | |
+| `repair run`, `repair keyring`, `repair files`, `repair kernel` | |
 | `repair reinstall` | packages |
 | `desktop extension-install`, `desktop extension-remove` | none, installs or removes `gnome-arch-update` |
 | `system reboot` | |

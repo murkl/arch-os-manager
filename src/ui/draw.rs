@@ -3,6 +3,7 @@
 use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
 use ratatui::style::Style as Cell;
+use ratatui::widgets::{Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Ctx, Does, Tone};
@@ -426,7 +427,8 @@ pub fn card(area: Rect, buf: &mut Buffer, h: u16, ctx: &Ctx) -> Rect {
         return Rect::new(x, y, 0, 0);
     }
     let outer = Rect::new(x, y, w, h);
-    buf.set_style(outer, s.base());
+    // What lies under it leaves neither its text nor its inversion.
+    Clear.render(outer, buf);
     for row in outer.rows() {
         put(buf, row.x, row.y, &" ".repeat(w as usize), w, s.base());
     }

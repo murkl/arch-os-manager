@@ -20,6 +20,8 @@ fn the_state_of_the_system_names_the_desktop_of_the_session() {
         };
         let pending = state.as_object_mut().unwrap().remove("reboot");
         assert!(pending.unwrap().is_boolean(), "{}", outcome.out);
+        let missing = state.as_object_mut().unwrap().remove("kernel_missing");
+        assert_eq!(missing, Some(json!(false)), "{}", outcome.out);
         state
     };
     let with = |desktop: Option<&str>, session: Option<&str>| {
@@ -68,6 +70,28 @@ fn the_state_of_the_system_names_the_desktop_of_the_session() {
     assert_eq!(failed.calls, ["pacman -Q pacman"]);
     assert_eq!(failed.events, ["fail\t1"]);
     assert_eq!(failed.out, "");
+}
+
+#[test]
+fn a_missing_kernel_rules_out_a_restart() {
+    let sandbox = Sandbox::new("system-kernel");
+    sandbox.stand_in("pacman", "echo 'pacman 7.1.0-2'");
+    let takes = "running '60-mkinitcpio-remove.hook'...";
+    let brings = "upgraded linux (6-1 -> 7-1)";
+    let state = || {
+        let state = &told(&sandbox.op("system state", &[]).out)[0];
+        ["kernel_missing", "reboot"].map(|key| state[key].as_bool().unwrap())
+    };
+    sandbox.kernel(&[brings, "transaction completed"]);
+    assert_eq!(state(), [false, true]);
+    sandbox.kernel(&[takes, brings, "transaction interrupted"]);
+    assert_eq!(state(), [true, false]);
+    // An update still at work may bring it, one that was killed leaves its lock behind.
+    sandbox.file("db/db.lck", "");
+    sandbox.stand_in("pgrep", "exit 0");
+    assert_eq!(state(), [false, false]);
+    sandbox.stand_in("pgrep", "exit 1");
+    assert_eq!(state(), [true, false]);
 }
 
 #[test]

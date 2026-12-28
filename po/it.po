@@ -52,6 +52,9 @@ msgstr "Aggiorna"
 msgid "Answer required"
 msgstr "Risposta richiesta"
 
+msgid "The system may not start afterwards."
+msgstr "Il sistema potrebbe non avviarsi più."
+
 msgid "Stopped"
 msgstr "Interrotto"
 
@@ -107,6 +110,9 @@ msgstr "Importare la chiave PGP {key} di {owner}?"
 #, python-brace-format
 msgid "Which package should provide {what}?"
 msgstr "Quale pacchetto deve fornire {what}?"
+
+msgid "Reinstall kernel"
+msgstr "Reinstalla il kernel"
 
 msgid "Restart"
 msgstr "Riavvia"
@@ -869,6 +875,9 @@ msgstr "Le modifiche ai loro file andranno perse."
 msgid "Reinstall"
 msgstr "Reinstalla"
 
+msgid "The kernel is missing. Reinstall it before a restart."
+msgstr "Il kernel manca. Reinstallarlo prima di riavviare."
+
 msgid "new kernel"
 msgstr "nuovo kernel"
 
@@ -1015,10 +1024,10 @@ msgstr ""
 
 msgid ""
 "Enable the connector?\n"
-"Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+"Mainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n"
 msgstr ""
 "Abilitare il connettore?\n"
-"Qualsiasi programma della sessione potrà leggere il sistema e avviare operazioni. L'accesso root richiede comunque la password.\n"
+"Soprattutto per l'estensione di Arch OS per GNOME, tramite D-Bus. Qualsiasi programma della sessione potrà leggere il sistema e avviare operazioni. L'accesso root richiede comunque la password.\n"
 
 msgid "first installed"
 msgstr "primo installato"
@@ -1436,6 +1445,16 @@ msgstr ""
 "Reinstallare i pacchetti?\n"
 "Le modifiche ai loro file andranno perse.\n"
 
+msgid "Reinstalling the kernel"
+msgstr "Reinstallazione del kernel"
+
+msgid ""
+"Reinstall the kernel?\n"
+"Also installs all pending updates.\n"
+msgstr ""
+"Reinstallare il kernel?\n"
+"Installa anche tutti gli aggiornamenti in sospeso.\n"
+
 msgid ""
 "Package manager running\n"
 "Wait until it finishes.\n"
@@ -1452,6 +1471,13 @@ msgstr ""
 
 msgid "Files not checked"
 msgstr "File non verificati"
+
+msgid ""
+"Kernel not in the repositories\n"
+"Reinstall its package by hand.\n"
+msgstr ""
+"Kernel non presente nei repository\n"
+"Reinstallare il suo pacchetto a mano.\n"
 
 msgid "Listing the services"
 msgstr "Lettura dei servizi"
