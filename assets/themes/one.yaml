@@ -1,0 +1,21 @@
+# Light has accent, green and muted darkened until they read on the background. Muted of dark is
+# One Dark Pro's comment colour: the original does not read on the background.
+name: One
+light:
+  background: "#FAFAFA"
+  surface: "#EAEAEB"
+  muted: "#909198"
+  text: "#383A42"
+  accent: "#2D6AF1"
+  success: "#4D9A4C"
+  warning: "#986801"
+  error: "#E45649"
+dark:
+  background: "#282C34"
+  surface: "#3E4451"
+  muted: "#7F848E"
+  text: "#ABB2BF"
+  accent: "#61AFEF"
+  success: "#98C379"
+  warning: "#E5C07B"
+  error: "#E06C75"

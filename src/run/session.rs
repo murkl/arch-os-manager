@@ -1,5 +1,6 @@
 //! An operation on its own pseudo terminal, so pacman and its kin behave as at a console.
 
+use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
@@ -51,8 +52,9 @@ pub struct Session {
     /// What is typed, written by a thread of its own: a terminal that is full holds a write
     /// until the program reads, and the interface never waits for that.
     input: std::sync::mpsc::SyncSender<Vec<u8>>,
-    /// Where sudo and its renewal take the password from, until sudo took or refused it.
-    held: Vec<UnixStream>,
+    /// Where sudo takes the password from before the work begins. A pipe could be opened again
+    /// through /proc and read by any program of the user.
+    password: Option<UnixStream>,
 }
 
 impl Session {
@@ -62,37 +64,39 @@ impl Session {
         size: (u16, u16),
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Session, String> {
-        let (cmd, given) = run_command(op, args)?;
-        Session::spawn_with(cmd, size, sink, given)
+        let mut given = GIVEN.lock().unwrap().clone();
+        given.shown = true;
+        if op.operation.sudo {
+            // Only what elevates holds shutdown off: systemctl refuses a reboot while its
+            // caller's own lock blocks it.
+            given.holds = op.title().to_string();
+            given.password = true;
+        }
+        Session::spawn_with(command(op, args, &given)?, size, sink, given.password)
     }
 
-    /// Whether sudo waits for another password here instead of on the terminal.
-    pub fn holds(&self) -> bool {
-        !self.held.is_empty()
-    }
-
+    /// Hands `password` to the sudo that waits for it.
     pub fn hand(&mut self, password: &str) {
-        for held in &mut self.held {
-            if let Err(e) = super::sudo::hand(held, password) {
-                crate::warn!("password not handed on: {e}");
-            }
+        let Some(sudo) = &mut self.password else {
+            return;
+        };
+        // In two parts, as one text would be another copy.
+        let handed = sudo.write_all(password.as_bytes());
+        if let Err(e) = handed.and_then(|()| sudo.write_all(b"\n")) {
+            crate::warn!("password not handed on: {e}");
         }
     }
 
-    /// Nothing more comes, which the renewal waits for.
-    pub fn release(&mut self) {
-        self.held.clear();
-    }
-
-    /// Runs `cmd` on a new pseudo terminal, with fd 3 for its events and what `given` reads from
-    /// at fd 4 and on.
+    /// Runs `cmd` on a new pseudo terminal, with fd 3 for its events and, where it `elevates`,
+    /// fd 4 for the password.
     pub(super) fn spawn_with(
         mut cmd: std::process::Command,
         (rows, cols): (u16, u16),
         sink: impl Fn(Event) + Send + Sync + 'static,
-        given: Vec<Held>,
+        elevates: bool,
     ) -> Result<Session, String> {
-        let (given, held): (Vec<_>, _) = given.into_iter().unzip();
+        let password = elevates.then(UnixStream::pair).transpose();
+        let (taken, password) = password.map_err(|e| e.to_string())?.unzip();
         let master =
             rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
                 .map_err(err)?;
@@ -108,11 +112,16 @@ impl Session {
         let master = Arc::new(master);
         let (input, typed) = std::sync::mpsc::sync_channel::<Vec<u8>>(INPUT);
         let terminal = master.clone();
-        std::thread::spawn(move || typed.iter().for_each(|bytes| write_all(&terminal, &bytes)));
+        std::thread::spawn(move || {
+            for bytes in typed {
+                write_all(&terminal, &bytes);
+                super::sudo::wipe(bytes);
+            }
+        });
         let session = Session {
             master,
             input,
-            held,
+            password,
         };
         session.resize(rows, cols);
 
@@ -120,7 +129,7 @@ impl Session {
         // The reader takes events between reads of the terminal without waiting for more.
         rustix::io::ioctl_fionbio(&events, true).map_err(err)?;
         let mut fds = vec![(events_w.as_raw_fd(), 3)];
-        fds.extend(given.iter().map(AsRawFd::as_raw_fd).zip(4..));
+        fds.extend(taken.iter().map(|taken| (taken.as_raw_fd(), 4)));
         cmd.env("TERM", "xterm-256color")
             .stdin(Stdio::from(slave.try_clone().map_err(|e| e.to_string())?))
             .stdout(Stdio::from(slave.try_clone().map_err(|e| e.to_string())?))
@@ -136,7 +145,7 @@ impl Session {
         let mut child = cmd.spawn().map_err(|e| format!("system-manager: {e}"))?;
         *LIVE.0.lock().unwrap() += 1;
         drop(cmd);
-        drop((events_w, given));
+        drop((events_w, taken));
 
         let sink = Arc::new(sink);
         let (terminal, out) = (session.master.clone(), sink.clone());
@@ -280,26 +289,6 @@ fn write_all(terminal: &OwnedFd, mut bytes: &[u8]) {
     }
 }
 
-/// What a run reads from, and where that is written to.
-type Held = (OwnedFd, UnixStream);
-
-/// The command of a run, and what it is given at fd 4 and on. Only what elevates holds shutdown
-/// off: systemctl refuses a reboot while its caller's own lock blocks it.
-fn run_command(op: Op, args: &[String]) -> Result<(std::process::Command, Vec<Held>), String> {
-    let mut given = GIVEN.lock().unwrap().clone();
-    given.shown = true;
-    let mut held = Vec::new();
-    if op.operation.sudo {
-        given.holds = op.title().to_string();
-        if let Some(password) = super::sudo::get() {
-            given.password = true;
-            let holding = || super::sudo::holding(&password).map_err(|e| e.to_string());
-            held = vec![holding()?, holding()?];
-        }
-    }
-    Ok((command(op, args, &given)?, held))
-}
-
 fn err(e: rustix::io::Errno) -> String {
     format!("pseudo terminal: {e}")
 }
@@ -311,15 +300,15 @@ mod tests {
     #[test]
     fn a_password_given_to_a_run_is_read_once_and_opened_by_nobody_else() {
         let mut cmd = std::process::Command::new("/usr/bin/bash");
-        // As sudo reads it, up to the line, and as the renewal does, up to the end.
-        let script = r#"read -r line <&4; read -r -d '' all <&5; echo "$line $all."
-            exec 7</proc/self/fd/4 && echo opened again"#;
+        // As sudo reads it, up to the line.
+        let script = r#"read -r line <&4; echo "$line."
+            exec 7</proc/self/fd/4 && echo opened again
+            read -r -t 0.2 more <&4 || echo no more"#;
         cmd.args(["-c", script]).env_clear();
-        let given = ["a b", "c"].map(|password| super::super::sudo::holding(password).unwrap());
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
-        let mut session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
-        session.release();
+        let mut session = Session::spawn_with(cmd, (24, 80), sink, true).unwrap();
+        session.hand("a b");
         let mut out = Vec::new();
         while let Ok(event) = events.recv_timeout(std::time::Duration::from_secs(10)) {
             if let Event::Output(bytes) = event {
@@ -328,7 +317,7 @@ mod tests {
         }
         drop(session);
         let out = String::from_utf8(out).unwrap();
-        assert!(out.starts_with("a b c."), "{out}");
+        assert!(out.starts_with("a b.") && out.contains("no more"), "{out}");
         assert!(!out.contains("opened again"), "{out}");
     }
 }

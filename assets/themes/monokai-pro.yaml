@@ -1,0 +1,21 @@
+# Light has accent, green and orange darkened until they read on the background.
+# Dark has muted lightened likewise.
+name: Monokai Pro
+light:
+  background: "#FAF4F2"
+  surface: "#EDE7E5"
+  muted: "#918C8E"
+  text: "#29242A"
+  accent: "#187991"
+  success: "#259866"
+  warning: "#C2740A"
+  error: "#E14775"
+dark:
+  background: "#2D2A2E"
+  surface: "#403E41"
+  muted: "#807E80"
+  text: "#FCFCFA"
+  accent: "#78DCE8"
+  success: "#A9DC76"
+  warning: "#FFD866"
+  error: "#FF6188"

@@ -125,12 +125,6 @@ pub fn current() -> Lang {
     Lang(CURRENT.load(Ordering::Relaxed))
 }
 
-/// The translations of a text, each with the code of its language, for a file that names them all.
-pub fn translations(msgid: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
-    let first = move |lang: Lang| lang.forms(msgid).and_then(<[String]>::first);
-    Lang::all().filter_map(move |lang| Some((lang.code(), first(lang)?.as_str())))
-}
-
 pub fn t(msgid: &str) -> &str {
     current().text(msgid)
 }
@@ -493,16 +487,19 @@ fn used() -> Vec<(String, Option<String>)> {
     }
     let hints = crate::ops::AREAS.iter().flat_map(|area| area.hints);
     hints.chain(crate::ops::HINTS).for_each(|h| add(h.text));
-    for (_, _, package) in crate::ops::features::packages() {
-        add(package.adds);
-        package.note.into_iter().for_each(&mut add);
+    for feature in crate::ops::features::features() {
+        [feature.name, feature.adds].into_iter().for_each(&mut add);
+        let notes = feature.packages.iter().filter_map(|package| package.note);
+        notes.for_each(&mut add);
     }
     crate::ops::desktop::INTERVALS
         .iter()
         .for_each(|every| add(every.label));
-    crate::ops::desktop::DESCRIBED
-        .iter()
-        .for_each(|(_, described)| add(described));
+    // msgfmt translates the menu entry with the package.
+    let entry = include_str!("../assets/system-manager.desktop").lines();
+    let keys = entry.filter_map(|line| line.split_once('='));
+    keys.filter(|(key, _)| ["Comment", "Keywords"].contains(key))
+        .for_each(|(_, text)| add(text));
     crate::ops::features::FACTS
         .iter()
         .for_each(|fact| add(fact.why));

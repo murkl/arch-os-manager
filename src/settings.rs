@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::data::cleanup::Part;
@@ -16,6 +17,9 @@ use crate::ops::pacnew::diff_tool_names;
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Whether the theme shows light or dark, one of `MODES`, as the desktop asks unless chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
     /// How large the text of the window is, one of `TEXT_SIZES`, as the desktop asks unless chosen.
@@ -43,9 +47,9 @@ pub struct Settings {
     /// How a run shows, one of `OUTPUT`, compact unless chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
-    /// The entry in the app menu, which opens the window, on unless switched off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app_menu: Option<bool>,
+    /// What 2.6 and earlier wrote, read as nothing.
+    #[serde(default, skip_serializing)]
+    pub app_menu: IgnoredAny,
     /// How often new updates are announced, one of `INTERVALS`, hourly unless chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<String>,
@@ -67,6 +71,9 @@ pub struct Settings {
     pub hidden_log: Vec<String>,
 }
 
+/// Which colours of the theme show: those the desktop asks for, light or dark. The first is the
+/// default.
+pub const MODES: [&str; 3] = ["auto", "light", "dark"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the
 /// default.
 pub const OUTPUT: [&str; 2] = ["compact", "verbose"];
@@ -171,6 +178,7 @@ impl Settings {
                 &s.notify,
                 &INTERVALS.map(|interval| interval.name)[..],
             ),
+            ("mode", &s.mode, &MODES[..]),
             ("output", &s.output, &OUTPUT[..]),
             ("status", &s.status, &STATUS[..]),
             (
@@ -205,6 +213,11 @@ impl Settings {
     pub fn interval(&self) -> &'static Interval {
         let chosen = |interval: &&Interval| Some(interval.name) == self.notify.as_deref();
         INTERVALS.iter().find(chosen).unwrap_or(&INTERVALS[0])
+    }
+
+    /// Which colours of the theme show, as one of `MODES`.
+    pub fn mode(&self) -> &'static str {
+        one_of(&MODES, &self.mode)
     }
 
     /// How a run shows, as one of `OUTPUT`.
@@ -288,6 +301,7 @@ mod tests {
     fn round_trips() {
         let s = Settings {
             language: Some("de".into()),
+            mode: Some("light".into()),
             theme: Some("nord".into()),
             text_size: Some("small".into()),
             usage: Some(false),
@@ -296,7 +310,7 @@ mod tests {
             aur_review: Some(false),
             diff_tool: Some("vim".into()),
             output: Some("verbose".into()),
-            app_menu: Some(false),
+            app_menu: IgnoredAny,
             notify: Some("daily".into()),
             flatpak: Some(false),
             connector: Some(true),
@@ -375,6 +389,13 @@ mod tests {
     }
 
     #[test]
+    fn the_app_menu_switch_of_2_6_is_read_and_dropped() {
+        let (read, written) = taken_over("settings-app-menu", "theme: nord\napp-menu: false\n");
+        assert_eq!(read, Settings::parse("theme: nord").unwrap());
+        assert_eq!(written, "theme: nord\n");
+    }
+
+    #[test]
     fn a_language_that_is_gone_costs_no_other_setting() {
         let gone = "language: xx\ntheme: nord\n";
         let (read, written) = taken_over("settings-language", gone);
@@ -389,6 +410,7 @@ mod tests {
         assert!(Settings::parse("aur-helper: pikaur").is_err());
         assert!(Settings::parse("diff-tool: emacs").is_err());
         assert!(Settings::parse("notify: often").is_err());
+        assert!(Settings::parse("mode: dusk").is_err());
         assert!(Settings::parse("output: quiet").is_err());
         assert!(Settings::parse("flatpak: updates").is_err());
         assert!(Settings::parse("status: some").is_err());

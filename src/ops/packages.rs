@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::exec::{OrFail, Scratch, arg, pass, tell, unknown};
 use super::{
-    Area, BUILDING, Cx, GONE, Hint, OUTDATED, Op, Operation, Query, Result, UNREACHABLE,
+    Area, BUILDING, Cx, GONE, Hint, OUTDATED, Op, Operation, Query, Reading, Result, UNREACHABLE,
     UNREVIEWED, aur, exit,
 };
 use crate::data::aur::Package;
@@ -16,6 +16,10 @@ use crate::data::packages::{Found, Installed, Version, Versions, field, parse_in
 pub const REPO: &str = "repo";
 pub const AUR: &str = "aur";
 pub const OUT: &str = "remove";
+
+/// Why a package is installed, as `reason` sets it.
+pub const EXPLICIT: &str = "explicit";
+pub const DEPENDENCY: &str = "dependency";
 
 /// What `info` reads: a package of a repository or the installed one.
 pub const SYNC: &str = "sync";
@@ -56,6 +60,7 @@ pub static AREA: Area = Area {
             Operation::new("versions", "Listing the package versions", versions),
             Operation::new("unmet", "Resolving the dependencies", unmet),
             Operation::new("pkgbuild", "Loading the PKGBUILD", pkgbuild),
+            Operation::new("removal", "Resolving the dependencies", removal),
             Operation {
                 sudo: true,
                 ..Operation::new("install", "Installing", install)
@@ -74,6 +79,11 @@ pub static AREA: Area = Area {
                 sudo: true,
                 ..Operation::new("downgrade", "Installing the older version", downgrade)
             },
+            Operation {
+                sudo: true,
+                changes: &[Reading::Installed, Reading::Cleanup],
+                ..Operation::new("reason", "Changing the install reason", reason)
+            },
         ],
     )
 };
@@ -86,11 +96,14 @@ pub const AUR_INFO: Query<Vec<Package>> = AREA.query("aur-info");
 pub const INFO: Query<Vec<(String, String)>> = AREA.query("info");
 pub const VERSIONS: Query<Versions> = AREA.query("versions");
 pub const UNMET: Query<Vec<String>> = AREA.query("unmet");
+/// Every package a removal of those named takes.
+pub const REMOVAL: Query<Vec<String>> = AREA.query("removal");
 pub const PKGBUILD: Op = AREA.op("pkgbuild");
 pub const INSTALL: Op = AREA.op("install");
 pub const REMOVE: Op = AREA.op("remove");
 pub const CHANGE: Op = AREA.op("change");
 pub const DOWNGRADE: Op = AREA.op("downgrade");
+pub const REASON: Op = AREA.op("reason");
 
 /// The AUR's own interface, without a helper. https://wiki.archlinux.org/title/Aurweb_RPC_interface
 const RPC: &str = "https://aur.archlinux.org/rpc/";
@@ -221,6 +234,12 @@ fn version(name: &str, location: &str) -> Option<String> {
     let own = named.strip_prefix(name).and_then(|v| v.strip_prefix('-'));
     let version = own.unwrap_or(named);
     (version.matches('-').count() == 1).then(|| version.to_string())
+}
+
+/// The package a file or address is named after, before its version, release and architecture.
+fn package(location: &str) -> String {
+    let file = unescaped(location.rsplit('/').next().unwrap_or_default());
+    file.rsplitn(4, '-').nth(3).unwrap_or_default().into()
 }
 
 /// The addresses a page of the archive links to that name a package file, as written there.
@@ -414,6 +433,20 @@ fn remove(cx: &mut Cx, args: &[String]) -> Result {
     cx.remove(&[], args.iter().map(String::as_str))
 }
 
+fn removal(cx: &mut Cx, args: &[String]) -> Result {
+    REMOVAL.tell(&cx.removal(args.iter().map(String::as_str))?)
+}
+
+/// `EXPLICIT` keeps a package nothing needs, `DEPENDENCY` leaves it to the packages that need it.
+fn reason(cx: &mut Cx, args: &[String]) -> Result {
+    let flag = match arg(args, 0)? {
+        EXPLICIT => "--asexplicit",
+        DEPENDENCY => "--asdeps",
+        other => return unknown(other),
+    };
+    cx.sudo("pacman", ["-D", flag, "--", arg(args, 1)?]).run()
+}
+
 /// An argument of `change`: `REPO`, `AUR` or `OUT`, and the package.
 pub fn changed(kind: &str, package: &str) -> String {
     format!("{kind}:{package}")
@@ -454,12 +487,19 @@ fn change(cx: &mut Cx, args: &[String]) -> Result {
     cx.remove(&[], left)
 }
 
+/// The package is found where the next update replaces it, which neither the newest version nor
+/// one pacman ignores is.
 fn downgrade(cx: &mut Cx, args: &[String]) -> Result {
     let file = arg(args, 0)?;
     if !offered(cx, file) {
         return Err(file).or_fail("neither in the cache nor in the archive");
     }
-    cx.sudo("pacman", ["-U", "--", file]).run()
+    cx.sudo("pacman", ["-U", "--", file]).run()?;
+    let package = package(file);
+    if cx.replaced(&package) {
+        cx.found(&package);
+    }
+    Ok(())
 }
 
 /// Only what the page offers reaches pacman: a file of its cache or an address in the Arch

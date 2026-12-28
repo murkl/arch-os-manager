@@ -189,22 +189,25 @@ pub fn diff_tool_names() -> [&'static str; DIFF_TOOLS.len()] {
     DIFF_TOOLS.map(|tool| tool.name)
 }
 
-/// The name of a diff tool that may be given by its path.
+/// The name of a diff tool that may be given by its path and with arguments.
 pub fn tool_name(tool: &str) -> &str {
-    tool.rsplit('/').next().unwrap_or(tool)
+    let program = tool.split_whitespace().next().unwrap_or(tool);
+    program.rsplit('/').next().unwrap_or(program)
 }
 
-/// The diff tool given. One that is not declared gets both files and the terminal.
+/// The diff tool given. What DIFFPROG names gets the files in the order of pacdiff, and the
+/// terminal.
 fn diff_tool(cx: &Cx, current: &str, new: &str) -> Result {
     let given = &*cx.given.diff;
-    match DIFF_TOOLS.iter().find(|tool| tool.name == tool_name(given)) {
-        Some(tool) => (tool.merge)(cx, given, current, new),
-        None if given.is_empty() => exit(15),
-        None => {
-            let named = cx.cmd(given, [current, new]).localized();
-            named.on_terminal().run()
-        }
+    if let Some(tool) = DIFF_TOOLS.iter().find(|tool| tool.name == given) {
+        return (tool.merge)(cx, given, current, new);
     }
+    let mut words = given.split_whitespace();
+    let Some(program) = words.next() else {
+        return exit(15);
+    };
+    let named = cx.cmd(program, words.chain([new, current])).localized();
+    named.on_terminal().run()
 }
 
 /// Where snapper keeps the root, a snapshot holds the configuration before it changes, pruned

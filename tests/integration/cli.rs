@@ -125,7 +125,7 @@ fn a_check_probes_only_the_sources_of_updates() {
             "flatpak --version",
             "flatpak list --columns=application,arch,branch,active,name,version",
             "flatpak remote-ls --updates --columns=application,arch,branch,commit,version",
-            "pacman -Q -- flatpak paru",
+            "pacman -Q -- paru flatpak",
             "paru --version",
             "paru -Qua",
             "timeout 10 flatpak --version",
@@ -239,7 +239,7 @@ fn an_argument_that_is_no_text_ends_as_an_unknown_one() {
     let unknown = home.command(&["nothing"]).output().unwrap();
     assert_eq!(unknown.status.code(), Some(64));
     let told = text(&unknown.stderr).replace("nothing", "\u{fffd}");
-    for before in [&[][..], &["op", "system", "state"], &["sudo-renew"]] {
+    for before in [&[][..], &["op", "system", "state"]] {
         let mut command = home.command(before);
         let no_text = command.arg(std::ffi::OsStr::from_bytes(b"\xff"));
         let Output {

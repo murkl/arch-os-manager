@@ -20,6 +20,9 @@ pub struct State {
     /// the timer's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<i64>,
+    /// The interval the timer was last switched for, so nothing switches it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<String>,
 }
 
 impl State {

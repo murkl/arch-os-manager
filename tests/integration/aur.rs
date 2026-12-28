@@ -337,7 +337,7 @@ fn a_build_goes_on_with_the_password_given() {
     assert_eq!(
         built.events,
         [
-            "settled",
+            "begun",
             "cmd\tpacman -Qu",
             "cmd\tsudo pacman -S --needed base-devel",
             &*format!("cmd\tgit -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
@@ -348,9 +348,8 @@ fn a_build_goes_on_with_the_password_given() {
     assert_eq!(
         built.calls,
         [
+            ELEVATED,
             "systemd-inhibit --list",
-            "sudo --stdin --prompt=[sudo] password (system-manager): ",
-            " --validate",
             "pacman -Qu",
             "sudo pacman -S --needed base-devel",
             &*format!("git -C {dir}/tmp/tmp.* hash-object -t tree /dev/null"),
@@ -359,7 +358,7 @@ fn a_build_goes_on_with_the_password_given() {
         ]
     );
     assert_eq!((built.code, &*built.out), (Some(0), "sudo\n"));
-    assert_eq!(built.events[0], "settled");
+    assert_eq!(built.events[0], "begun");
     let asked = sandbox.op("features install paru", RUN);
     assert_eq!(
         asked.events,

@@ -1,0 +1,6 @@
+[Unit]
+Description=Announce system updates
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/system-manager notify --new

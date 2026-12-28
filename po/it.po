@@ -111,8 +111,8 @@ msgstr "Importare la chiave PGP {key} di {owner}?"
 msgid "Which package should provide {what}?"
 msgstr "Quale pacchetto deve fornire {what}?"
 
-msgid "Reinstall kernel"
-msgstr "Reinstalla il kernel"
+msgid "Finish update"
+msgstr "Completa l'aggiornamento"
 
 msgid "Restart"
 msgstr "Riavvia"
@@ -180,9 +180,6 @@ msgstr "Aggiornamenti Flatpak"
 msgid "Update notification"
 msgstr "Notifica aggiornamenti"
 
-msgid "App menu entry"
-msgstr "Voce nel menu applicazioni"
-
 msgid "Connector"
 msgstr "Connettore"
 
@@ -243,6 +240,12 @@ msgstr "rispondi"
 
 msgid "edit"
 msgstr "modifica"
+
+msgid "install"
+msgstr "installa"
+
+msgid "remove"
+msgstr "rimuovi"
 
 msgid "use"
 msgstr "usa"
@@ -397,25 +400,6 @@ msgstr "non installato"
 msgid "not working"
 msgstr "non funzionante"
 
-msgid "Desktop"
-msgstr "Desktop"
-
-msgid "Diff tools"
-msgstr "Strumenti diff"
-
-msgid "State"
-msgstr "Stato"
-
-#, python-brace-format
-msgid "Unavailable: {why}."
-msgstr "Non disponibile: {why}."
-
-msgid "Install"
-msgstr "Installa"
-
-msgid "Rebuild"
-msgstr "Ricompila"
-
 #, python-brace-format
 msgid ""
 "Remove {name}?\n"
@@ -432,11 +416,17 @@ msgstr ""
 "Rimuovere {name}?\n"
 "Rimuove con pacman -Rns."
 
-msgid "Built with makepkg. Installs git and base-devel."
-msgstr "Compilato con makepkg. Installa git e base-devel."
+msgid "State"
+msgstr "Stato"
 
-msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
-msgstr "Installata da extensions.gnome.org. GNOME Shell chiede conferma."
+msgid "Rebuild"
+msgstr "Ricompila"
+
+msgid "One is enough."
+msgstr "Ne basta uno."
+
+msgid "Install"
+msgstr "Installa"
 
 msgid "The firmware is up to date."
 msgstr "Il firmware è aggiornato."
@@ -875,8 +865,8 @@ msgstr "Le modifiche ai loro file andranno perse."
 msgid "Reinstall"
 msgstr "Reinstalla"
 
-msgid "The kernel is missing. Reinstall it before a restart."
-msgstr "Il kernel manca. Reinstallarlo prima di riavviare."
+msgid "An update was interrupted. The system may not start until it is finished."
+msgstr "Un aggiornamento è stato interrotto. Finché non è completato, il sistema potrebbe non avviarsi."
 
 msgid "new kernel"
 msgstr "nuovo kernel"
@@ -1041,6 +1031,9 @@ msgstr "Nessuno"
 msgid "no AUR"
 msgstr "senza AUR"
 
+msgid "Desktop"
+msgstr "Desktop"
+
 msgid "Booted"
 msgstr "Avviato"
 
@@ -1114,6 +1107,12 @@ msgstr "solo finestra"
 msgid "not on the console"
 msgstr "non su console"
 
+msgid "Finish the update?"
+msgstr "Completare l'aggiornamento?"
+
+msgid "Reinstalls its packages and installs all pending updates."
+msgstr "Reinstalla i suoi pacchetti e installa tutti gli aggiornamenti in sospeso."
+
 #, python-brace-format
 msgid "Log: {path}"
 msgstr "Registro: {path}"
@@ -1177,8 +1176,11 @@ msgstr ""
 "Un'altra compilazione è in corso\n"
 "Attendere che termini.\n"
 
-msgid "Updating the menu entry and the notification"
-msgstr "Aggiornamento della voce di menu e della notifica"
+msgid "Switching the update notification"
+msgstr "Modifica della notifica degli aggiornamenti"
+
+msgid "Setting up the update indicator"
+msgstr "Configurazione dell'indicatore degli aggiornamenti"
 
 msgid "Showing a notification"
 msgstr "Visualizzazione di una notifica"
@@ -1206,10 +1208,10 @@ msgstr ""
 "Ne ripristina le impostazioni predefinite.\n"
 
 msgid ""
-"Program path unusable in a menu entry\n"
+"Program path unusable\n"
 "Move the program to a path without \" \\ ` $ %.\n"
 msgstr ""
-"Percorso del programma non utilizzabile in una voce di menu\n"
+"Percorso del programma non utilizzabile\n"
 "Spostare il programma in un percorso senza \" \\ ` $ %.\n"
 
 msgid "Extension not installed"
@@ -1413,6 +1415,9 @@ msgstr "Riparazione della gestione dei pacchetti"
 msgid "Removing the stale lock"
 msgstr "Rimozione del blocco residuo"
 
+msgid "Reinstalling the broken package"
+msgstr "Reinstallazione del pacchetto danneggiato"
+
 msgid "Updating the keyring"
 msgstr "Aggiornamento del portachiavi"
 
@@ -1445,16 +1450,6 @@ msgstr ""
 "Reinstallare i pacchetti?\n"
 "Le modifiche ai loro file andranno perse.\n"
 
-msgid "Reinstalling the kernel"
-msgstr "Reinstallazione del kernel"
-
-msgid ""
-"Reinstall the kernel?\n"
-"Also installs all pending updates.\n"
-msgstr ""
-"Reinstallare il kernel?\n"
-"Installa anche tutti gli aggiornamenti in sospeso.\n"
-
 msgid ""
 "Package manager running\n"
 "Wait until it finishes.\n"
@@ -1473,11 +1468,11 @@ msgid "Files not checked"
 msgstr "File non verificati"
 
 msgid ""
-"Kernel not in the repositories\n"
-"Reinstall its package by hand.\n"
+"Packages not in the repositories\n"
+"Reinstall them by hand.\n"
 msgstr ""
-"Kernel non presente nei repository\n"
-"Reinstallare il suo pacchetto a mano.\n"
+"Pacchetti non presenti nei repository\n"
+"Reinstallarli a mano.\n"
 
 msgid "Listing the services"
 msgstr "Lettura dei servizi"
@@ -1491,9 +1486,6 @@ msgstr "Modifica del servizio"
 msgid "Reading the system state"
 msgstr "Lettura dello stato del sistema"
 
-msgid "Checking sudo"
-msgstr "Verifica di sudo"
-
 msgid ""
 "Restart now?\n"
 "Unsaved work is lost.\n"
@@ -1503,9 +1495,6 @@ msgstr ""
 
 msgid "Reading the system log"
 msgstr "Lettura del registro di sistema"
-
-msgid "sudo password required"
-msgstr "Password di sudo richiesta"
 
 msgid "Checking for updates"
 msgstr "Ricerca di aggiornamenti"
@@ -1642,14 +1631,14 @@ msgstr ""
 "Aggiungere l'utente a wheel e autorizzare wheel con visudo.\n"
 
 msgid ""
-"Account locked\n"
-"Try again later.\n"
+"Password refused\n"
+"Too many attempts lock the account for a while.\n"
 msgstr ""
-"Account bloccato\n"
-"Riprovare più tardi.\n"
+"Password rifiutata\n"
+"Troppi tentativi bloccano l'account per un po'.\n"
 
-msgid "Wrong password three times"
-msgstr "Password errata per tre volte"
+msgid "No password entered in time"
+msgstr "Nessuna password inserita in tempo"
 
 msgid ""
 "AUR helper built for an older pacman\n"
@@ -1658,17 +1647,14 @@ msgstr ""
 "Helper AUR compilato per una versione precedente di pacman\n"
 "Ricompilarlo.\n"
 
-msgid "Shows pending updates in the top bar."
-msgstr "Mostra gli aggiornamenti in sospeso nella barra superiore."
+msgid "AUR"
+msgstr "AUR"
 
-msgid "Shows desktop notifications about new updates, questions and failed runs."
-msgstr "Mostra notifiche sul desktop per nuovi aggiornamenti, richieste ed errori."
+msgid "Builds and updates packages from the AUR."
+msgstr "Compila e aggiorna i pacchetti da AUR."
 
-msgid "Merges configuration updates side by side."
-msgstr "Unisce gli aggiornamenti di configurazione fianco a fianco."
-
-msgid "Merges configuration updates in the terminal."
-msgstr "Unisce gli aggiornamenti di configurazione nel terminale."
+msgid "Built with makepkg. Installs git and base-devel."
+msgstr "Compilato con makepkg. Installa git e base-devel."
 
 msgid "Updates and cleans up Flatpak apps."
 msgstr "Aggiorna le applicazioni Flatpak e ne rimuove i residui."
@@ -1676,14 +1662,38 @@ msgstr "Aggiorna le applicazioni Flatpak e ne rimuove i residui."
 msgid "Updates the firmware of the device."
 msgstr "Aggiorna il firmware del dispositivo."
 
-msgid "Builds and updates packages from the AUR."
-msgstr "Compila e aggiorna i pacchetti da AUR."
+msgid "Fast mirrors"
+msgstr "Mirror veloci"
 
 msgid "Ranks the mirrors by speed."
 msgstr "Classifica i mirror per velocità."
 
 msgid "Runs weekly. Country from the time zone."
 msgstr "Eseguito ogni settimana. Paese in base al fuso orario."
+
+msgid "Merges configuration updates."
+msgstr "Unisce gli aggiornamenti di configurazione."
+
+msgid "Opens a window."
+msgstr "Apre una finestra."
+
+msgid "Runs in the terminal."
+msgstr "Viene eseguito nel terminale."
+
+msgid "Notifications"
+msgstr "Notifiche"
+
+msgid "Shows desktop notifications about new updates, questions and failed runs."
+msgstr "Mostra notifiche sul desktop per nuovi aggiornamenti, richieste ed errori."
+
+msgid "Top bar icon"
+msgstr "Icona nella barra superiore"
+
+msgid "Shows pending updates in the top bar."
+msgstr "Mostra gli aggiornamenti in sospeso nella barra superiore."
+
+msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
+msgstr "Installata da extensions.gnome.org. GNOME Shell chiede conferma."
 
 msgid "every hour"
 msgstr "ogni ora"
@@ -1705,6 +1715,3 @@ msgstr "richiede un desktop"
 
 msgid "needs GNOME"
 msgstr "richiede GNOME"
-
-msgid "needs a Wayland session"
-msgstr "richiede una sessione Wayland"

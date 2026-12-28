@@ -377,9 +377,9 @@ impl ReviewPage {
     }
 
     /// On to the run, or the reason it cannot be handed what was reviewed.
-    fn go(&mut self, ctx: &mut Ctx) -> Flow {
+    fn go(&mut self) -> Flow {
         match self.reviewed() {
-            Ok(job) => Flow::Replace(ask(job, ctx)),
+            Ok(job) => Flow::Replace(ask(job)),
             Err(f) => {
                 self.fail(&f);
                 self.plan = Loaded::Failed(f);
@@ -401,8 +401,8 @@ impl ReviewPage {
         if matches!(self.builds, Builds::Pending) {
             let job = self.without_aur();
             acts.push(
-                Act::new(t("Update without the AUR"), move |ctx: &mut Ctx| {
-                    Flow::Replace(ask(job.clone(), ctx))
+                Act::new(t("Update without the AUR"), move |_| {
+                    Flow::Replace(ask(job.clone()))
                 })
                 .icon(icon::UPDATE),
             );
@@ -585,7 +585,7 @@ impl Page for ReviewPage {
                 }
                 // The arrows to the side choose the answer, up and down scroll.
                 _ => match self.answer.key(key) {
-                    Picked::Open(true) => return self.go(ctx),
+                    Picked::Open(true) => return self.go(),
                     Picked::Open(false) => return Flow::Pop,
                     Picked::Used => (Mode::Reading, Flow::Stay),
                     Picked::Ignored => (Mode::Reading, self.detail.key(key, ctx)),
@@ -652,7 +652,7 @@ impl Page for ReviewPage {
     }
 
     /// Nothing to build goes straight on.
-    fn done(&mut self, ctx: &mut Ctx) -> Flow {
+    fn done(&mut self, _: &mut Ctx) -> Flow {
         if let Some(result) = self.read.as_mut().and_then(Task::take) {
             if let Err(f) = &result {
                 self.fail(f);
@@ -660,7 +660,7 @@ impl Page for ReviewPage {
             self.plan = Loaded::from(result);
         }
         match &self.plan {
-            Loaded::Ready(plan) if plan.bases.is_empty() => self.go(ctx),
+            Loaded::Ready(plan) if plan.bases.is_empty() => self.go(),
             _ => Flow::Stay,
         }
     }

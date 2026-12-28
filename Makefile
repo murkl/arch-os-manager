@@ -11,17 +11,22 @@ all: build
 
 # What the AUR package depends on and builds with, and the linters.
 deps:
-	source aur/PKGBUILD && sudo pacman -S --needed --noconfirm "$${depends[@]}" "$${makedepends[@]}" gettext shellcheck shfmt
+	source aur/PKGBUILD && sudo pacman -S --needed --noconfirm "$${depends[@]}" "$${makedepends[@]}" gettext desktop-file-utils shellcheck shfmt
 
 # Every crate names its file where it can panic, below cargo's folder in the home of who
 # builds. A neutral folder stands for it, after the flags the environment brings.
 build: export RUSTFLAGS += --remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo
 build:
 	cargo build --release --locked
+	mkdir -p target/po
+	cp po/*.po target/po
+	basename -s .po po/*.po >target/po/LINGUAS
+	msgfmt --desktop --template=assets/system-manager.desktop -d target/po -o target/system-manager.desktop
 
-# Against a throwaway configuration, menu entry, timer and GSettings included, though what it
-# runs still runs on this machine. Flatpak's exports join the search path as systemd's generator
-# puts them there for a session, or Flatpak warns at every change.
+# Against a throwaway configuration, GSettings included, though what it runs still runs on this
+# machine. The menu entry and the timer come with the package and stay as they are. Flatpak's
+# exports join the search path as systemd's generator puts them there for a session, or Flatpak
+# warns at every change.
 run:
 	export SM_HOME="$(CURDIR)/target/home" XDG_DATA_HOME="$(CURDIR)/target/home/data" \
 		XDG_CONFIG_HOME="$(CURDIR)/target/home/config" GSETTINGS_BACKEND=keyfile; \
@@ -44,6 +49,7 @@ lint:
 	shfmt -d aur/release.sh
 	cargo clippy --all-targets --locked -- -D warnings
 	shellcheck -S style aur/release.sh
+	desktop-file-validate assets/system-manager.desktop
 	for po in po/*.po; do msgfmt -o /dev/null "$$po"; done
 
 # The AUR package of the pushed tag VERSION in dist/aur, and its program for the release page.

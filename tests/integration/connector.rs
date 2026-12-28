@@ -23,6 +23,7 @@ const SUDO: &str = r#"stamp="${0%/bin/*}/stamp"
 case "$*" in
 "--non-interactive --validate") [ -e "$stamp" ]; exit ;;
 "--stdin --prompt="*)
+    [ ! -e "$stamp" ] || exit 0
     prompt="${2#--prompt=}"
     for _ in 1 2 3; do
         printf %s "$prompt"
@@ -70,9 +71,7 @@ impl Bus {
             "pacman",
             r#"if [ "$*" = "-Q pacman" ]; then echo "pacman 7"; fi"#,
         );
-        sandbox.stand_in("id", "echo someone");
         sandbox.file("home/.arch-os/settings.yaml", "connector: true");
-        sandbox.stand_in("faillock", "exit 1");
         let program = SERVICE.replace("/usr/bin/system-manager", PROGRAM);
         assert_ne!(program, SERVICE);
         sandbox.file(&format!("services/{NAME}.service"), &program);
@@ -555,6 +554,30 @@ fn a_password_typed_before_a_run_is_guarded_from_its_first_letter() {
 }
 
 #[test]
+fn every_run_of_the_interface_asks_sudo_anew() {
+    let bus = Bus::new("asks-anew", "exit 0");
+    let mut screen = Screen::new(&bus, "repair");
+    for _ in 0..2 {
+        screen.shows("Package management");
+        screen.types("\r");
+        screen.shows("Enter the sudo password.");
+        screen.types("wrong\r");
+        screen.shows("Wrong password.");
+        screen.types("right\r");
+        // How it ends is no matter here.
+        screen.shows("Output");
+        // The time stamp is that of the terminal of a run.
+        std::fs::remove_file(bus.sandbox.path("stamp")).unwrap();
+        // A result takes no key at first.
+        std::thread::sleep(Duration::from_millis(1000));
+        screen.types("\x1b");
+    }
+    let log = std::fs::read_to_string(bus.sandbox.path("home/.arch-os/logs/system-manager.log"));
+    let log = log.unwrap();
+    assert!(!log.contains("wrong") && !log.contains("right"), "{log}");
+}
+
+#[test]
 fn an_update_is_followed_after_the_connector_was_switched_off() {
     let bus = Bus::new("follow-off", UPDATE);
     let client = bus.client();
@@ -889,12 +912,12 @@ fn a_stop_ends_the_run_and_the_next_asks_again() {
         client.until(|run| run["state"] == "stopped")["headline"],
         "Stopped"
     );
-    // The time stamp of sudo is over, and so is what the service held.
+    // The time stamp of sudo is over.
     std::fs::remove_file(bus.sandbox.path("stamp")).unwrap();
     let next = client.start("packages remove", &["foo"]).unwrap();
     let (question, asked) = client.asked(0, "password");
     assert_eq!(asked["rejected"], false);
-    // Left at the question of the sudo that refused one.
+    // Left at the second question.
     client.password(question, "wrong\n");
     client.asked(question, "password");
     let () = client.call("Stop", (next,)).unwrap();
@@ -988,8 +1011,7 @@ fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
     sandbox.stand_in("fwupdmgr", &format!("{met}\n{listed}; echo '{devices}'"));
     sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
     sandbox.stand_in("pacman", "echo 'pacman 7.1.0-2'");
-    let takes = "running '60-mkinitcpio-remove.hook'...";
-    sandbox.kernel(&[takes, "transaction interrupted"]);
+    sandbox.logged(&["transaction started", "upgraded foo (0-1 -> 1-1)"]);
     let (status,): (PropMap,) = bus.client().call("Check", ()).unwrap();
     let status = status
         .iter()
@@ -1005,7 +1027,7 @@ fn a_check_tells_what_needs_attention_and_what_it_could_not_read() {
         "review": true,
         "unknown": {"services list": "Listing the services failed"},
         "notices": [
-            notice("kernel", "Reinstall kernel", "required", "error"),
+            notice("finish", "Finish update", "required", "error"),
             notice("news", "News", "2 unread", "warning"),
             notice("services", "Services", "1 failed", "error"),
             notice("pacnew", "Config updates", "3 open", "warning"),
@@ -1198,7 +1220,6 @@ fn a_run_of_the_connector_holds_a_logout_off_once() {
     let client = bus.client();
     client.begin("packages remove", &["foo"]);
     client.until(|run| run["state"] == "running");
-    // That of the password check is over.
     let held: Vec<_> = std::iter::from_fn(|| portal.held()).collect();
     let held: Vec<_> = held.iter().filter(|(who, _)| portal.keeps(who)).collect();
     let [(who, why)] = held[..] else {

@@ -20,8 +20,8 @@ fn the_state_of_the_system_names_the_desktop_of_the_session() {
         };
         let pending = state.as_object_mut().unwrap().remove("reboot");
         assert!(pending.unwrap().is_boolean(), "{}", outcome.out);
-        let missing = state.as_object_mut().unwrap().remove("kernel_missing");
-        assert_eq!(missing, Some(json!(false)), "{}", outcome.out);
+        let unfinished = state.as_object_mut().unwrap().remove("unfinished");
+        assert_eq!(unfinished, Some(json!(false)), "{}", outcome.out);
         state
     };
     let with = |desktop: Option<&str>, session: Option<&str>| {
@@ -73,85 +73,31 @@ fn the_state_of_the_system_names_the_desktop_of_the_session() {
 }
 
 #[test]
-fn a_missing_kernel_rules_out_a_restart() {
-    let sandbox = Sandbox::new("system-kernel");
+fn an_unfinished_update_rules_out_a_restart() {
+    let sandbox = Sandbox::new("system-unfinished");
     sandbox.stand_in("pacman", "echo 'pacman 7.1.0-2'");
-    let takes = "running '60-mkinitcpio-remove.hook'...";
-    let brings = "upgraded linux (6-1 -> 7-1)";
+    let changes = ["transaction started", "upgraded linux (6-1 -> 7-1)"];
     let state = || {
         let state = &told(&sandbox.op("system state", &[]).out)[0];
-        ["kernel_missing", "reboot"].map(|key| state[key].as_bool().unwrap())
+        ["unfinished", "reboot"].map(|key| state[key].as_bool().unwrap())
     };
-    sandbox.kernel(&[brings, "transaction completed"]);
+    let completed = [&changes[..], &["transaction completed"]].concat();
+    sandbox.logged(&completed);
     assert_eq!(state(), [false, true]);
-    sandbox.kernel(&[takes, brings, "transaction interrupted"]);
+    sandbox.logged(&[&changes[..], &["transaction interrupted"]].concat());
     assert_eq!(state(), [true, false]);
-    // An update still at work may bring it, one that was killed leaves its lock behind.
+    // An update still at work may finish it, one that was killed leaves its lock behind.
     sandbox.file("db/db.lck", "");
     sandbox.stand_in("pgrep", "exit 0");
     assert_eq!(state(), [false, false]);
     sandbox.stand_in("pgrep", "exit 1");
     assert_eq!(state(), [true, false]);
-}
-
-#[test]
-fn sudo_is_checked_without_a_question() {
-    let sandbox = Sandbox::new("system-validate");
-    sandbox.stand_in("sudo", "exit 1");
-    let asked = sandbox.op("system validate", &[]);
-    assert_eq!(asked.out, "");
-    assert_eq!(asked.events, NONE);
-    assert_eq!(asked.code, Some(10));
-    assert_eq!(asked.calls, ["sudo --non-interactive --validate"]);
-    sandbox.stand_in("sudo", "exit 0");
-    let valid = sandbox.op("system validate", &[]);
-    assert_eq!(valid.out, "");
-    assert_eq!(valid.events, NONE);
-    assert_eq!(valid.calls, ["sudo --non-interactive --validate"]);
-    assert_eq!(valid.code, Some(0));
-}
-
-/// sudo that prints the question it is given as it stands, takes `right` and refuses anything
-/// else in words of its own.
-const ASKS: &str = r#"for word; do
-    if [ "$word" = --non-interactive ]; then exit 0; fi
-    if [[ $word == --prompt=* ]]; then prompt="${word#--prompt=}"; fi
-done
-while printf %s "$prompt" && read -r word; do
-    if [ "$word" = right ]; then exit 0; fi
-    echo Wrong, again.
-done
-exit 1"#;
-
-#[test]
-fn sudo_that_refused_a_password_takes_the_next() {
-    let sandbox = Sandbox::new("system-password");
-    sandbox.stand_in("sudo", ASKS);
-    sandbox.stand_in("id", "echo someone");
-    sandbox.stand_in("faillock", "exit 1");
-    let held = [("password", "on")];
-    let question = "[sudo] password (system-manager): \n";
-    let asked_twice = format!("{question}Wrong, again.\n{question}");
-    let locked = ["id -un", "faillock --user someone"];
-    let given = [
-        "sudo --stdin --prompt=[sudo] password (system-manager): ",
-        " --validate",
-    ];
-    let checked = ["sudo --non-interactive --validate"];
-
-    let taken = sandbox.op_given("system validate", &held, "wrong\nright\n");
-    assert_eq!((taken.code, &*taken.out), (Some(0), &*asked_twice));
-    assert_eq!(taken.events, ["settled"]);
-    assert_eq!(taken.calls, [&locked[..], &given, &checked].concat());
-
-    // Without another one sudo took none, and the check goes on without a question.
-    let refused = sandbox.op_given("system validate", &held, "wrong\n");
-    assert_eq!((refused.code, &*refused.out), (Some(0), &*asked_twice));
-    assert_eq!(refused.events, ["refused"]);
-    assert_eq!(
-        refused.calls,
-        [&locked[..], &given, &locked, &checked].concat()
-    );
+    // Killed at a package, whose entry pacman writes last.
+    sandbox.logged(&completed);
+    sandbox.file("db/local/tree-2.3.2-1/desc", "%NAME%\ntree\n");
+    assert_eq!(state(), [false, true]);
+    sandbox.file("db/local/vim-9.2-1/mtree", "");
+    assert_eq!(state(), [true, false]);
 }
 
 #[test]

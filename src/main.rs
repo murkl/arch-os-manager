@@ -46,7 +46,7 @@ mod tests {
         ("log", "data"),
         ("files", "log"),
         ("state", "paths log files"),
-        ("ops", "process i18n data log files"),
+        ("ops", "process i18n data log"),
         ("settings", "paths i18n data files ops"),
         ("target", "i18n ops"),
         ("run", "process i18n log ops settings"),

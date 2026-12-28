@@ -1,21 +1,22 @@
-//! The program in the desktop of this user: its menu entry, the notification of updates with
-//! its timer, and the GNOME extension that shows updates in the top bar.
+//! The program in the desktop of this user: the notification of updates with its timer, and the
+//! GNOME extension that shows updates in the top bar.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, ErrorKind};
+use std::io::BufRead;
 use std::os::unix::fs::FileTypeExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use super::exec::{Cmd, OrFail, arg, base, unknown};
+use super::leftovers;
 use super::{Area, Cx, Op, Operation, Query, Reading, Result, exit};
 
 pub static AREA: Area = Area {
     errors: &[
         (
             10,
-            "Program path unusable in a menu entry\nMove the program to a path without \" \\ ` $ %.\n",
+            "Program path unusable\nMove the program to a path without \" \\ ` $ %.\n",
         ),
         (11, "Extension not installed"),
         (
@@ -27,11 +28,8 @@ pub static AREA: Area = Area {
     ..Area::new(
         "desktop",
         &[
-            Operation::new(
-                "apply",
-                "Updating the menu entry and the notification",
-                apply,
-            ),
+            Operation::new("timer", "Switching the update notification", timer),
+            Operation::new("indicator", "Setting up the update indicator", indicator),
             Operation {
                 needs: &["libnotify"],
                 ..Operation::new("notify", "Showing a notification", notify)
@@ -64,7 +62,8 @@ pub static AREA: Area = Area {
 /// logs what it fails at.
 const EXTENSION: &[Reading] = &[Reading::Features, Reading::Journal];
 
-pub const APPLY: Op = AREA.op("apply");
+pub const TIMER: Op = AREA.op("timer");
+pub const INDICATOR: Op = AREA.op("indicator");
 pub const NOTIFY: Query<Notice> = AREA.query("notify");
 pub const CLOSE: Op = AREA.op("close");
 pub const OPEN: Op = AREA.op("open");
@@ -120,23 +119,11 @@ pub const INTERVALS: [Interval; 4] = [
 ];
 
 /// The interval without a timer.
-const OFF: &str = "off";
+pub const OFF: &str = "off";
 
-/// What the desktop finds and describes the menu entry by, each in every language.
-pub const DESCRIBED: [(&str, &str); 2] = [
-    ("Comment", "Update, maintain and repair Arch Linux"),
-    (
-        "Keywords",
-        "update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;",
-    ),
-];
-
-const ICON: &[u8] = include_bytes!("../../assets/desktop-icon.svg");
-const SYMBOLIC: &[u8] = include_bytes!("../../assets/desktop-icon-symbolic.svg");
 /// Notifications show the Arch Linux mark of the package filesystem, the menu entry its own
 /// icon.
 const LOGO: &str = "/usr/share/pixmaps/archlinux-logo.svg";
-const TIMER: &str = "system-manager-notify.timer";
 const SCHEMA: &str = "org.gnome.shell.extensions.arch-update";
 
 /// A path as its text, with what follows it.
@@ -144,30 +131,6 @@ fn under(folder: &OsStr, rest: &str) -> PathBuf {
     let mut path = folder.to_os_string();
     path.push(rest);
     path.into()
-}
-
-/// Writes a file only where it differs, so a start that changes nothing touches nothing. Tells
-/// whether it wrote.
-fn put(file: &Path, content: &[u8]) -> Result<bool> {
-    if std::fs::read(file).is_ok_and(|written| written == content) {
-        return Ok(false);
-    }
-    crate::files::replace(file, content).or_fail(file.display())?;
-    Ok(true)
-}
-
-/// Removes each of the files that is there, the others also where one cannot go.
-fn remove(files: &[&Path]) -> Result {
-    let mut removed = Ok(());
-    for file in files {
-        match std::fs::remove_file(file) {
-            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                removed = removed.and(Err(e).or_fail(file.display()));
-            }
-            _ => {}
-        }
-    }
-    removed
 }
 
 /// The GNOME extension that shows pending updates in the top bar.
@@ -195,154 +158,23 @@ pub fn arch_update_dir() -> Option<PathBuf> {
     std::iter::once(own).chain(system).find_map(installed)
 }
 
-/// What `apply` puts in place.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Applied {
-    /// The menu entry.
-    pub entry: bool,
-    /// How often the timer announces, or `off`.
-    pub timer: &'static str,
-    /// The update indicator, set up only where installed.
-    pub indicator: bool,
-}
-
-impl Applied {
-    /// The arguments of `apply` for the program at `path`.
-    pub fn args<'a>(&self, path: &'a str) -> [&'a str; 4] {
-        let on = |on| if on { "on" } else { "off" };
-        [path, on(self.entry), self.timer, on(self.indicator)]
-    }
-}
-
-/// What `Applied::args` names. All of it follows the program wherever it lies.
-fn apply(cx: &mut Cx, args: &[String]) -> Result {
-    let program = arg(args, 0)?;
-    if program.contains(['"', '\\', '`', '$', '%']) {
-        return exit(10);
-    }
-    let every = arg(args, 2)?;
-    if !INTERVALS.iter().any(|interval| interval.name == every) {
-        return unknown(every);
-    }
-    let on = |index| match arg(args, index)? {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        other => unknown(other),
+/// Switches the timer that announces updates on or off. It comes every hour, and `notify --new`
+/// keeps to a longer interval: a timer of systemd would start it over with each login, or count a
+/// check that failed.
+fn timer(cx: &mut Cx, args: &[String]) -> Result {
+    let verb = match arg(args, 0)? {
+        "on" => "enable",
+        "off" => "disable",
+        other => return unknown(other),
     };
-    let (entry, indicator) = (on(1)?, on(3)?);
-    let data = base("XDG_DATA_HOME", "/.local/share")?;
-    let config = base("XDG_CONFIG_HOME", "/.config")?;
-    menu_entry(&data, program, entry)?;
-    timer(cx, &under(&config, "/systemd/user"), program, every != OFF)?;
-    if indicator {
-        point_indicator(cx, program)?;
-    }
-    Ok(())
-}
-
-fn menu_entry(data: &OsStr, program: &str, on: bool) -> Result {
-    let entry = under(data, "/applications/system-manager.desktop");
-    let theme = under(data, "/icons/hicolor");
-    let icon = theme.join("scalable/apps/system-manager.svg");
-    let symbolic = theme.join("symbolic/apps/system-manager-symbolic.svg");
-    let changed = if on {
-        let mut text = format!(
-            "[Desktop Entry]\nType=Application\nName=System Manager\nIcon=system-manager\n\
-             Exec=\"{program}\" --window\nTerminal=false\nCategories=System;\n\
-             StartupWMClass=system-manager\nSingleMainWindow=true\n\
-             X-GNOME-UsesNotifications=true\n"
-        );
-        for (key, described) in DESCRIBED {
-            text += &format!("{key}={described}\n");
-            for (code, translated) in crate::i18n::translations(described) {
-                text += &format!("{key}[{code}]={translated}\n");
-            }
-        }
-        let drawn = put(&icon, ICON)?;
-        let changed = put(&symbolic, SYMBOLIC)? || drawn;
-        put(&entry, text.as_bytes())?;
-        changed
-    } else {
-        let changed = icon.exists() || symbolic.exists();
-        remove(&[&entry, &icon, &symbolic])?;
-        changed
-    };
-    // GTK trusts a cache another program left in the theme, with no entry for this icon, until
-    // the theme is newer than the cache.
-    if changed {
-        let now = std::time::SystemTime::now();
-        let touched = std::fs::FileTimes::new()
-            .set_accessed(now)
-            .set_modified(now);
-        let touch = |folder: std::fs::File| folder.set_times(touched);
-        let folder = std::fs::File::open(&theme);
-        folder.and_then(touch).or_fail(theme.display())?;
-    }
-    Ok(())
-}
-
-/// The timer that announces updates, with its service, or neither. It comes every hour, and
-/// `notify --new` keeps to a longer interval: a timer of systemd would start it over with each
-/// login, or count a check that failed.
-fn timer(cx: &Cx, units: &Path, program: &str, on: bool) -> Result {
-    let service = units.join("system-manager-notify.service");
-    let timer = units.join(TIMER);
-    let wants = units.join("timers.target.wants").join(TIMER);
-    let systemctl = |args: &[&str]| cx.cmd("systemctl", ["--user"].iter().chain(args));
-    // Whether this user's service manager answers: in the session it does, in the installer's
-    // chroot it does not, and the timer then starts with the next login.
-    let manager = || systemctl(&["show-environment"]).mute().quiet().ok();
-    // Whether the manager reads the timer from where it was written. A throwaway
-    // configuration, as make run sets, lies where it does not look.
-    let known = || systemctl(&["cat", TIMER]).mute().quiet().ok();
-    if !on {
-        if !timer.exists() {
-            return Ok(());
-        }
-        if manager() && known() {
-            systemctl(&["stop", TIMER]).run()?;
-        }
-        remove(&[&wants, &timer, &service])?;
-        if manager() {
-            systemctl(&["daemon-reload"]).run()?;
-        }
-        return Ok(());
-    }
-    let about = "[Unit]\nDescription=Announce system updates\n";
-    // The units outlive the package, as they lie in the home.
-    let run = format!(
-        "{about}ConditionFileIsExecutable={program}\n\n[Service]\nType=oneshot\n\
-         ExecStart=\"{program}\" notify --new\n"
-    );
-    let due = format!(
-        "{about}\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=1h\n\n\
-         [Install]\nWantedBy=timers.target\n"
-    );
-    let served = put(&service, run.as_bytes())?;
-    let changed = put(&timer, due.as_bytes())? || served;
-    // Enabled as systemctl enables it, which needs no running manager.
-    enable(&wants).or_fail(wants.display())?;
-    if manager() {
-        if changed {
-            systemctl(&["daemon-reload"]).run()?;
-        }
-        if known() {
-            systemctl(&["start", TIMER]).run()?;
-        }
-    }
-    Ok(())
-}
-
-/// Links the timer into what its target wants. The link lies beside first and takes its place
-/// in one rename.
-fn enable(wants: &Path) -> std::io::Result<()> {
-    if let Some(folder) = wants.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let beside = under(wants.as_os_str(), ".new");
-    let _ = std::fs::remove_file(&beside);
-    std::os::unix::fs::symlink(format!("../{TIMER}"), &beside)?;
-    std::fs::rename(&beside, wants)
+    leftovers::clear()?;
+    // In the installer's chroot no service manager answers. systemctl then only sets the link,
+    // and the timer starts with the next login.
+    let manager = cx.cmd("systemctl", ["--user", "show-environment"]);
+    let offline = (!manager.mute().quiet().ok()).then_some("SYSTEMD_OFFLINE=1");
+    let unit = "system-manager-notify.timer";
+    let switch = ["systemctl", "--user", verb, "--now", unit];
+    cx.cmd("env", offline.into_iter().chain(switch)).run()
 }
 
 /// What reads or writes GSettings, on the session bus, or where none answers, as in an
@@ -361,7 +193,11 @@ fn on_bus<'a>(cx: &'a Cx, program: &str, args: &[&OsStr]) -> Cmd<'a> {
 
 /// Points the update indicator at the program, each command that differs, and reads what it
 /// set back, as GSettings prints a string: in double quotes where it holds a single one.
-fn point_indicator(cx: &Cx, program: &str) -> Result {
+fn indicator(cx: &mut Cx, args: &[String]) -> Result {
+    let program = arg(args, 0)?;
+    if program.contains(['"', '\\', '`', '$', '%']) {
+        return exit(10);
+    }
     let dir = arch_update_dir().ok_or("not installed");
     let schemas = dir.or_fail(ARCH_UPDATE)?.join("schemas");
     let commands = [

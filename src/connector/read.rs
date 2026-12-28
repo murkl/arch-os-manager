@@ -22,13 +22,13 @@ use crate::target::Target;
 
 /// What only the program itself calls, or needs a terminal.
 pub const REFUSED: &[Op] = &[
-    ops::desktop::APPLY,
     ops::desktop::CLOSE,
+    ops::desktop::INDICATOR,
     ops::desktop::METERED.op,
     ops::desktop::NOTIFY.op,
     ops::desktop::OPEN,
+    ops::desktop::TIMER,
     ops::pacnew::MERGE,
-    ops::system::VALIDATE,
     ops::upgrade::IDLE,
 ];
 
@@ -49,11 +49,11 @@ const RUNS: &[(Op, usize)] = &[
     (ops::packages::CHANGE, ANY),
     (ops::packages::DOWNGRADE, 1),
     (ops::packages::INSTALL, ANY),
+    (ops::packages::REASON, 2),
     (ops::packages::REMOVE, ANY),
     (ops::pacnew::KEEP, 1),
     (ops::pacnew::TAKE, 1),
     (ops::repair::FILES, 0),
-    (ops::repair::KERNEL, 0),
     (ops::repair::KEYRING, 0),
     (ops::repair::REINSTALL, ANY),
     (ops::repair::RUN, 0),
@@ -85,6 +85,7 @@ const LARGEST: usize = 32 * 1024 * 1024;
 pub const READS: &[(Op, Shape)] = &[
     (ops::cleanup::PLAN.op, json),
     (ops::features::PROBE.op, |o| Ok(features(from(o)?))),
+    (ops::features::REMOVAL.op, json),
     (ops::firmware::LIST.op, json),
     (ops::mirrors::LIST.op, json),
     (ops::mirrors::READ, text),
@@ -98,6 +99,7 @@ pub const READS: &[(Op, Shape)] = &[
     (ops::packages::PKGBUILD, |o| {
         to(json!({"commit": data::aur::commit(o), "files": data::aur::files(o)}))
     }),
+    (ops::packages::REMOVAL.op, json),
     (ops::packages::SEARCH.op, json),
     (ops::packages::UNMET.op, json),
     (ops::packages::VERSIONS.op, json),
@@ -348,7 +350,7 @@ pub fn check(own: Option<&'static str>) -> Value {
     let files = sources.known(files).map_or(0, |all| all.len());
     let firmware = sources.known(firmware).map_or(0, |all| all.len());
     let notices: Vec<Value> = [
-        (Target::Kernel, usize::from(state.kernel_missing)),
+        (Target::Finish, usize::from(state.unfinished)),
         (Target::Reboot, usize::from(state.reboot)),
         (Target::News, news),
         (Target::Services, failed),
@@ -556,6 +558,7 @@ mod tests {
                     "facts": ["gnome"],
                 }),
             ),
+            told(ops::features::REMOVAL, json!(["foo"])),
             told(
                 ops::firmware::LIST,
                 json!([{"device": "a", "current": "1", "new": "2", "summary": "b"}]),
@@ -584,6 +587,7 @@ mod tests {
                     {"name": "a.png", "text": null, "utf8": true},
                 ]}),
             ),
+            told(ops::packages::REMOVAL, json!(["foo"])),
             told(
                 ops::packages::SEARCH,
                 json!([{
@@ -613,7 +617,7 @@ mod tests {
             told(
                 ops::system::STATE,
                 json!({
-                    "hostname": "a", "reboot": true, "kernel_missing": false, "kernel": "7", "booted": 1700000000,
+                    "hostname": "a", "reboot": true, "unfinished": false, "kernel": "7", "booted": 1700000000,
                     "pacman": "7", "desktop": "GNOME", "session": "wayland",
                 }),
             ),

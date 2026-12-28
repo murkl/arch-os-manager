@@ -138,8 +138,6 @@ pub struct Cx {
     pub given: Given,
     events: Option<File>,
     trace: Trace,
-    /// sudo took the password, so makepkg asks it the same way.
-    pub(super) elevated: bool,
     /// Another run kept the lock this one asked for.
     taken: bool,
     /// The folder `aur::pin` lays out with what was reviewed, kept while the operation lives.
@@ -151,8 +149,8 @@ pub struct Cx {
 }
 
 impl Cx {
-    /// What comes before every operation: a closed terminal stops none, a run holds its lock
-    /// and shutdown and a logout off, and sudo has the password before the first program asks.
+    /// What comes before every operation: a closed terminal stops none, sudo has the password
+    /// before the first program asks, and a run holds its lock and shutdown and a logout off.
     pub fn enter(op: Op) -> Result<Cx> {
         // SAFETY: sets the disposition of one signal before any thread starts.
         // Ignored, not handled, so every program of the run inherits it: sudo passes pacman no
@@ -162,19 +160,24 @@ impl Cx {
         // First of all, before anything opened here could get one of these numbers and before a
         // program starts that would inherit the password.
         let events = owned(3).map(File::from);
-        let password = given.password.then(|| (owned(4), owned(5)));
+        let password = given
+            .password
+            .then(|| owned(4).ok_or("no password").or_fail("fd 4"));
         take_signals();
         let mut cx = Cx {
             op,
             given,
             events,
             trace: Trace::Off,
-            elevated: false,
             taken: false,
             pinned: None,
             _lock: None,
             _stay: None,
         };
+        if let Some(password) = password {
+            cx.elevate(password?)?;
+            cx.event(&Event::Begun);
+        }
         if !cx.given.holds.is_empty() {
             if let Some(path) = lock_path(op.area.name) {
                 let file = File::options().append(true).create(true).open(path);
@@ -184,11 +187,6 @@ impl Cx {
             }
             inhibit(&cx.given.holds);
             cx._stay = stay(&cx.given.holds);
-        }
-        match password {
-            Some((Some(password), Some(renewal))) => cx.elevate(password, renewal)?,
-            Some(_) => return Err("fd 4 and 5").or_fail("no password"),
-            None => {}
         }
         Ok(cx)
     }
@@ -211,7 +209,7 @@ impl Cx {
     ) -> Cmd<'_> {
         let mut inner = Command::new(program);
         inner.args(args).env_remove(Given::NAME);
-        if self.elevated {
+        if self.given.password {
             // makepkg else runs pacman through `sudo -k`, which asks each time.
             inner.env("PACMAN_AUTH", "sudo");
         }
@@ -285,6 +283,20 @@ impl Cx {
             .run()
     }
 
+    /// The packages `remove` takes: those named, then what goes along. As it only asks, pacman
+    /// needs neither root nor its lock, and it refuses what it would refuse to remove.
+    #[track_caller]
+    pub fn removal<'a>(&self, packages: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>> {
+        let named: Vec<&str> = packages.into_iter().collect();
+        let asked = ["-Rsp", "--print-format", "%n", "--"].iter().chain(&named);
+        let (gone, ended) = self.cmd("pacman", asked).no_input().said();
+        // It names what still needs a package where it lists those that go.
+        ended.inspect_err(|_| say!("{gone}"))?;
+        let mut gone: Vec<String> = gone.lines().map(Into::into).collect();
+        gone.sort_by_cached_key(|name| (!named.contains(&name.as_str()), name.clone()));
+        Ok(gone)
+    }
+
     /// The folders pacman's configuration names for `key`, each without a slash at its end: it
     /// prints them as written.
     #[track_caller]
@@ -340,7 +352,16 @@ impl Cx {
     /// pacman -S would then mix versions. A package it ignores stays as it is. pacman ends with
     /// 1 when nothing is pending, so only what it lists counts.
     pub fn behind(&self) -> bool {
-        let (pending, _) = self.cmd("pacman", ["-Qu"]).said();
+        self.pending(&["-Qu"])
+    }
+
+    /// As `behind`, of one package: the next update replaces it.
+    pub fn replaced(&self, package: &str) -> bool {
+        self.pending(&["-Qu", "--", package])
+    }
+
+    fn pending(&self, asked: &[&str]) -> bool {
+        let (pending, _) = self.cmd("pacman", asked).said();
         let counts = |line: &str| !line.is_empty() && !line.ends_with(" [ignored]");
         pending.split('\n').any(counts)
     }
@@ -593,6 +614,9 @@ impl Cmd<'_> {
                 if self.last || status.signal() == Some(signal as i32) {
                     ended_by(signal);
                 }
+                if status.success() && self.inner.get_program() == "sudo" {
+                    super::sudo::confirm();
+                }
                 (crate::process::code(status), value)
             }
             Err(e) => {
@@ -782,14 +806,7 @@ fn take_signals() {
         return;
     };
     std::thread::spawn(move || {
-        // The handler runs in the thread that waits for the programs, never here: std blocks
-        // signals there while it starts one, and this thread could come too late with it.
-        // SAFETY: fills a set of its own and blocks it in this thread alone.
-        unsafe {
-            let mut all = std::mem::zeroed();
-            libc::sigfillset(&mut all);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
-        }
+        deafen();
         for signal in signals.forever() {
             if ![SIGINT, SIGQUIT].contains(&signal) {
                 end_by(signal);
@@ -800,6 +817,17 @@ fn take_signals() {
             }
         }
     });
+}
+
+/// Leaves every signal to the thread that waits for the programs: std blocks them there while it
+/// starts one, and a handler in this thread could come too late with it.
+pub(super) fn deafen() {
+    // SAFETY: fills a set of its own and blocks it in this thread alone.
+    unsafe {
+        let mut all = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+    }
 }
 
 /// Ends the operation by the signal noted, if any.
@@ -831,7 +859,7 @@ fn end_by(signal: i32) -> ! {
 /// The fd the program got at `number`, kept from every program started here. None where it got
 /// none, as when a person calls an operation by hand.
 fn owned(number: RawFd) -> Option<OwnedFd> {
-    // SAFETY: nothing else in this process uses the numbers 3 to 5, which are read once, before
+    // SAFETY: nothing else in this process uses the numbers 3 and 4, which are read once, before
     // anything is opened.
     let fd = unsafe { BorrowedFd::borrow_raw(number) };
     rustix::io::fcntl_getfd(fd).ok()?;

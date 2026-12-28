@@ -23,9 +23,7 @@ use winit::window::{
     CursorIcon, ResizeDirection, UserAttentionType, Window, WindowAttributes, WindowId,
 };
 
-use super::raster::{
-    Faces, Fonts, MARGIN, OPENING, Shown, damage, layout, least, opening_rows, paint, repaint,
-};
+use super::raster::{Faces, Fonts, MARGIN, OPENING, Shown, damage, layout, least, paint, repaint};
 use crate::target::Target;
 use crate::ui::{App, FRAME, Host, Key, Msg, beats, next_beat};
 
@@ -453,7 +451,6 @@ impl Win {
         };
         let scale = window.scale_factor();
         self.fonts.rescale(scale * self.text);
-        self.app.ctx.rows = opening_rows(&self.fonts, scale);
         let least = least(&self.fonts, scale);
         window.set_min_inner_size(Some(least));
         let now = window.inner_size();

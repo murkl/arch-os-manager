@@ -159,15 +159,6 @@ pub struct Shown {
 /// The size a window opens with.
 pub const OPENING: (u32, u32) = (1080, 720);
 
-/// The rows of a window that just opened, at the text size and scale of GNOME.
-pub const ROWS: u16 = 29;
-
-/// The same at any other.
-pub fn opening_rows(fonts: &Fonts, scale: f64) -> u16 {
-    let [width, height] = [OPENING.0, OPENING.1].map(|side| (f64::from(side) * scale) as u32);
-    layout(width, height, fonts, scale).2.height
-}
-
 /// The smallest window: the 40 columns and 12 rows every page fits, inside the margin.
 pub fn least(fonts: &Fonts, scale: f64) -> PhysicalSize<u32> {
     let margin = 2 * (MARGIN * scale) as u32;
@@ -477,16 +468,6 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-
-    #[test]
-    fn a_window_opens_with_the_rows_named() {
-        let mut fonts = Fonts::new(Faces::new());
-        fonts.rescale(1.0);
-        assert_eq!(opening_rows(&fonts, 1.0), ROWS);
-        // Smaller text has room for more.
-        fonts.rescale(0.8);
-        assert!(opening_rows(&fonts, 1.0) > ROWS);
-    }
 
     /// A canvas after `blend`, and one after what `mix` gives in float for each pixel of the
     /// glyph.

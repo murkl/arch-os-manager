@@ -108,9 +108,17 @@ fn value(line: &str) -> &str {
     line.split_once(": ").map_or("", |(_, value)| value)
 }
 
-/// Each orphan with its size. pacman ends with 1 when there is none.
+/// Each package `remove_orphans` takes with its size: the orphans, then what only they need.
 fn plan_orphans(cx: &Cx, plan: &Mutex<Plan>) -> Result {
-    let about = cx.cmd("pacman", ["-Qdti"]).allow(&[1]).out()?;
+    let found = orphans(cx)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let gone = cx.removal(found.split('\n'))?;
+    let gone = ["-Qi", "--"]
+        .into_iter()
+        .chain(gone.iter().map(String::as_str));
+    let about = cx.cmd("pacman", gone).out()?;
     let (mut name, mut sized) = ("", Vec::new());
     for line in about.split('\n') {
         if line.starts_with("Name ") {

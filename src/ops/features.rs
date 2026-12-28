@@ -20,6 +20,7 @@ pub static AREA: Area = Area {
         "features",
         &[
             Operation::new("probe", "Checking the optional packages", probe),
+            Operation::new("removal", "Resolving the dependencies", removal),
             Operation {
                 sudo: true,
                 ..Operation::new("install", "Installing", install)
@@ -34,6 +35,8 @@ pub static AREA: Area = Area {
 };
 
 pub const PROBE: Query<Features> = AREA.query("probe");
+/// Every package a removal of the one named takes.
+pub const REMOVAL: Query<Vec<String>> = AREA.query("removal");
 pub const INSTALL: Op = AREA.op("install");
 pub const REMOVE: Op = AREA.op("remove");
 
@@ -56,12 +59,6 @@ pub static FACTS: &[Fact] = &[
         name: "gnome",
         why: "needs GNOME",
         holds: || which("gnome-shell").is_some(),
-    },
-    // The window speaks Wayland only.
-    Fact {
-        name: "wayland",
-        why: "needs a Wayland session",
-        holds: || sessions("wayland-sessions"),
     },
 ];
 
@@ -86,8 +83,6 @@ enum Probed {
 /// A package the program works without.
 pub struct Optional {
     pub name: &'static str,
-    /// What the package adds, for the page that lists them.
-    pub adds: &'static str,
     /// The fact it is offered on.
     pub fact: Option<&'static str>,
     /// A GNOME extension: `desktop` sets it up from extensions.gnome.org instead of a package.
@@ -96,17 +91,16 @@ pub struct Optional {
     timer: Option<&'static str>,
     /// Sets it up after the installation.
     setup: Option<fn(&Cx) -> Result>,
-    /// What its installation sets up, for the page that offers it.
+    /// What to know before its installation, for the page that offers it.
     pub note: Option<&'static str>,
     /// Tells whether it works.
     probe: fn(&Cx) -> Probed,
 }
 
 impl Optional {
-    const fn new(name: &'static str, adds: &'static str, probe: fn(&Cx) -> Probed) -> Optional {
+    const fn new(name: &'static str, probe: fn(&Cx) -> Probed) -> Optional {
         Optional {
             name,
-            adds,
             fact: None,
             extension: false,
             timer: None,
@@ -117,107 +111,128 @@ impl Optional {
     }
 }
 
-/// Each optional package under its group, groups and packages by name, as the page lists them.
-pub static OPTIONAL: &[(&str, &[Optional])] = &[
-    (
-        "desktop",
-        &[
-            Optional {
-                fact: Some("gnome"),
-                extension: true,
-                ..Optional::new(
-                    "gnome-arch-update",
-                    "Shows pending updates in the top bar.",
-                    |_| found(arch_update_dir().is_some()),
-                )
-            },
-            Optional {
+/// What the program can do once one of the packages works.
+pub struct Feature {
+    pub name: &'static str,
+    /// What it adds, for the page that lists it.
+    pub adds: &'static str,
+    pub packages: &'static [Optional],
+}
+
+const WINDOW: Option<&str> = Some("Opens a window.");
+const MAKEPKG: Option<&str> = Some("Built with makepkg. Installs git and base-devel.");
+
+/// The features in groups, all in the order the page lists them.
+pub static OPTIONAL: &[&[Feature]] = &[
+    &[
+        Feature {
+            name: "AUR",
+            adds: "Builds and updates packages from the AUR.",
+            packages: &[
+                Optional {
+                    note: MAKEPKG,
+                    ..Optional::new("paru", |cx| answers(cx, &["paru", "--version"]))
+                },
+                Optional {
+                    note: MAKEPKG,
+                    ..Optional::new("yay", |cx| answers(cx, &["yay", "--version"]))
+                },
+            ],
+        },
+        Feature {
+            name: "Flatpak",
+            adds: "Updates and cleans up Flatpak apps.",
+            packages: &[Optional {
                 fact: Some("desktop"),
-                ..Optional::new(
-                    "libnotify",
-                    "Shows desktop notifications about new updates, questions and failed runs.",
-                    |cx| answers(cx, &["notify-send", "--version"]),
-                )
-            },
-        ],
-    ),
-    (
-        "diff",
-        &[
-            // Only looked up: kdiff3 answers --version in a dialog where stderr is no terminal,
-            // as in its main.cpp of 1.12.
-            Optional {
-                fact: Some("desktop"),
-                ..Optional::new(
-                    "kdiff3",
-                    "Merges configuration updates side by side.",
-                    |_| installed("kdiff3"),
-                )
-            },
-            // Only looked up, as starting it costs: meld 3.24 loads Python and GTK for
-            // --version, over half a second.
-            Optional {
-                fact: Some("desktop"),
-                ..Optional::new("meld", "Merges configuration updates side by side.", |_| {
-                    installed("meld")
-                })
-            },
-            Optional::new(
-                "vim",
-                "Merges configuration updates in the terminal.",
-                |cx| answers(cx, &["vim", "--version"]),
-            ),
-        ],
-    ),
-    (
-        "packages",
-        &[
-            Optional {
-                fact: Some("desktop"),
-                ..Optional::new("flatpak", "Updates and cleans up Flatpak apps.", |cx| {
-                    answers(cx, &["flatpak", "--version"])
-                })
-            },
-            Optional {
+                ..Optional::new(FLATPAK, |cx| answers(cx, &[FLATPAK, "--version"]))
+            }],
+        },
+        Feature {
+            name: "Firmware",
+            adds: "Updates the firmware of the device.",
+            packages: &[Optional {
                 // Without it, fwupd knows only the firmware of its last look.
                 timer: Some("fwupd-refresh.timer"),
-                ..Optional::new("fwupd", "Updates the firmware of the device.", |cx| {
-                    answers(cx, &["fwupdmgr", "--version"])
-                })
-            },
-            Optional::new("paru", "Builds and updates packages from the AUR.", |cx| {
-                answers(cx, &["paru", "--version"])
-            }),
+                ..Optional::new("fwupd", |cx| answers(cx, &["fwupdmgr", "--version"]))
+            }],
+        },
+        Feature {
+            name: "Mirrors",
+            adds: "Ranks the mirrors by speed.",
             // Only looked up, as starting it costs: reflector 2023 loads Python for --help,
             // up to half a second.
-            Optional {
+            packages: &[Optional {
                 timer: Some("reflector.timer"),
                 setup: Some(rank_by_speed),
                 note: Some("Runs weekly. Country from the time zone."),
-                ..Optional::new("reflector", "Ranks the mirrors by speed.", |_| {
-                    installed("reflector")
-                })
-            },
-            Optional::new("yay", "Builds and updates packages from the AUR.", |cx| {
-                answers(cx, &["yay", "--version"])
-            }),
-        ],
-    ),
+                ..Optional::new("reflector", |_| installed("reflector"))
+            }],
+        },
+        Feature {
+            name: "Config updates",
+            adds: "Merges configuration updates.",
+            packages: &[
+                // Only looked up, as starting it costs: meld 3.24 loads Python and GTK for
+                // --version, over half a second.
+                Optional {
+                    fact: Some("desktop"),
+                    note: WINDOW,
+                    ..Optional::new("meld", |_| installed("meld"))
+                },
+                // Only looked up: kdiff3 answers --version in a dialog where stderr is no
+                // terminal, as in its main.cpp of 1.12.
+                Optional {
+                    fact: Some("desktop"),
+                    note: WINDOW,
+                    ..Optional::new("kdiff3", |_| installed("kdiff3"))
+                },
+                Optional {
+                    note: Some("Runs in the terminal."),
+                    ..Optional::new("vim", |cx| answers(cx, &["vim", "--version"]))
+                },
+            ],
+        },
+    ],
+    &[
+        Feature {
+            name: "Notifications",
+            adds: "Shows desktop notifications about new updates, questions and failed runs.",
+            packages: &[Optional {
+                fact: Some("desktop"),
+                ..Optional::new("libnotify", |cx| answers(cx, &["notify-send", "--version"]))
+            }],
+        },
+        Feature {
+            name: "GNOME extension",
+            adds: "Arch Linux Updates Indicator shows updates in the top bar.",
+            packages: &[Optional {
+                fact: Some("gnome"),
+                extension: true,
+                note: Some(
+                    "Installed from extensions.gnome.org. GNOME Shell asks for confirmation.",
+                ),
+                ..Optional::new("gnome-arch-update", |_| found(arch_update_dir().is_some()))
+            }],
+        },
+    ],
 ];
 
-/// Every optional package as group, name and what is declared of it, by group and then by name.
-pub fn packages() -> impl Iterator<Item = (&'static str, &'static str, &'static Optional)> {
-    OPTIONAL.iter().flat_map(|(group, packages)| {
-        let named = |package: &'static Optional| (*group, package.name, package);
-        packages.iter().map(named)
-    })
+pub fn features() -> impl Iterator<Item = &'static Feature> {
+    OPTIONAL.iter().copied().flatten()
 }
 
-/// The group of an optional package and what is declared of it.
-pub fn package(name: &str) -> Option<(&'static str, &'static Optional)> {
-    packages()
-        .find(|(_, n, _)| *n == name)
-        .map(|(group, _, package)| (group, package))
+pub fn packages() -> impl Iterator<Item = &'static Optional> {
+    features().flat_map(|feature| feature.packages)
+}
+
+/// What is declared of an optional package.
+pub fn package(name: &str) -> Option<&'static Optional> {
+    packages().find(|package| package.name == name)
+}
+
+/// The feature an optional package belongs to.
+pub fn feature(package: &str) -> Option<&'static Feature> {
+    features().find(|feature| feature.packages.iter().any(|p| p.name == package))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,7 +249,8 @@ pub struct Features {
     pub list: Vec<(String, Status)>,
     /// The facts of the system that hold, such as a desktop.
     pub facts: BTreeSet<String>,
-    /// The program DIFFTOOL names, a path as an absolute one, none where it is not there.
+    /// The program DIFFPROG names by its absolute path, with its arguments, none where it is not
+    /// there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_tool: Option<String>,
 }
@@ -250,22 +266,28 @@ impl Features {
     }
 
     /// Why a package is not offered, untranslated, none when it is.
-    pub fn unmet(&self, package: &str) -> Option<&'static str> {
-        let fact = self::package(package)?.1.fact?;
-        self.lacks(fact)
+    pub fn unmet(&self, package: &Optional) -> Option<&'static str> {
+        self.lacks(package.fact?)
+    }
+
+    pub fn status(&self, package: &str) -> &Status {
+        let known = self.list.iter().find(|(p, _)| p == package);
+        known.map_or(&Status::Missing, |(_, status)| status)
     }
 
     pub fn ok(&self, package: &str) -> bool {
-        self.list
-            .iter()
-            .any(|(p, s)| p == package && matches!(s, Status::Ok(_)))
+        matches!(self.status(package), Status::Ok(_))
     }
 
     /// Whether a package is installed but did not answer.
     pub fn broken(&self, package: &str) -> bool {
-        self.list
-            .iter()
-            .any(|(p, s)| p == package && *s == Status::Broken)
+        *self.status(package) == Status::Broken
+    }
+
+    /// The packages of a feature that work, one of which is enough for it.
+    pub fn working(&self, feature: &Feature) -> Vec<&'static str> {
+        let names = feature.packages.iter().map(|package| package.name);
+        names.filter(|name| self.ok(name)).collect()
     }
 
     /// The helper operations get: the chosen one, none where it is not installed, without a
@@ -285,14 +307,12 @@ impl Features {
         }
     }
 
-    /// The diff tool operations get: the one DIFFTOOL names, else the chosen one, else the first.
-    /// A declared one only where it works.
+    /// The diff tool operations get: the one DIFFPROG names, else the chosen one, else the first
+    /// that works.
     pub fn diff_tool(&self, chosen: Option<&str>) -> Option<&str> {
-        let tools = diff_tool_names();
-        let works = || tools.into_iter().filter(|t| self.ok(t));
+        let works = || diff_tool_names().into_iter().filter(|t| self.ok(t));
         self.named_tool
             .as_deref()
-            .filter(|t| !tools.contains(t) || self.ok(t))
             .or_else(|| works().find(|t| chosen == Some(*t)))
             .or_else(|| works().next())
     }
@@ -318,14 +338,11 @@ fn found(there: bool) -> Probed {
     }
 }
 
-/// What DIFFTOOL names, where it is there. The merge may start in another folder.
+/// What DIFFPROG names, where it is there. The merge may start in another folder.
 fn named_tool(tool: String) -> Option<String> {
-    let file = which(&tool)?;
-    if tool.contains('/') {
-        file.into_os_string().into_string().ok()
-    } else {
-        Some(tool)
-    }
+    let program = tool.split_whitespace().next()?;
+    let file = which(program)?.into_os_string().into_string().ok()?;
+    Some(tool.trim_start().replacen(program, &file, 1))
 }
 
 /// A command on the PATH.
@@ -382,8 +399,8 @@ fn probe(cx: &mut Cx, names: &[String]) -> Result {
     let cx = &*cx;
     let probed = std::thread::scope(|at_once| {
         let asked: Vec<_> = packages()
-            .filter(|(_, name, _)| named(name))
-            .map(|(_, name, package)| (name, at_once.spawn(|| (package.probe)(cx))))
+            .filter(|package| named(package.name))
+            .map(|package| (package.name, at_once.spawn(|| (package.probe)(cx))))
             .collect();
         let told = asked
             .into_iter()
@@ -414,7 +431,7 @@ fn probe(cx: &mut Cx, names: &[String]) -> Result {
     PROBE.tell(&Features {
         list: probed.into_iter().map(status).collect(),
         facts: holding.map(|fact| fact.name.to_string()).collect(),
-        named_tool: std::env::var("DIFFTOOL").ok().and_then(named_tool),
+        named_tool: std::env::var("DIFFPROG").ok().and_then(named_tool),
     })
 }
 
@@ -424,7 +441,7 @@ fn install(cx: &mut Cx, args: &[String]) -> Result {
     if cx.behind() {
         return exit(11);
     }
-    let known = self::package(package).map(|(_, known)| known);
+    let known = self::package(package);
     if aur::helper_names().contains(&package) {
         // makepkg runs here itself and takes any package.
         if !cx.given.unreviewed && aur::shown(cx, package).0.is_empty() {
@@ -546,30 +563,33 @@ fn lists(countries: &str, code: &str) -> bool {
     codes.any(|listed| listed == Some(code))
 }
 
-/// What a package started goes with it. The owner of the command decides for an AUR helper,
-/// which may be its -bin or -git package, and pacman for any other name, as neovim-symlinks
-/// provides vim.
+/// The package installed for the name: the owner of the command for an AUR helper, which may be
+/// its -bin or -git package, and what pacman finds for any other, as neovim-symlinks provides vim.
+fn provider(cx: &Cx, package: &str) -> Result<String> {
+    if aur::helper_names().contains(&package) {
+        let command = which(package).unwrap_or_default();
+        let owner = [OsStr::new("-Qqo"), OsStr::new("--"), command.as_os_str()];
+        return cx.cmd("pacman", owner).out();
+    }
+    cx.cmd("pacman", ["-Qq", "--", package]).out()
+}
+
+fn removal(cx: &mut Cx, args: &[String]) -> Result {
+    let package = provider(cx, arg(args, 0)?)?;
+    REMOVAL.tell(&cx.removal([&*package])?)
+}
+
+/// What a package started goes with it.
 fn remove(cx: &mut Cx, args: &[String]) -> Result {
     let package = arg(args, 0)?;
-    let found;
-    let timer = self::package(package).and_then(|(_, known)| known.timer);
-    let package = match timer {
-        _ if aur::helper_names().contains(&package) => {
-            let command = which(package).unwrap_or_default();
-            let owner = [OsStr::new("-Qqo"), OsStr::new("--"), command.as_os_str()];
-            found = cx.cmd("pacman", owner).out()?;
-            &found
-        }
+    let package = match self::package(package).and_then(|known| known.timer) {
         Some(timer) => {
             cx.sudo("systemctl", ["disable", "--now", timer]).run()?;
-            package
+            package.to_string()
         }
-        None => {
-            found = cx.cmd("pacman", ["-Qq", "--", package]).out()?;
-            &found
-        }
+        None => provider(cx, package)?,
     };
-    cx.remove(&[], [package])
+    cx.remove(&[], [&*package])
 }
 
 #[cfg(test)]
@@ -592,22 +612,12 @@ mod tests {
         assert_eq!(all.diff_tool(None), Some("kdiff3"));
         assert_eq!(all.diff_tool(Some("meld")), Some("kdiff3"));
         assert_eq!(of(&[broken]).diff_tool(Some("meld")), None);
-        // DIFFTOOL goes before the settings.
+        // DIFFPROG goes before the settings.
         let named = Features {
             named_tool: Some("dplex".into()),
             ..all
         };
         assert_eq!(named.diff_tool(Some("vim")), Some("dplex"));
-        let declared = Features {
-            named_tool: Some("vim".into()),
-            ..named
-        };
-        assert_eq!(declared.diff_tool(Some("kdiff3")), Some("vim"));
-        let broken = Features {
-            named_tool: Some("meld".into()),
-            ..declared
-        };
-        assert_eq!(broken.diff_tool(Some("vim")), Some("vim"));
     }
 
     #[test]
@@ -655,8 +665,8 @@ mod tests {
             .collect();
         offered.sort();
         let mut probed: Vec<&str> = packages()
-            .filter(|(_, _, package)| !package.extension)
-            .map(|(_, name, _)| name)
+            .filter(|package| !package.extension)
+            .map(|package| package.name)
             .collect();
         probed.sort();
         assert_eq!(offered, probed);
@@ -664,19 +674,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_the_settings_offer_is_an_optional_package() {
-        let tools = diff_tool_names();
-        for name in aur::helper_names().into_iter().chain(tools) {
-            assert!(package(name).is_some(), "{name}");
+    fn the_tools_the_settings_offer_are_the_packages_of_their_feature() {
+        for tools in [&aur::helper_names()[..], &diff_tool_names()] {
+            let feature = feature(tools[0]).unwrap();
+            let names: Vec<&str> = feature.packages.iter().map(|p| p.name).collect();
+            assert_eq!(names, tools);
         }
-        let group = |of: &str| packages().filter(|(group, ..)| *group == of).count();
-        assert_eq!(group("diff"), tools.len());
     }
 
     #[test]
     fn every_fact_a_package_is_offered_on_is_declared() {
-        let packages = OPTIONAL.iter().flat_map(|(_, packages)| packages.iter());
-        for package in packages {
+        for package in packages() {
             if let Some(fact) = package.fact {
                 assert!(
                     FACTS.iter().any(|declared| declared.name == fact),

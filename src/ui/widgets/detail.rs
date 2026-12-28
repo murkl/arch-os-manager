@@ -578,7 +578,6 @@ pub fn loaded<'a, T>(
 mod tests {
     use super::*;
     use crate::ui::style::UNICODE;
-    use crate::ui::theme::{AUTO, Theme};
 
     /// The cells a screen line fills on a grid wider than any page.
     fn cells(line: &[Span]) -> usize {
@@ -633,10 +632,8 @@ mod tests {
     #[test]
     fn kept_lines_follow_the_body_the_width_the_head_and_the_theme() {
         let mut ctx = Ctx::detached();
-        let other = |theme: &&Theme| theme.id != AUTO;
-        let other = ctx.themes.iter().find(other).unwrap();
-        let colours = Style::new(&other.colors, false);
-        let console = Style::new(&other.colors, true);
+        let other = ctx.themes[1].colors(false, None);
+        let [colours, console] = [false, true].map(|console| Style::new(&other, console));
         let steps = [
             ("one", false, 40, ctx.style),
             ("two", false, 40, ctx.style),

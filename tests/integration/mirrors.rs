@@ -152,69 +152,18 @@ fn sudo_gets_the_password_before_the_first_program() {
     assert_eq!(
         taken.calls,
         [
-            "systemd-inhibit --list",
-            "sudo --stdin --prompt=[sudo] password (system-manager): ",
-            " --validate",
+            ELEVATED,
             "hangup ignored",
             "read secret",
+            "systemd-inhibit --list",
             "sudo systemctl start reflector.service",
             "hangup ignored",
         ]
     );
     assert_eq!(
         taken.events,
-        ["settled", "cmd\tsudo systemctl start reflector.service"]
+        ["begun", "cmd\tsudo systemctl start reflector.service"]
     );
-}
-
-#[test]
-fn a_locked_account_ends_the_run_after_the_refused_password() {
-    let sandbox = Sandbox::new("locked");
-    sandbox.stand_in("sudo", "exit 1");
-    sandbox.stand_in("id", "echo someone");
-    let attempts = r#"echo "someone:"; echo "When  Type  Source  Valid"
-        for _ in {1..50}; do /usr/bin/date '+%F %T  TTY  /dev/pts/0  V'; done"#;
-    sandbox.stand_in("faillock", attempts);
-    let env = [RUN, &[("password", "on")]].concat();
-    let locked = sandbox.op_given("mirrors rank", &env, "wrong\n");
-    assert_eq!(locked.out, "");
-    assert_eq!(
-        locked.calls,
-        [
-            "systemd-inhibit --list",
-            "id -un",
-            "faillock --user someone",
-            "sudo --stdin --prompt=[sudo] password (system-manager): ",
-            " --validate",
-            "id -un",
-            "faillock --user someone"
-        ]
-    );
-    assert_eq!(locked.code, Some(1));
-    assert_eq!(locked.events, ["settled", "refused"]);
-
-    sandbox.stand_in("faillock", "exit 0");
-    let open = sandbox.op_given("mirrors rank", &env, "wrong\n");
-    assert_eq!(
-        open.events,
-        ["refused", "cmd\tsudo systemctl start reflector.service"]
-    );
-    assert_eq!(open.out, "");
-    assert_eq!(
-        open.calls,
-        [
-            "systemd-inhibit --list",
-            "id -un",
-            "faillock --user someone",
-            "sudo --stdin --prompt=[sudo] password (system-manager): ",
-            " --validate",
-            "id -un",
-            "faillock --user someone",
-            "sudo systemctl start reflector.service"
-        ]
-    );
-    assert_eq!(open.events[0], "refused", "{:?}", open.events);
-    assert_eq!(open.code, Some(11));
 }
 
 #[test]

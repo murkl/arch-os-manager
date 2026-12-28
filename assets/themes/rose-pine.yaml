@@ -1,0 +1,21 @@
+# Light is Dawn, all but text and error darkened until it reads on the background.
+# Rosé Pine has no green, foam stands for success.
+name: Rosé Pine
+light:
+  background: "#FAF4ED"
+  surface: "#F2E9E1"
+  muted: "#918B9F"
+  text: "#464261"
+  accent: "#7E659B"
+  success: "#538F9A"
+  warning: "#BF7614"
+  error: "#B4637A"
+dark:
+  background: "#191724"
+  surface: "#26233A"
+  muted: "#6E6A86"
+  text: "#E0DEF4"
+  accent: "#C4A7E7"
+  success: "#9CCFD8"
+  warning: "#F6C177"
+  error: "#EB6F92"

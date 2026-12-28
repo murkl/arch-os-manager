@@ -1,0 +1,20 @@
+# Light has accent, green and yellow darkened until they read on the background. Dark is Mirage.
+name: Ayu
+light:
+  background: "#FCFCFC"
+  surface: "#EBEEF0"
+  muted: "#8A9199"
+  text: "#5C6166"
+  accent: "#147CB1"
+  success: "#719600"
+  warning: "#B88000"
+  error: "#E65050"
+dark:
+  background: "#1F2430"
+  surface: "#2A3140"
+  muted: "#707A8C"
+  text: "#CCCAC2"
+  accent: "#73D0FF"
+  success: "#D5FF80"
+  warning: "#FFD173"
+  error: "#FF6666"

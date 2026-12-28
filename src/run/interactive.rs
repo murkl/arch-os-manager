@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use super::lines::Lines;
 use super::session::{Event, Session};
-use super::{Failure, Phase, Progress, Prompt, prompt, sudo};
+use super::{Failure, Phase, Progress, Prompt, prompt};
 use crate::i18n::t;
-use crate::ops::{self, Op};
+use crate::ops::{self, Op, PROMPT};
 
 const KEEP: usize = 300;
 /// How a line of verbose output names the next program, after its indent.
@@ -38,6 +38,10 @@ pub struct Run {
     pub command: Option<String>,
     /// What the operation named as found, in order.
     pub found: Vec<String>,
+    /// The work begins, behind the password where it needs one.
+    pub begun: bool,
+    /// sudo waits for the password before the work begins.
+    pub waits: bool,
     /// A question waiting for the person.
     pub prompt: Option<Prompt>,
     /// sudo refused the last password.
@@ -57,11 +61,6 @@ pub struct Run {
     exit: Option<(i32, Instant)>,
     /// The unfinished line last answered, so it is answered once.
     answered: Option<String>,
-    /// The passwords sudo was handed through its socket.
-    given: usize,
-    /// How often sudo asked for one, each time on a line of its own. Once more than it was
-    /// handed, the person is asked.
-    asks: usize,
     /// When output came last.
     heard: Instant,
     /// The unfinished line that asks in words not known here, until a line ends.
@@ -129,7 +128,6 @@ impl Run {
         let session = Session::start(op, args, size, sink).map_err(|e| Failure::new(op, e))?;
         let mut run = Run::with(op, session, size);
         run.verbose = super::terminal();
-        run.given = usize::from(run.session.holds());
         Ok(run)
     }
 
@@ -140,7 +138,7 @@ impl Run {
         cmd.args(["--noprofile", "--norc", "-c", script])
             .env_clear()
             .env("PATH", "");
-        let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
+        let session = Session::spawn_with(cmd, (24, 80), sink, op.operation.sudo).unwrap();
         Run::with(op, session, (24, 80))
     }
 
@@ -160,6 +158,8 @@ impl Run {
             step: None,
             command: None,
             found: Vec::new(),
+            begun: !op.operation.sudo,
+            waits: false,
             prompt: None,
             rejected: false,
             tried: false,
@@ -170,8 +170,6 @@ impl Run {
             failed: None,
             exit: None,
             answered: None,
-            given: 0,
-            asks: 0,
             heard: Instant::now(),
             asked: None,
             stopping: None,
@@ -198,13 +196,6 @@ impl Run {
                         self.tried = false;
                         self.program += 1;
                         self.progress = Progress::default();
-                    }
-                    if line.contains(sudo::REJECTED) {
-                        sudo::forget();
-                        self.rejected = true;
-                    }
-                    if self.session.holds() && line.trim_end() == sudo::PROMPT.trim_end() {
-                        self.asks += 1;
                     }
                     if prompt::declined(&line) {
                         self.declined = Some(self.program);
@@ -239,16 +230,17 @@ impl Run {
                 ops::Event::Terminal(handed) => self.handed = handed,
                 ops::Event::Found(item) => self.found.push(item),
                 ops::Event::Failed(failed) => drop(self.failed.get_or_insert(failed)),
-                ops::Event::Refused => {
-                    sudo::forget();
-                    self.rejected = true;
-                    self.session.release();
+                ops::Event::Password { rejected } => {
+                    self.waits = true;
+                    self.rejected = rejected;
+                    self.prompt = Some(Prompt::Password);
                 }
-                ops::Event::Settled => self.session.release(),
+                ops::Event::Begun => self.begun = true,
             },
             Event::Exit(code) => {
                 crate::info!("{}: exit {code}", self.op);
                 self.exit = Some((code, Instant::now()));
+                self.waits = false;
                 self.prompt = None;
                 self.handed = false;
                 self.asked = None;
@@ -259,7 +251,7 @@ impl Run {
     /// Looks at the unfinished line, on every tick too, since sudo silences echo just before asking
     /// and a question in unknown words shows only by standing still.
     pub fn check_prompt(&mut self) {
-        if self.exit.is_some() {
+        if self.exit.is_some() || !self.begun {
             return;
         }
         let current = self.lines.current();
@@ -270,16 +262,6 @@ impl Run {
         // Its last blank may come after the answer went out.
         let asks = current.trim_end();
         if self.answered.as_deref().map(str::trim_end) == Some(asks) {
-            return;
-        }
-        // sudo asks before it reads what its socket holds. Asking once more than it was handed,
-        // it refused them all, whatever its words for that are.
-        if self.session.holds() {
-            if self.asks > self.given {
-                sudo::forget();
-                self.rejected = true;
-                self.prompt = Some(Prompt::Password);
-            }
             return;
         }
         // The last lines where they lie, not a copy at every chunk of output.
@@ -301,14 +283,8 @@ impl Run {
             // that are its own. The next program asking, as with `timestamp_timeout=0`,
             // refused nothing.
             Some(Prompt::Password)
-                if self.tried
-                    && recent
-                        .iter()
-                        .rev()
-                        .take(3)
-                        .any(|l| l.ends_with(sudo::PROMPT)) =>
+                if self.tried && recent.iter().rev().take(3).any(|l| l.ends_with(PROMPT)) =>
             {
-                sudo::forget();
                 self.rejected = true;
             }
             Some(p) if !self.verbose && !self.handed => {
@@ -336,15 +312,12 @@ impl Run {
         if self.prompt == Some(Prompt::Password) {
             // An empty one counts as a failed attempt towards the lock of pam_faillock. A
             // terminal that echoes would print it into the output and the log.
-            let holds = self.session.holds();
-            if text.is_empty() || !holds && self.session.echoes() {
+            if text.is_empty() || !self.waits && self.session.echoes() {
                 return;
             }
-            sudo::set(text.to_string());
             self.rejected = false;
-            if holds {
+            if std::mem::take(&mut self.waits) {
                 self.session.hand(text);
-                self.given += 1;
                 self.prompt = None;
                 return;
             }
@@ -358,11 +331,6 @@ impl Run {
             }
         }
         self.send(text, line);
-    }
-
-    /// Whether sudo waits for a password typed here. On the terminal it would show.
-    pub fn refused(&self) -> bool {
-        self.session.holds() && self.prompt == Some(Prompt::Password)
     }
 
     /// Whether the answer is for no eye. Below sudo the terminal is raw whatever is asked, so the
@@ -469,8 +437,8 @@ impl Run {
 
     pub fn interrupt(&self) {
         crate::info!("{}: interrupted", self.op);
-        // Ended in any other way at its question, sudo counts one more failed attempt.
-        if self.refused() {
+        // Ended in any other way at its question, sudo counts a failed attempt.
+        if self.waits {
             return self.session.signal(Signal::KILL);
         }
         // As a signal, since a typed ^C passes the operation by while sudo keeps the terminal raw.
@@ -577,29 +545,6 @@ fn pasted(text: &str, bracketed: bool) -> String {
     }
 }
 
-#[cfg(test)]
-impl Run {
-    /// A run sudo asks for another password, with what it tells from then on. Its program
-    /// counts where a signal reaches it.
-    pub fn asked_again() -> (Run, std::sync::mpsc::Receiver<Event>) {
-        let mut cmd = std::process::Command::new("/usr/bin/bash");
-        let script = r#"trap 'echo counted' INT TERM HUP EXIT
-            echo "$0"; read -r first <&4; echo Sorry, try again.
-            echo "$0"; read -r next <&4"#;
-        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
-        let given = vec![sudo::holding("wrong").unwrap()];
-        let (tx, events) = std::sync::mpsc::channel();
-        let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
-        let mut run = Run::with(crate::ops::system::VALIDATE, session, (24, 80));
-        run.given = 1;
-        while !run.refused() {
-            run.on_event(events.recv_timeout(Duration::from_secs(10)).unwrap());
-        }
-        (run, events)
-    }
-}
-
 /// An unfinished line as the log shows it.
 fn loggable(op: Op, line: &str) -> String {
     if op.operation.private {
@@ -614,80 +559,43 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
-    #[test]
-    fn the_sudo_that_refused_a_password_takes_the_next() {
-        let _alone = sudo::alone();
-        let mut cmd = std::process::Command::new("/usr/bin/bash");
-        let script = r#"echo lecture; echo "$0"; sleep 0.3
-            read -r first <&4; echo Sorry, try again.
-            echo "$0"; read -r next <&4; echo '"Settled"' >&3
-            read -r -d '' all <&5; echo "$first $next, ${all//$'\n'/ }""#;
-        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
-        let given = [(); 2].map(|()| sudo::holding("wrong").unwrap());
-        let (tx, events) = std::sync::mpsc::channel();
-        let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, given.into()).unwrap();
-        let mut run = Run::with(crate::ops::system::VALIDATE, session, (24, 80));
-        run.given = 1;
-        let mut asked = 0;
-        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
-            run.on_event(event);
-            if run.refused() {
-                asked += 1;
-                assert!(run.rejected && run.asks == 2, "{:?}", run.recent);
-                run.answer("right");
-            }
-        }
-        sudo::forget();
-        assert_eq!(asked, 1);
-        assert!(!run.session.holds());
-        let told = run.recent.iter().any(|l| l == "wrong right, wrong right");
-        assert!(told, "{:?}", run.recent);
-    }
+    /// What the operation tells of a sudo that takes `right` alone.
+    const ASKS: &str = r#"tell() { echo "{\"Password\":{\"rejected\":$1}}" >&3; }
+        trap 'echo counted' INT TERM HUP EXIT
+        tell false; while read -r word <&4 && [ "$word" != right ]; do tell true; done
+        trap - EXIT; echo '"Begun"' >&3
+        read -r -s -p "[sudo] password (system-manager): " more; echo; echo "read ${#more}""#;
 
-    /// A run behind a sudo that prints the question it is given as it stands, and refuses in
-    /// words of its own.
     #[test]
-    fn the_person_is_asked_only_for_a_password_sudo_refused() {
-        let _alone = sudo::alone();
-        let mut cmd = std::process::Command::new("/usr/bin/bash");
-        let script = r#"while printf '%s\n' "$0" && read -r word <&4; do
-                if [ "$word" = right ]; then echo '"Settled"' >&3; exit 0; fi
-                echo Wrong, again.
-            done
-            echo '"Refused"' >&3; exit 1"#;
-        cmd.args(["-c", script, sudo::PROMPT]).env_clear();
-        let given = vec![sudo::holding("wrong").unwrap()];
-        let (tx, events) = std::sync::mpsc::channel();
-        let sink = move |event| drop(tx.send(event));
-        let session = Session::spawn_with(cmd, (24, 80), sink, given).unwrap();
-        let mut run = Run::with(crate::ops::system::VALIDATE, session, (24, 80));
-        run.given = 1;
-        let (mut asked, mut stray) = (0, false);
-        while let Ok(event) = events.recv_timeout(Duration::from_secs(5)) {
-            run.on_event(event);
-            run.check_prompt();
-            stray |= run.prompt.is_some() && !run.session.holds();
-            if run.refused() {
-                asked += 1;
-                run.answer("right");
-            }
+    fn sudo_gets_each_password_once_and_asks_for_the_next_itself() {
+        let (mut run, rx) = run_of(crate::ops::packages::REMOVE, ASKS);
+        for (rejected, typed) in [(false, "wrong"), (true, "right")] {
+            until(&mut run, &rx, |r| r.waits);
+            assert_eq!((run.rejected, run.begun), (rejected, false));
+            assert_eq!(run.prompt, Some(Prompt::Password));
+            run.answer("");
+            assert!(run.waits);
+            run.answer(typed);
+            assert!(!run.waits && run.prompt.is_none());
         }
-        sudo::forget();
-        assert_eq!((asked, stray), (1, false), "{:?}", run.recent);
-        assert_eq!(run.exit.map(|(code, _)| code), Some(0));
+        // Its time stamp over, sudo asks on the terminal.
+        until(&mut run, &rx, |r| r.prompt.is_some() && !r.session.echoes());
+        assert!(run.begun && !run.waits && !run.rejected);
+        run.answer("again");
+        until(&mut run, &rx, |r| r.result().is_some());
+        assert!(run.result().unwrap().is_ok(), "{:?}", run.recent);
+        assert_eq!(run.recent.back().unwrap(), "read 5");
+        assert!(!run.recent.iter().any(|l| l.contains("right")));
     }
 
     #[test]
-    fn a_check_left_at_its_question_ends_at_once() {
-        let _alone = sudo::alone();
-        let (mut run, events) = Run::asked_again();
-        run.interrupt();
-        while let Ok(event) = events.recv_timeout(Duration::from_secs(10)) {
-            run.on_event(event);
-        }
-        sudo::forget();
+    fn a_run_left_at_the_question_of_sudo_ends_at_once() {
+        let (mut run, rx) = run_of(crate::ops::packages::REMOVE, ASKS);
+        until(&mut run, &rx, |r| r.waits);
+        run.stop();
+        until(&mut run, &rx, |r| r.result().is_some());
         assert_eq!(run.exit.map(|(code, _)| code), Some(137));
+        assert!(!run.waits && run.prompt.is_none());
         assert!(!run.recent.iter().any(|l| l.contains("counted")));
     }
 
@@ -702,8 +610,9 @@ mod tests {
             cmd.args(["-c", script]).env_clear();
             let (tx, events) = std::sync::mpsc::channel();
             let sink = move |event| drop(tx.send(event));
-            let session = Session::spawn_with(cmd, (24, 80), sink, Vec::new()).unwrap();
+            let session = Session::spawn_with(cmd, (24, 80), sink, false).unwrap();
             let mut run = Run::with(op, session, (24, 80));
+            run.begun = true;
             let started = Instant::now();
             // Output may still come after the exit, so the end is that of the channel.
             loop {
@@ -734,10 +643,13 @@ mod tests {
     }
 
     fn run(script: &str) -> (Run, Receiver<Event>) {
+        run_of(crate::ops::services::USER, script)
+    }
+
+    fn run_of(op: Op, script: &str) -> (Run, Receiver<Event>) {
         let (tx, rx) = channel();
         let sink = move |event| drop(tx.send(event));
-        let run = Run::standing_in(crate::ops::services::USER, script, sink);
-        (run, rx)
+        (Run::standing_in(op, script, sink), rx)
     }
 
     /// Takes what the script says until `done`.

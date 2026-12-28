@@ -17,7 +17,7 @@ pub static AREA: Area = Area {
         (13, OUTDATED),
         (
             14,
-            "Kernel not in the repositories\nReinstall its package by hand.\n",
+            "Packages not in the repositories\nReinstall them by hand.\n",
         ),
     ],
     hints: &[GONE],
@@ -28,6 +28,7 @@ pub static AREA: Area = Area {
                 sudo: true,
                 steps: &[
                     ("lock", "Removing the stale lock"),
+                    ("broken", "Reinstalling the broken package"),
                     ("keyring", "Updating the keyring"),
                     ("upgrade", "Updating the system"),
                 ],
@@ -51,11 +52,6 @@ pub static AREA: Area = Area {
                 confirm: Some("Reinstall the packages?\nChanges to their files are lost.\n"),
                 ..Operation::new("reinstall", "Reinstalling the altered packages", reinstall)
             },
-            Operation {
-                sudo: true,
-                confirm: Some("Reinstall the kernel?\nAlso installs all pending updates.\n"),
-                ..Operation::new("kernel", "Reinstalling the kernel", kernel)
-            },
         ],
     )
 };
@@ -64,7 +60,6 @@ pub const RUN: Op = AREA.op("run");
 pub const KEYRING: Op = AREA.op("keyring");
 pub const FILES: Op = AREA.op("files");
 pub const REINSTALL: Op = AREA.op("reinstall");
-pub const KERNEL: Op = AREA.op("kernel");
 
 fn run(cx: &mut Cx, _: &[String]) -> Result {
     // libalpm holds its lock open while it works, whichever front end runs it, so only a lock
@@ -88,12 +83,45 @@ fn run(cx: &mut Cx, _: &[String]) -> Result {
         cx.sudo("rm", ["-f", "--", &lock]).run()?;
     }
 
+    // What a stopped update left. Some of it may come from elsewhere, as from the AUR.
+    let left = super::system::unfinished(cx).unwrap_or_default();
+    let repo = match left.packages.is_empty() {
+        true => String::new(),
+        false => cx.cmd("pacman", ["-Qqn"]).out()?,
+    };
+    let native = |name: &&String| repo.lines().any(|known| known == *name);
+    let (packages, foreign): (Vec<&String>, Vec<&String>) = left.packages.iter().partition(native);
+    if !left.broken.is_empty() {
+        cx.step("broken");
+        // pacman refuses a package without them.
+        let files = ["desc", "files"];
+        let files = files.map(|file| left.broken.values().map(move |folder| folder.join(file)));
+        cx.sudo("touch", files.into_iter().flatten()).run()?;
+        // Its files are there but belong to nobody. In the version of the stopped update, as
+        // the package lists are still those.
+        let broken = left.broken.keys().filter(native).map(String::as_str);
+        let broken: Vec<&str> = broken.collect();
+        if !broken.is_empty() {
+            let again = ["-S", "--overwrite", "*", "--"].into_iter();
+            cx.sudo("pacman", again.chain(broken)).run()?;
+        }
+    }
+
     // The keyring first, so the packages of the upgrade are checked against its keys.
     cx.step("keyring");
     cx.sudo("pacman", ["-Sy", "--needed", "archlinux-keyring"])
         .run()?;
     cx.step("upgrade");
-    cx.sudo("pacman", ["-Su"]).run()
+    let packages = packages.into_iter().map(String::as_str);
+    cx.sudo("pacman", ["-Su"].into_iter().chain(packages))
+        .run()?;
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    for name in foreign {
+        tell!("{name}");
+    }
+    exit(14)
 }
 
 /// Where each process there is names the files it holds open.
@@ -128,20 +156,6 @@ fn keyring(cx: &mut Cx, _: &[String]) -> Result {
     }
     cx.sudo("mv", ["--", &new, &gpg]).run()?;
     cx.sudo("rm", ["-rf", "--", &old]).run()
-}
-
-/// The kernels anew, whose hooks put them back into /boot. With every pending update, as a kernel
-/// of its own from newer package lists leaves the system partly updated.
-fn kernel(cx: &mut Cx, _: &[String]) -> Result {
-    let repo = cx.cmd("pacman", ["-Qqn"]).out()?;
-    let mut kernels = super::system::kernels(cx);
-    kernels.retain(|kernel| repo.lines().any(|name| name == kernel));
-    if kernels.is_empty() {
-        return exit(14);
-    }
-    let kernels = kernels.iter().map(String::as_str);
-    cx.sudo("pacman", ["-Syu", "--"].into_iter().chain(kernels))
-        .run()
 }
 
 /// Finds each package whose files lost content, type or existence as pacman -Qkk checks them,

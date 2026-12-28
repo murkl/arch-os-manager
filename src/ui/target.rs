@@ -28,7 +28,7 @@ impl Target {
         use super::icon;
         match self {
             Target::Upgrade => icon::UPDATE,
-            Target::Kernel => icon::REPAIR,
+            Target::Finish => icon::REPAIR,
             Target::Reboot => icon::RESTART,
             Target::News => icon::NEWS,
             Target::Packages => icon::PACKAGE,
@@ -41,6 +41,7 @@ impl Target {
             Target::Repair => icon::REPAIR,
             Target::Settings => icon::SETTINGS,
             Target::Language => icon::LANGUAGE,
+            Target::Mode => icon::MODE,
             Target::Theme => icon::THEME,
             Target::TextSize => icon::TEXT_SIZE,
             Target::Usage => icon::USAGE,
@@ -51,7 +52,6 @@ impl Target {
             Target::Output => icon::COMMAND,
             Target::Flatpak => icon::APP,
             Target::Notifications => icon::NOTIFICATION,
-            Target::Desktop => icon::APP_MENU,
             Target::Connector => icon::CONNECTOR,
             Target::Features => icon::OPTIONAL,
             Target::About => icon::ABOUT,
@@ -70,39 +70,35 @@ impl Target {
         }
     }
 
-    /// What the system has to offer for this setting to apply, none where it always does: the
-    /// entry opens the window, which speaks Wayland only.
-    fn fact(self) -> Option<&'static str> {
-        match self {
-            Target::Desktop => Some("wayland"),
-            Target::Notifications => Some("desktop"),
-            _ => None,
-        }
-    }
-
     /// Why this setting does not apply here, none when it does.
     pub fn lacks(self, ctx: &Ctx) -> Option<&'static str> {
         match self {
             // A terminal has a font of its own, which no program sizes.
             Target::TextSize => (ctx.host != Host::Window).then(|| t("window only")),
             // The console has 16 colours of its own, which no theme changes.
-            Target::Theme => (ctx.host == Host::Console).then(|| t("not on the console")),
-            _ => ctx.features()?.lacks(self.fact()?).map(t),
+            Target::Mode | Target::Theme => {
+                (ctx.host == Host::Console).then(|| t("not on the console"))
+            }
+            Target::Notifications => ctx.features()?.lacks("desktop").map(t),
+            _ => None,
         }
     }
 
     /// The pages to push, the settings page first for its own rows.
     pub fn open(self, ctx: &mut Ctx) -> Vec<Box<dyn Page>> {
         if let Some(missing) = self.missing(ctx) {
-            let page = pages::features::FeaturesPage::new(Some(missing.into()));
-            return vec![Box::new(page)];
+            return vec![pages::features::open(missing)];
         }
         let page: Box<dyn Page> = match self {
             Target::Upgrade => pages::upgrade::open(ctx),
-            Target::Kernel => pages::run::start(
-                pages::run::Job::new(ops::repair::KERNEL, Vec::new()).named(self.label()),
-                ctx,
-            ),
+            Target::Finish => {
+                let text = [
+                    t("Finish the update?"),
+                    t("Reinstalls its packages and installs all pending updates."),
+                ];
+                let job = pages::run::Job::new(ops::repair::RUN, Vec::new());
+                pages::run::start(job.named(self.label()).confirm(text.join("\n")), ctx)
+            }
             Target::Reboot => pages::run::start(
                 pages::run::Job::new(ops::system::REBOOT, Vec::new()).named(self.label()),
                 ctx,
@@ -117,9 +113,10 @@ impl Target {
             Target::Firmware => Box::new(pages::firmware::FirmwarePage::new()),
             Target::Repair => Box::new(pages::repair::RepairPage::new()),
             Target::Settings => Box::new(pages::settings::SettingsPage::new(None)),
-            Target::Features => Box::new(pages::features::FeaturesPage::new(None)),
+            Target::Features => Box::new(pages::features::FeaturesPage::new()),
             Target::About => Box::new(pages::settings::AboutPage::new()),
             Target::Language
+            | Target::Mode
             | Target::Theme
             | Target::TextSize
             | Target::AurHelper

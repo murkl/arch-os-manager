@@ -1,4 +1,4 @@
-//! The run of an operation: asked first where it says so, the password once, then shown as it
+//! The run of an operation: asked first where it says so, then the password, then shown as it
 //! works.
 
 use std::cell::Cell as Flag;
@@ -12,18 +12,18 @@ use ratatui::style::{Color, Modifier};
 use super::home;
 use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
-use crate::ops::{self, Op};
-use crate::run::sudo::{Proof, proof};
-use crate::run::{self, Failure, Phase, Prompt, Run, share};
+use crate::ops::{self, Op, Query};
+use crate::run::{self, Failure, Phase, Prompt, Run, query, share};
 use crate::target::Target;
 use crate::ui::draw::{center, cut, cut_front, put, scrollbar, waiting, width};
+use crate::ui::fetch::Task;
 use crate::ui::icon;
-use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, logged, show};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, loaded, logged};
 use crate::ui::widgets::input::Input;
 use crate::ui::widgets::list::Lead;
 use crate::ui::widgets::list::{NoYes, Picked};
-use crate::ui::widgets::question::{Question, Shows, note, password_card};
-use crate::ui::{Ctx, Does, Flow, Key, Nav, Page, Tone};
+use crate::ui::widgets::question::{Question, Shows, password_card};
+use crate::ui::{Ctx, Does, Flow, Key, Loaded, Nav, Page, Tone};
 
 /// The pause before a result takes keys: what was typed while waiting must not dismiss it.
 pub(super) const SETTLE: Duration = Duration::from_millis(618);
@@ -40,6 +40,18 @@ pub struct Job {
     name: Option<String>,
     /// The AUR packages it builds, whose PKGBUILDs are shown first.
     pub builds: Option<Builds>,
+    /// The packages it removes, which the question names with all that go along.
+    removes: Option<Removes>,
+}
+
+/// A removal, asked about once it is read what goes.
+#[derive(Clone)]
+struct Removes {
+    /// Names every package that goes, first those that are `packages`, maybe by another name.
+    removal: Query<Vec<String>>,
+    packages: Vec<String>,
+    /// The question about the names given, then the irreversible effect.
+    asks: Rc<dyn Fn(&str) -> String>,
 }
 
 #[derive(Clone)]
@@ -57,7 +69,24 @@ impl Job {
             confirm: None,
             name: None,
             builds: None,
+            removes: None,
         }
+    }
+
+    /// Asks about `packages` as `asks` puts it, with what `removal` names.
+    pub fn removes(
+        mut self,
+        removal: Query<Vec<String>>,
+        packages: Vec<String>,
+        asks: impl Fn(&str) -> String + 'static,
+    ) -> Job {
+        let asks = Rc::new(asks);
+        self.removes = Some(Removes {
+            removal,
+            packages,
+            asks,
+        });
+        self
     }
 
     pub fn builds(mut self, builds: Builds) -> Job {
@@ -82,7 +111,7 @@ impl Job {
     }
 }
 
-/// The first page of a job: the PKGBUILDs, the question, the password, or the run itself.
+/// The first page of a job: the PKGBUILDs, the question, or the run itself.
 pub fn start(mut job: Job, ctx: &mut Ctx) -> Box<dyn Page> {
     if job.name.is_none() {
         job.name = ctx.action.clone();
@@ -91,33 +120,23 @@ pub fn start(mut job: Job, ctx: &mut Ctx) -> Box<dyn Page> {
         Some(builds) if ctx.settings.aur_review.unwrap_or(true) => {
             Box::new(super::review::ReviewPage::new(job, builds))
         }
-        _ => ask(job, ctx),
+        _ => ask(job),
     }
 }
 
-/// The question, the password, or the run itself.
-pub fn ask(job: Job, ctx: &Ctx) -> Box<dyn Page> {
-    let text = job
-        .confirm
-        .clone()
-        .or_else(|| job.op.operation.confirm.map(|c| t(c).to_string()));
-    match text {
-        Some(text) => {
-            let yes = {
-                let job = job.clone();
-                move |ctx: &mut Ctx| Flow::Replace(authorize(job.clone(), ctx))
-            };
-            Box::new(ConfirmPage::new(job.title(), &text, Tone::Normal, yes))
-        }
-        None => authorize(job, ctx),
-    }
-}
-
-fn authorize(job: Job, ctx: &Ctx) -> Box<dyn Page> {
-    if job.op.operation.sudo && !ctx.authorized {
-        Box::new(PasswordPage::new(job))
-    } else {
-        Box::new(RunPage::new(job))
+/// The question, or the run itself.
+pub fn ask(job: Job) -> Box<dyn Page> {
+    let (title, removes) = (job.title(), job.removes.clone());
+    let declared = || job.op.operation.confirm.map(|c| t(c).to_string());
+    let text = job.confirm.clone().or_else(declared);
+    let yes = {
+        let job = job.clone();
+        move |_: &mut Ctx| Flow::Replace(Box::new(RunPage::new(job.clone())))
+    };
+    match (removes, text) {
+        (Some(removes), _) => Box::new(ConfirmPage::removing(title, removes, yes)),
+        (None, Some(text)) => Box::new(ConfirmPage::new(title, &text, Tone::Normal, yes)),
+        (None, None) => Box::new(RunPage::new(job)),
     }
 }
 
@@ -128,6 +147,15 @@ pub struct ConfirmPage {
     detail: Detail,
     answer: NoYes,
     yes: Box<dyn Fn(&mut Ctx) -> Flow>,
+    stage: Stage,
+}
+
+enum Stage {
+    /// Until it is read what goes, nothing is asked.
+    Reads(Removes, Option<Task<Result<Vec<String>, Failure>>>),
+    Asks,
+    /// Nobody can tell what would go, or pacman refuses it. The page says why.
+    Refused,
 }
 
 impl ConfirmPage {
@@ -138,23 +166,74 @@ impl ConfirmPage {
         tone: Tone,
         yes: impl Fn(&mut Ctx) -> Flow + 'static,
     ) -> ConfirmPage {
-        let mut lines = text.lines();
-        let question = lines.next().unwrap_or_default().to_string();
         let mut detail = Detail::default();
-        detail.set(
-            vec![
-                Block::Heading(question),
-                Block::Text(lines.collect::<Vec<_>>().join(" "), tone),
-            ],
-            Vec::new(),
-        );
+        detail.set(question(text, tone), Vec::new());
         ConfirmPage {
             title,
             detail,
             answer: NoYes::default(),
             yes: Box::new(yes),
+            stage: Stage::Asks,
         }
     }
+
+    fn removing(
+        title: String,
+        removes: Removes,
+        yes: impl Fn(&mut Ctx) -> Flow + 'static,
+    ) -> ConfirmPage {
+        ConfirmPage {
+            stage: Stage::Reads(removes, None),
+            ..ConfirmPage::new(title, "", Tone::Normal, yes)
+        }
+    }
+}
+
+/// The question in the first line of `text` as the heading, the rest below it.
+fn question(text: &str, tone: Tone) -> Vec<Block> {
+    let (question, effect) = text.split_once('\n').unwrap_or((text, ""));
+    let effect = effect.lines().collect::<Vec<_>>().join(" ");
+    vec![
+        Block::Heading(question.to_string()),
+        Block::Text(effect, tone),
+    ]
+}
+
+/// Why nothing is asked, with pacman's lines whole, as each names at its end what still needs a
+/// package.
+fn refusal(why: &Failure) -> Vec<Block> {
+    let whole = |block| match block {
+        Block::Code(lines) => {
+            let lines = lines.into_iter();
+            lines.map(|(line, tone)| Block::Text(line, tone)).collect()
+        }
+        other => vec![other],
+    };
+    failure(why).into_iter().flat_map(whole).collect()
+}
+
+/// The question before packages go, as `Job::removes` takes it.
+pub fn removal_of(names: &str) -> String {
+    tf(
+        "Remove {names}?\nRemoves with pacman -Rns.",
+        &[("names", &names)],
+    )
+}
+
+/// The question about the first `named` of the packages that go, and those that go along.
+fn removal(gone: &[String], named: usize, asks: &dyn Fn(&str) -> String) -> Vec<Block> {
+    let (named, along) = gone.split_at(named.min(gone.len()));
+    let mut body = question(&asks(&named.join(", ")), Tone::Normal);
+    if !along.is_empty() {
+        let text = tn(
+            "Also removes {n} package: {names}.",
+            "Also removes {n} packages: {names}.",
+            along.len(),
+            &[("names", &along.join(", "))],
+        );
+        body.push(Block::Text(text, Tone::Normal));
+    }
+    body
 }
 
 impl Page for ConfirmPage {
@@ -163,6 +242,21 @@ impl Page for ConfirmPage {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
+        match &mut self.stage {
+            Stage::Reads(removes, read) => {
+                read.get_or_insert_with(|| {
+                    let (removal, packages) = (removes.removal, removes.packages.clone());
+                    Task::start(ctx, move || {
+                        let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
+                        query(removal, &packages)
+                    })
+                });
+                loaded(&Loaded::<()>::Loading, area, buf, ctx);
+                return;
+            }
+            Stage::Refused => return self.detail.draw(area, buf, ctx),
+            Stage::Asks => {}
+        }
         // The answers right under the question, not at the foot of the page.
         let text = self
             .detail
@@ -174,210 +268,57 @@ impl Page for ConfirmPage {
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        vec![
-            ("←→", Does::Choose),
-            ("⏎", Does::Answer),
-            ("esc", Does::Back),
-        ]
+        let (choose, answer) = (("←→", Does::Choose), ("⏎", Does::Answer));
+        let (back, scroll) = (("esc", Does::Back), ("↑↓", Does::Scroll));
+        let scrolls = || self.detail.hints().contains(&scroll);
+        match self.stage {
+            Stage::Reads(..) => vec![back],
+            // A narrow footer leaves out from its end, so first what ends the question.
+            Stage::Asks if scrolls() => vec![answer, back, choose, scroll],
+            Stage::Asks => vec![choose, answer, back],
+            Stage::Refused if scrolls() => vec![scroll, back],
+            Stage::Refused => vec![back],
+        }
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        self.answer.key(key).flow(|yes| match yes {
-            true => (self.yes)(ctx),
-            false => Flow::Pop,
-        })
+        match &self.stage {
+            Stage::Reads(..) => return Flow::Ignored,
+            Stage::Refused => return self.detail.key(key, ctx),
+            Stage::Asks => {}
+        }
+        match self.answer.key(key) {
+            Picked::Open(true) => (self.yes)(ctx),
+            Picked::Open(false) => Flow::Pop,
+            Picked::Used => Flow::Stay,
+            // The arrows to the side choose the answer, up and down scroll.
+            Picked::Ignored => self.detail.key(key, ctx),
+        }
+    }
+
+    fn done(&mut self, _: &mut Ctx) -> Flow {
+        if let Stage::Reads(removes, Some(read)) = &mut self.stage
+            && let Some(gone) = read.take()
+        {
+            let (body, stage) = match gone {
+                Ok(gone) => {
+                    let body = removal(&gone, removes.packages.len(), &*removes.asks);
+                    (body, Stage::Asks)
+                }
+                Err(f) => (refusal(&f), Stage::Refused),
+            };
+            self.detail.set(body, Vec::new());
+            self.stage = stage;
+        }
+        Flow::Stay
     }
 
     fn engaged(&self) -> bool {
         true
     }
-}
 
-/// The password, proven by sudo before the run that needs it, once per session. sudo starts only
-/// with one to give: a prompt left unanswered counts towards the lock of pam_faillock.
-pub struct PasswordPage {
-    job: Job,
-    input: Input,
-    /// Asks sudo without a prompt whether it goes without the password.
-    probe: Option<Run>,
-    /// sudo needs the password, so it is asked.
-    needed: bool,
-    auth: Option<Run>,
-    failed: Option<Failure>,
-    /// ⏎ came with nothing typed.
-    empty: bool,
-    /// sudo refused the password typed last.
-    rejected: bool,
-    /// Since when sudo checks the password, and how many letters it had.
-    checking: Option<(Instant, usize)>,
-}
-
-impl PasswordPage {
-    fn new(job: Job) -> PasswordPage {
-        PasswordPage {
-            job,
-            input: Input::masked(t("Password")),
-            probe: None,
-            needed: false,
-            auth: None,
-            failed: None,
-            empty: false,
-            rejected: false,
-            checking: None,
-        }
-    }
-
-    /// Whether the input is shown: before sudo runs, or while it asks again after a wrong one.
-    fn asking(&self) -> bool {
-        self.needed
-            && self
-                .auth
-                .as_ref()
-                .is_none_or(|r| r.prompt == Some(Prompt::Password))
-    }
-
-    fn authorized(&self, ctx: &mut Ctx) -> Flow {
-        ctx.authorized = true;
-        Flow::Replace(Box::new(RunPage::new(self.job.clone())))
-    }
-}
-
-impl Page for PasswordPage {
-    fn title(&self) -> String {
-        self.job.title()
-    }
-
-    fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
-        if !self.needed && self.probe.is_none() && self.failed.is_none() {
-            match Run::start(ops::system::VALIDATE, &[], (24, 80), ctx.run_sink()) {
-                Ok(run) => self.probe = Some(run),
-                Err(f) => self.failed = Some(f),
-            }
-        }
-        if let Some(f) = &self.failed {
-            show(failure(f), area, buf, ctx);
-            return;
-        }
-        if !self.needed {
-            if ctx.page_waited() {
-                password_card(area, buf, None, None, None, ctx);
-            }
-            return;
-        }
-        let rejected = self.rejected;
-        let mut typed = Input::masked(t("Password"));
-        let input = match self.checking {
-            _ if self.asking() => Some(&self.input),
-            Some((since, letters)) if !ctx.waited(since) => {
-                typed.text = "x".repeat(letters);
-                Some(&typed)
-            }
-            _ => None,
-        };
-        password_card(area, buf, input, note(self.empty, rejected), None, ctx);
-    }
-
-    fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        vec![("⏎", Does::Answer), ("esc", Does::Back)]
-    }
-
-    /// Nobody is left to type the password sudo waits for.
-    fn unattended(&mut self, _: &mut Ctx) -> Option<(String, String)> {
-        if let Some(run) = self.auth.as_ref().filter(|run| run.refused()) {
-            run.interrupt();
-        }
-        None
-    }
-
-    fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        if self.failed.is_some() {
-            return match key.nav(false) {
-                Some(Nav::Open) => {
-                    self.failed = None;
-                    Flow::Stay
-                }
-                _ => Flow::Ignored,
-            };
-        }
-        match key {
-            Key::Enter if !self.asking() => Flow::Stay,
-            Key::Enter if self.input.text.is_empty() => {
-                self.empty = true;
-                Flow::Stay
-            }
-            Key::Enter => {
-                let password = self.input.take();
-                self.checking = Some((Instant::now(), password.chars().count()));
-                self.rejected = false;
-                // The sudo that refused the one before takes the next.
-                if let Some(run) = &mut self.auth {
-                    run.answer(&password);
-                    run::sudo::wipe(password);
-                    return Flow::Stay;
-                }
-                // Held for the run, which hands it to sudo through a socket.
-                run::sudo::set(password);
-                match Run::start(ops::system::VALIDATE, &[], (24, 80), ctx.run_sink()) {
-                    Ok(run) => self.auth = Some(run),
-                    Err(f) => {
-                        run::sudo::forget();
-                        self.failed = Some(f);
-                    }
-                }
-                Flow::Stay
-            }
-            Key::Esc | Key::Ctrl('c') => {
-                for run in self.probe.iter().chain(&self.auth) {
-                    run.interrupt();
-                }
-                // Not proven, so no later run hands it to sudo.
-                run::sudo::forget();
-                if key == Key::Esc {
-                    Flow::Pop
-                } else {
-                    Flow::Quit
-                }
-            }
-            k => {
-                if self.input.key(k) {
-                    self.empty = false;
-                }
-                Flow::Stay
-            }
-        }
-    }
-
-    fn run(&mut self, event: run::Event, _ctx: &mut Ctx) -> Flow {
-        if let Some(run) = self.auth.as_mut().or(self.probe.as_mut()) {
-            run.on_event(event);
-        }
-        Flow::Stay
-    }
-
-    fn tick(&mut self, ctx: &mut Ctx) -> Flow {
-        self.rejected |= self.auth.as_ref().is_some_and(Run::refused);
-        let Some(run) = self.auth.as_ref().or(self.probe.as_ref()) else {
-            return Flow::Stay;
-        };
-        let Some(proof) = proof(run, self.auth.is_some()) else {
-            return Flow::Stay;
-        };
-        (self.probe, self.auth) = (None, None);
-        match proof {
-            Proof::Given => return self.authorized(ctx),
-            Proof::Asked(rejected) => (self.needed, self.rejected) = (true, rejected),
-            Proof::Failed(f) => self.failed = Some(f),
-        }
-        Flow::Stay
-    }
-
-    fn typing(&self) -> bool {
-        true
-    }
-
-    /// A program it waits for turns the spinner, and `tick` reads its end.
     fn animating(&self, _: &Ctx) -> bool {
-        self.probe.is_some() || self.auth.is_some()
+        matches!(self.stage, Stage::Reads(..))
     }
 }
 
@@ -457,6 +398,8 @@ pub struct RunPage {
     /// The view chosen before that need, taken back after it.
     before: bool,
     question: Question,
+    /// Since when sudo checks the password, shown as long as it was.
+    checking: Option<(Instant, Input)>,
     /// The question whether to stop the run, while it is asked.
     cancel: Option<NoYes>,
     size: (u16, u16),
@@ -479,6 +422,7 @@ impl RunPage {
             needed: false,
             before: false,
             question: Question::default(),
+            checking: None,
             cancel: None,
             size: (0, 0),
             result: Detail::default(),
@@ -487,10 +431,19 @@ impl RunPage {
         }
     }
 
-    /// Whether the terminal shows and takes the keys, but not a password for sudo, which waits for
-    /// it elsewhere.
+    /// Whether the terminal shows and takes the keys, which it does behind the password only.
     fn terminal(&self) -> bool {
-        (self.details || run::terminal()) && !self.run.as_ref().is_some_and(Run::refused)
+        (self.details || run::terminal()) && !self.locked()
+    }
+
+    /// sudo has not let the run begin yet.
+    fn locked(&self) -> bool {
+        self.outcome.is_none() && self.run.as_ref().is_some_and(|r| !r.begun)
+    }
+
+    /// sudo waits for the password before the run.
+    fn waits(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.waits)
     }
 
     /// The operation gave the terminal to the person, who then gets every key, tab included.
@@ -545,6 +498,31 @@ impl RunPage {
         } else {
             self.details = self.before;
         }
+    }
+
+    /// The question of sudo before the run, in the same card while sudo checks.
+    fn draw_password(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
+        if self.waits() {
+            return self.draw_question(area, buf, ctx);
+        }
+        match &self.checking {
+            Some((since, typed)) if !ctx.waited(*since) => {
+                password_card(area, buf, Some(typed), None, None, ctx);
+            }
+            // sudo may go without the password.
+            None if !ctx.page_waited() => {}
+            _ => password_card(area, buf, None, None, None, ctx),
+        }
+    }
+
+    fn draw_question(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
+        let Some(run) = &self.run else { return };
+        let shows = Shows {
+            hides: run.hides(),
+            rejected: run.rejected,
+            about: None,
+        };
+        self.question.draw(area, buf, shows, ctx);
     }
 
     fn draw_progress(&self, area: Rect, buf: &mut Buffer, ctx: &Ctx) {
@@ -683,13 +661,19 @@ impl RunPage {
             }
             Ok(()) => {
                 let mut body = vec![done(self.headline(outcome))];
+                let found = |op| {
+                    let run = self.run.as_ref().filter(|_| self.job.op == op);
+                    run.map(|r| r.found.clone()).unwrap_or_default()
+                };
+                if !found(ops::packages::DOWNGRADE).is_empty() {
+                    body.push(Block::Blank);
+                    let text = t(
+                        "The next update installs the newest version again. IgnorePkg in /etc/pacman.conf prevents that.",
+                    );
+                    body.push(Block::Text(text.into(), Tone::Normal));
+                }
                 // The check found what the person may reinstall.
-                let altered = self
-                    .run
-                    .as_ref()
-                    .filter(|_| self.job.op == ops::repair::FILES)
-                    .map(|r| r.found.clone())
-                    .unwrap_or_default();
+                let altered = found(ops::repair::FILES);
                 if !altered.is_empty() {
                     body.push(Block::Blank);
                     body.push(Block::Text(
@@ -732,7 +716,7 @@ impl RunPage {
                     );
                 }
                 let mut acts = Vec::new();
-                if let Some((why, act)) = kernel_missing(ctx) {
+                if let Some((why, act)) = unfinished(ctx) {
                     body.push(why);
                     acts.push(act);
                 }
@@ -837,18 +821,13 @@ impl Page for RunPage {
             }
         } else if self.terminal() && self.run.is_some() {
             self.draw_details(area, buf, ctx);
-        } else if self.prompt().is_some() {
-            self.draw_progress(area, buf, ctx);
-            if let Some(run) = &self.run {
-                let shows = Shows {
-                    hides: run.hides(),
-                    rejected: run.rejected,
-                    about: None,
-                };
-                self.question.draw(area, buf, shows, ctx);
-            }
+        } else if self.locked() {
+            self.draw_password(area, buf, ctx);
         } else {
             self.draw_progress(area, buf, ctx);
+            if self.prompt().is_some() {
+                self.draw_question(area, buf, ctx);
+            }
         }
         if let Some(answer) = self.cancel {
             let risk = self.run.as_ref().and_then(Run::risk);
@@ -856,11 +835,6 @@ impl Page for RunPage {
                 true => (
                     t("Leave anyway?"),
                     (t("The operation ends in the background."), Tone::Muted),
-                ),
-                // At the question of sudo `Run::interrupt` sends no Ctrl+C.
-                false if self.run.as_ref().is_some_and(Run::refused) => (
-                    t("Stop the operation?"),
-                    (t("Ends it immediately."), Tone::Muted),
                 ),
                 false => (
                     t("Stop the operation?"),
@@ -877,6 +851,12 @@ impl Page for RunPage {
         } else {
             Does::Details
         };
+        if self.locked() && self.cancel.is_none() {
+            return match self.waits() {
+                true => vec![("⏎", Does::Answer), ("esc", Does::Back)],
+                false => vec![("esc", Does::Stop)],
+            };
+        }
         // Verbose output has no compact view to switch to.
         let terminal = ctx.settings.terminal() || self.handed();
         if self.cancel.is_some() {
@@ -937,7 +917,17 @@ impl Page for RunPage {
                 flow => flow,
             };
         }
-        if key == Key::Tab && !terminal {
+        // Nothing has begun, so nothing is left to ask about.
+        if self.waits() && matches!(key, Key::Esc | Key::Ctrl('c')) {
+            if let Some(run) = &mut self.run {
+                run.stop();
+            }
+            return match key {
+                Key::Esc => Flow::Pop,
+                _ => Flow::Quit,
+            };
+        }
+        if key == Key::Tab && !terminal && !self.locked() {
             self.details = !self.details;
             return Flow::Stay;
         }
@@ -973,6 +963,11 @@ impl Page for RunPage {
         if let Picked::Open(text) = self.question.key(key)
             && let Some(run) = self.run.as_mut()
         {
+            if run.waits {
+                let mut typed = Input::masked(t("Password"));
+                typed.text = "x".repeat(text.chars().count());
+                self.checking = Some((Instant::now(), typed));
+            }
             run.answer(&text);
             run::sudo::wipe(text);
             // The next key answers the next question, never this one again.
@@ -1004,8 +999,9 @@ impl Page for RunPage {
     }
 
     fn run(&mut self, event: run::Event, ctx: &mut Ctx) -> Flow {
-        // It holds its lock before it tells anything, by which `Check` sees it.
-        if self.job.op.operation.sudo && !std::mem::replace(&mut self.begun, true) {
+        // What it tells after it began comes behind its lock, by which `Check` sees it.
+        let begun = self.run.as_ref().is_some_and(|r| r.begun);
+        if self.job.op.operation.sudo && begun && !std::mem::replace(&mut self.begun, true) {
             ctx.announce();
         }
         if let Some(run) = self.run.as_mut() {
@@ -1058,6 +1054,10 @@ impl Page for RunPage {
         }
         let question = self.question();
         let run = self.run.as_mut()?;
+        // Nothing has begun, so there is nothing to tell.
+        if run.waits {
+            run.stop();
+        }
         if !run.stopping() && run.stuck() {
             crate::warn!(
                 "{}: stopped at a question nobody is left to answer",
@@ -1119,16 +1119,16 @@ impl Page for RunPage {
     }
 
     fn animating(&self, ctx: &Ctx) -> bool {
-        self.outcome.is_none()
-            || !self.settled()
-            || ctx.busy()
-            || self.job.op == ops::system::REBOOT
+        match self.outcome {
+            None => !self.waits(),
+            Some(_) => !self.settled() || ctx.busy() || self.job.op == ops::system::REBOOT,
+        }
     }
 
-    /// Done, the page the action was chosen on has nothing left to show. After a failure it
-    /// stays for another try.
+    /// Done, the page the action was chosen on has nothing left to show, but the package whose
+    /// install reason changed. After a failure it stays for another try.
     fn closes_below(&self) -> bool {
-        matches!(self.outcome, Some((Ok(()), _)))
+        matches!(self.outcome, Some((Ok(()), _))) && self.job.op != ops::packages::REASON
     }
 }
 
@@ -1164,20 +1164,21 @@ fn reinstall(packages: Vec<String>) -> Act {
     .icon(icon::REPAIR)
 }
 
-/// What a run left that keeps the system from starting, and what brings it back.
-pub(super) fn kernel_missing(ctx: &Ctx) -> Option<(Block, Act)> {
-    home::visible(Target::Kernel, ctx).then(|| {
-        let why = t("The kernel is missing. Reinstall it before a restart.");
-        let act = Act::new(Target::Kernel.label(), |ctx: &mut Ctx| {
-            replace_with(Target::Kernel, ctx)
+/// What a stopped update left, which may keep the system from starting, and what finishes it.
+pub(super) fn unfinished(ctx: &Ctx) -> Option<(Block, Act)> {
+    home::visible(Target::Finish, ctx).then(|| {
+        let why = t("An update was interrupted. The system may not start until it is finished.");
+        let act = Act::new(Target::Finish.label(), |ctx: &mut Ctx| {
+            replace_with(Target::Finish, ctx)
         });
-        let act = act.icon(Target::Kernel.icon()).does(Does::Open);
+        let act = act.icon(Target::Finish.icon()).does(Does::Open);
         (Block::Text(why.into(), Tone::Error), act)
     })
 }
 
-/// What the system asks for after a run, read from it anew: a kernel, a restart, configuration updates,
-/// failed services, a clean-up worth doing, further updates. What the run just did is left out.
+/// What the system asks for after a run, read from it anew: an unfinished update, a restart,
+/// configuration updates, failed services, a clean-up worth doing, further updates. What the run
+/// just did is left out.
 pub(super) fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
     let s = &ctx.shared;
     let mut acts = Vec::new();
@@ -1191,8 +1192,8 @@ pub(super) fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             .does(Does::Open),
         );
     };
-    if home::visible(Target::Kernel, ctx) {
-        step(Target::Kernel, Target::Kernel.attention(1));
+    if home::visible(Target::Finish, ctx) {
+        step(Target::Finish, Target::Finish.attention(1));
     }
     if home::visible(Target::Reboot, ctx) {
         step(Target::Reboot, (t("new kernel").into(), Tone::Warn));
@@ -1219,8 +1220,14 @@ pub(super) fn next_steps(done: Op, ctx: &Ctx) -> Vec<Act> {
             (crate::data::format_size(frees), Tone::Muted),
         );
     }
-    // The list is read anew behind the result: after a run that updated it is the one before.
-    if ![ops::upgrade::RUN, ops::repair::RUN].contains(&done)
+    // The list is read anew behind the result: after a run that updated it is the one before. An
+    // update would replace the older version just chosen.
+    if ![
+        ops::upgrade::RUN,
+        ops::repair::RUN,
+        ops::packages::DOWNGRADE,
+    ]
+    .contains(&done)
         && let Some(list) = s
             .updates
             .ready()
@@ -1285,7 +1292,7 @@ mod tests {
 
     #[test]
     fn only_a_live_program_takes_the_mouse_from_the_terminal() {
-        let mut page = RunPage::new(Job::new(ops::system::VALIDATE, Vec::new()));
+        let mut page = RunPage::new(Job::new(ops::packages::REMOVE, Vec::new()));
         assert!(!page.wheel());
         page.details = true;
         assert!(page.wheel());
@@ -1293,22 +1300,58 @@ mod tests {
         assert!(!page.wheel());
     }
 
-    #[test]
-    fn the_password_page_moves_only_while_a_program_checks() {
-        let ctx = Ctx::detached();
-        let op = ops::system::VALIDATE;
-        let mut page = PasswordPage::new(Job::new(op, Vec::new()));
-        // The question stands and waits for the person.
-        page.needed = true;
-        assert!(!page.animating(&ctx));
-        page.auth = Some(Run::standing_in(op, "exit 0", |_| {}));
-        assert!(page.animating(&ctx));
+    /// A run at the question of sudo, and what it does once that is answered.
+    fn page_asked(then: &str) -> (RunPage, Ctx, Events) {
+        let script = format!(
+            r#"echo '{{"Password":{{"rejected":false}}}}' >&3; read -r word <&4
+            echo '"Begun"' >&3; {then}"#
+        );
+        page_on(ops::packages::REMOVE, &script, |run| run.waits)
     }
 
     #[test]
-    fn a_kernel_a_stop_left_out_comes_before_another_try() {
+    fn the_question_of_sudo_stands_still_and_shows_its_check() {
+        let (mut page, mut ctx, events) = page_asked("read -r x");
+        assert!(!page.animating(&ctx) && !page.wheel());
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("Enter the sudo password."), "{shown}");
+        assert!(!shown.contains(ops::packages::REMOVE.title()), "{shown}");
+        for key in [Key::Char('a'), Key::Char('q'), Key::Enter] {
+            page.key(key, &mut ctx);
+        }
+        assert!(page.animating(&ctx) && page.locked());
+        assert!(ctx.shown(&mut page).contains("Enter the sudo password."));
+        let since = Instant::now();
+        while page.locked() {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            events
+                .recv_timeout(Duration::from_millis(10))
+                .into_iter()
+                .for_each(|e| drop(page.run(e, &mut ctx)));
+        }
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains(ops::packages::REMOVE.title()), "{shown}");
+    }
+
+    #[test]
+    fn leaving_the_question_of_sudo_ends_the_run_without_a_word() {
+        for key in [Key::Esc, Key::Ctrl('c')] {
+            let (mut page, mut ctx, _events) = page_asked("");
+            let flow = page.key(key, &mut ctx);
+            assert_eq!(matches!(flow, Flow::Pop), key == Key::Esc);
+            assert_eq!(matches!(flow, Flow::Quit), key != Key::Esc);
+            assert!(page.stopping() && page.cancel.is_none());
+        }
+        // Nobody is left to type it.
+        let (mut page, mut ctx, events) = page_asked("");
+        assert_eq!(left(&mut page, &mut ctx, &events), []);
+    }
+
+    #[test]
+    fn an_unfinished_update_comes_before_another_try() {
         let stopped = |run: &Run| run.tail(1) == ["up"];
-        let (mut page, mut ctx, events) = page_on("echo up; read -r x", stopped);
+        let (mut page, mut ctx, events) =
+            page_on(ops::services::USER, "echo up; read -r x", stopped);
         page.run.as_mut().unwrap().stop();
         while page.outcome.is_none() {
             let event = events.recv_timeout(Duration::from_secs(20)).ok();
@@ -1320,7 +1363,7 @@ mod tests {
         let offers = |page: &mut RunPage, ctx: &mut Ctx, missing| {
             ctx.shared.system = Loaded::Ready(System {
                 reboot: !missing,
-                kernel_missing: missing,
+                unfinished: missing,
                 ..System::default()
             });
             let next = next_steps(ops::upgrade::RUN, ctx).len();
@@ -1332,11 +1375,11 @@ mod tests {
                 .find(text)
                 .unwrap_or_else(|| panic!("{text}: {shown}"))
         };
-        assert!(at("The kernel is missing.") < at("Reinstall kernel"));
-        assert!(at("Reinstall kernel") < at("Try again"));
+        assert!(at("An update was interrupted.") < at("Finish update"));
+        assert!(at("Finish update") < at("Try again"));
         assert_eq!(next, 1);
         let (shown, next) = offers(&mut page, &mut ctx, false);
-        assert!(!shown.contains("kernel"), "{shown}");
+        assert!(!shown.contains("interrupted"), "{shown}");
         assert_eq!(next, 1);
     }
 
@@ -1367,12 +1410,12 @@ mod tests {
     type Events = std::sync::mpsc::Receiver<run::Event>;
 
     /// A page on a run of `script`, once that `is` as awaited.
-    fn page_on(script: &str, is: impl Fn(&Run) -> bool) -> (RunPage, Ctx, Events) {
+    fn page_on(op: Op, script: &str, is: impl Fn(&Run) -> bool) -> (RunPage, Ctx, Events) {
         let mut ctx = Ctx::detached();
         let (tx, events) = std::sync::mpsc::channel();
         let sink = move |event| drop(tx.send(event));
-        let mut page = RunPage::new(Job::new(ops::services::USER, Vec::new()));
-        page.run = Some(Run::standing_in(ops::services::USER, script, sink));
+        let mut page = RunPage::new(Job::new(op, Vec::new()));
+        page.run = Some(Run::standing_in(op, script, sink));
         let since = Instant::now();
         while !page.run.as_ref().is_some_and(&is) {
             assert!(since.elapsed() < Duration::from_secs(20));
@@ -1392,7 +1435,7 @@ mod tests {
             quits
         };
         let up = |run: &Run| run.tail(1) == ["up"];
-        let (mut page, mut ctx, _events) = page_on("echo up; read -r x", up);
+        let (mut page, mut ctx, _events) = page_on(ops::services::USER, "echo up; read -r x", up);
         assert!(quits(&mut page, &mut ctx) && !page.stopping());
         assert_eq!(page.question(), None);
         page.key(Key::Ctrl('c'), &mut ctx);
@@ -1402,7 +1445,7 @@ mod tests {
             ("read -r -p ':: Import it? [Y/n] ' x", "Import it?"),
             ("read -r -p 'Which one, then? ' x", "Which one, then?"),
         ] {
-            let (mut page, mut ctx, _events) = page_on(script, Run::asks);
+            let (mut page, mut ctx, _events) = page_on(ops::services::USER, script, Run::asks);
             assert_eq!(page.question().as_deref(), Some(asks));
             assert!(!quits(&mut page, &mut ctx), "{script}");
             // The person said that it ends.
@@ -1417,7 +1460,7 @@ mod tests {
     #[test]
     fn a_question_after_the_window_closed_ends_the_run() {
         let ask = "/usr/bin/sleep 0.2; read -r -p ':: Import it? [Y/n] ' x";
-        let (mut page, mut ctx, events) = page_on(ask, |_| true);
+        let (mut page, mut ctx, events) = page_on(ops::services::USER, ask, |_| true);
         assert!(matches!(page.close(&mut ctx), Flow::Quit));
         assert_eq!(page.unattended(&mut ctx), None);
         assert!(!page.stopping());
@@ -1428,6 +1471,153 @@ mod tests {
         };
         assert_eq!(*title, format!("{} stopped", page.job.op.title()));
         assert!(text.starts_with("Import it?\nLog: "), "{text}");
+    }
+
+    /// A page on a run of `op` that ended well after it told `events`, the system read anew.
+    fn page_after(op: Op, events: &str) -> (RunPage, Ctx) {
+        let script = format!("echo '\"Begun\"' >&3; echo '{events}' >&3");
+        let (mut page, mut ctx, told) = page_on(op, &script, |_| true);
+        while page.outcome.is_none() {
+            let event = told.recv_timeout(Duration::from_millis(10)).ok();
+            event.into_iter().for_each(|e| drop(page.run(e, &mut ctx)));
+            page.tick(&mut ctx);
+        }
+        ctx.reload = None;
+        let update = r#"{"updates":[{"source":"repo","name":"foo","old":"1","new":"2","title":"","branch":""}],"failed":[]}"#;
+        ctx.shared.updates = Loaded::Ready(serde_json::from_str(update).unwrap());
+        (page, ctx)
+    }
+
+    #[test]
+    fn an_older_version_is_not_offered_the_update_that_would_replace_it() {
+        let foo = r#"{"Found":"foo"}"#;
+        for (op, told, warns, offers) in [
+            (ops::packages::DOWNGRADE, foo, true, false),
+            // The newest version, or one pacman ignores.
+            (ops::packages::DOWNGRADE, r#"{"Step":"a"}"#, false, false),
+            (ops::packages::REMOVE, foo, false, true),
+        ] {
+            let (mut page, mut ctx) = page_after(op, told);
+            let shown = ctx.shown(&mut page);
+            assert_eq!(shown.contains("IgnorePkg"), warns, "{op} {told}: {shown}");
+            assert_eq!(shown.contains("1 update"), offers, "{op} {told}: {shown}");
+        }
+    }
+
+    #[test]
+    fn back_from_another_install_reason_leads_to_its_package() {
+        let begun = r#"{"Step":"a"}"#;
+        assert!(!page_after(ops::packages::REASON, begun).0.closes_below());
+        assert!(page_after(ops::packages::REMOVE, begun).0.closes_below());
+    }
+
+    /// The question before `packages` go, once what goes along is told through the channel.
+    fn removal(
+        packages: &[&str],
+    ) -> (
+        ConfirmPage,
+        Ctx,
+        std::sync::mpsc::Sender<Result<Vec<String>, Failure>>,
+    ) {
+        let ctx = Ctx::detached();
+        let removes = Removes {
+            removal: ops::packages::REMOVAL,
+            packages: packages.iter().map(|name| name.to_string()).collect(),
+            asks: Rc::new(|names| format!("Remove {names}?\nWith pacman.")),
+        };
+        let mut page = ConfirmPage::removing("Remove".into(), removes.clone(), |_| Flow::Quit);
+        let (tell, told) = std::sync::mpsc::channel();
+        let read = Task::start(&ctx, move || told.recv().unwrap());
+        page.stage = Stage::Reads(removes, Some(read));
+        (page, ctx, tell)
+    }
+
+    /// Hands the page what goes along.
+    fn told(page: &mut ConfirmPage, ctx: &mut Ctx) {
+        let since = Instant::now();
+        while page.animating(ctx) {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            page.done(ctx);
+        }
+    }
+
+    #[test]
+    fn a_removal_is_asked_about_once_every_package_that_goes_is_known() {
+        let (mut page, mut ctx, tell) = removal(&["foo"]);
+        assert!(!ctx.shown(&mut page).contains("Remove foo?"));
+        assert_eq!(page.hints(&ctx), [("esc", Does::Back)]);
+        // Typed ahead, a yes is none.
+        for key in [Key::Right, Key::Enter] {
+            assert!(matches!(page.key(key, &mut ctx), Flow::Ignored));
+        }
+        tell.send(Ok(["foo", "bar", "baz"].map(String::from).into()))
+            .unwrap();
+        told(&mut page, &mut ctx);
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("With pacman."), "{shown}");
+        assert!(
+            shown.contains("Also removes 2 packages: bar, baz."),
+            "{shown}"
+        );
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Pop));
+        page.key(Key::Right, &mut ctx);
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Quit));
+
+        // By the name of what is installed for the one asked for, and nothing else.
+        let (mut page, mut ctx, tell) = removal(&["vim"]);
+        tell.send(Ok(vec!["neovim-symlinks".into()])).unwrap();
+        told(&mut page, &mut ctx);
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("Remove neovim-symlinks?"), "{shown}");
+        assert!(!shown.contains("Also"), "{shown}");
+    }
+
+    #[test]
+    fn a_removal_pacman_refuses_shows_why_and_cannot_be_answered() {
+        let (mut page, mut ctx, tell) = removal(&["foo"]);
+        let mut refused = Failure::new(ops::packages::REMOVAL.op, "exit 1");
+        let needs =
+            ":: removing foo breaks dependency 'foo' required by some-package-of-the-system";
+        refused.tail = vec![needs.into()];
+        tell.send(Err(refused)).unwrap();
+        told(&mut page, &mut ctx);
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("some-package-of-the-system"), "{shown}");
+        for absent in ["Remove foo?", "No", "Yes"] {
+            assert!(!shown.contains(absent), "{shown}");
+        }
+        assert_eq!(page.hints(&ctx), [("esc", Does::Back)]);
+        for key in [Key::Right, Key::Enter, Key::Char('y')] {
+            assert!(matches!(
+                page.key(key, &mut ctx),
+                Flow::Ignored | Flow::Stay
+            ));
+        }
+    }
+
+    #[test]
+    fn a_long_list_scrolls_above_the_answers() {
+        let (mut page, mut ctx, tell) = removal(&["foo"]);
+        let names: Vec<String> = (100..160).map(|n| format!("package-{n}")).collect();
+        tell.send(Ok(names.clone())).unwrap();
+        told(&mut page, &mut ctx);
+        let area = Rect::new(0, 0, 40, 12);
+        let mut seen = String::new();
+        for _ in 0..60 {
+            let mut buf = Buffer::empty(area);
+            page.draw(area, &mut buf, &mut ctx);
+            let shown: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+            assert!(shown.contains("No") && shown.contains("Yes"), "{shown}");
+            // A narrow footer has room for two.
+            let hints = page.hints(&ctx);
+            assert_eq!(hints[..2], [("⏎", Does::Answer), ("esc", Does::Back)]);
+            assert_eq!(hints.last(), Some(&("↑↓", Does::Scroll)));
+            seen += &shown;
+            page.key(Key::Down, &mut ctx);
+        }
+        for name in &names {
+            assert!(seen.contains(name), "{name}");
+        }
     }
 
     /// What the person is told of a run left alone, until it ended.
@@ -1456,7 +1646,7 @@ mod tests {
                 Some("No internet connection"),
             ),
         ] {
-            let (mut page, mut ctx, events) = page_on(script, |_| true);
+            let (mut page, mut ctx, events) = page_on(ops::services::USER, script, |_| true);
             let told = left(&mut page, &mut ctx, &events);
             let titles: Vec<&str> = told.iter().map(|(title, _)| &**title).collect();
             assert_eq!(titles, Vec::from_iter(title), "{script}");
@@ -1467,7 +1657,9 @@ mod tests {
         }
         // The person stopped it, then left.
         let (mut page, mut ctx, events) =
-            page_on("echo up; read -r x", |run| run.tail(1) == ["up"]);
+            page_on(ops::services::USER, "echo up; read -r x", |run| {
+                run.tail(1) == ["up"]
+            });
         page.run.as_mut().unwrap().stop();
         assert_eq!(left(&mut page, &mut ctx, &events), []);
     }
@@ -1483,22 +1675,5 @@ mod tests {
         for part in warning.split(' ') {
             assert!(shown.contains(part), "{part}: {shown}");
         }
-    }
-
-    #[test]
-    fn a_stop_at_the_question_of_sudo_tells_how_it_ends() {
-        let _alone = run::sudo::alone();
-        let mut ctx = Ctx::detached();
-        let (run, events) = Run::asked_again();
-        let mut page = RunPage::new(Job::new(ops::system::VALIDATE, Vec::new()));
-        page.run = Some(run);
-        assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Stay));
-        let shown = ctx.shown(&mut page);
-        if let Some(run) = &page.run {
-            run.interrupt();
-        }
-        events.iter().for_each(drop);
-        run::sudo::forget();
-        assert!(shown.contains("Ends it immediately."), "{shown}");
     }
 }
