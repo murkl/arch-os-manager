@@ -317,3 +317,14 @@ fn the_kernel_comes_with_every_pending_update() {
     assert_eq!(foreign.code, Some(14));
     assert!(!foreign.calls.iter().any(|call| call.starts_with("sudo")));
 }
+
+#[test]
+fn the_kernels_are_those_of_the_root_wherever_it_runs() {
+    let mut sandbox = Sandbox::new("repair-kernel-root");
+    sandbox.file("usr/lib/modules/7/pkgbase", "linux-elsewhere\n");
+    sandbox.stand_in("pacman-conf", "echo /");
+    sandbox.stand_in("pacman", "echo linux-elsewhere");
+    sandbox.stand_in("sudo", "exit 0");
+    sandbox.cwd = Some(sandbox.dir.clone());
+    assert_eq!(sandbox.op("repair kernel", &[]).code, Some(14));
+}
