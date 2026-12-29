@@ -539,10 +539,7 @@ mod tests {
             ctx.theme().id.clone()
         };
         for (id, old) in [
-            (
-                "default",
-                "adwaita-dark adwaita-light kanagawa nightfox palenight",
-            ),
+            ("default", "adwaita-dark adwaita-light nightfox palenight"),
             ("ayu", "ayu-mirage"),
             (
                 "catppuccin",
@@ -552,6 +549,7 @@ mod tests {
             ("everforest", "everforest"),
             ("github", "github-dark"),
             ("gruvbox", "gruvbox-dark gruvbox-light"),
+            ("kanagawa", "kanagawa"),
             ("monokai-pro", "monokai-pro"),
             ("nord", "nord nord-light"),
             ("one", "one-dark"),
