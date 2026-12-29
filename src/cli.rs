@@ -127,18 +127,11 @@ pub fn main() -> ExitCode {
         Ok(args) => args,
         Err(word) => return refuse(&format!("unknown argument {}", word.display())),
     };
-    // What the program starts itself, never a person's command: an operation, and the renewal
-    // an operation starts for a run.
+    // What the program starts itself, never a person's command.
     if let [command, operation @ ..] = args.as_slice()
         && command == "op"
     {
         return crate::ops::main(operation);
-    }
-    if let [command, parent] = args.as_slice()
-        && command == "sudo-renew"
-        && let Ok(parent) = parent.parse()
-    {
-        return run::sudo::renew(parent);
     }
     let (window, target, command, only_new) = match parse(&args) {
         Ok(Ask::Help) => return say(&help(), ExitCode::SUCCESS),
@@ -317,12 +310,10 @@ fn init() -> ExitCode {
     });
     match applied {
         Ok(a) => {
-            let on = |b: bool| if b { "on" } else { "off" };
+            let indicator = if a.indicator { "on" } else { "off" };
             let answer = format!(
-                "app menu entry: {}\nupdate notification: {}\nupdate indicator: {}\n",
-                on(a.entry),
-                a.timer,
-                on(a.indicator)
+                "update notification: {}\nupdate indicator: {indicator}\n",
+                a.notify
             );
             say(&answer, ExitCode::SUCCESS)
         }

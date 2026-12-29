@@ -1,6 +1,6 @@
 //! How the interface runs an operation of `ops`: as this program again, a process of its own,
-//! with what the settings mean for it. A run shows it on a terminal and holds the password, a
-//! query reads what it prints.
+//! with what the settings mean for it. A run shows it on a terminal, a query reads what it
+//! prints.
 
 mod interactive;
 mod lines;
@@ -147,7 +147,7 @@ fn command(op: Op, args: &[String], given: &Given) -> Result<Command, String> {
     // makepkg, would read BASH_ENV and ENV.
     cmd.env("LC_ALL", "C.UTF-8")
         .env(Given::NAME, given.text())
-        .env("SUDO_PROMPT", sudo::PROMPT)
+        .env("SUDO_PROMPT", ops::PROMPT)
         .env_remove("BASH_ENV")
         .env_remove("ENV");
     Ok(cmd)

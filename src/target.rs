@@ -8,7 +8,7 @@ use crate::ops;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     Upgrade,
-    Kernel,
+    Finish,
     Reboot,
     News,
     Packages,
@@ -21,6 +21,7 @@ pub enum Target {
     Repair,
     Settings,
     Language,
+    Mode,
     Theme,
     TextSize,
     Usage,
@@ -31,7 +32,6 @@ pub enum Target {
     Output,
     Flatpak,
     Notifications,
-    Desktop,
     Features,
     Connector,
     About,
@@ -41,7 +41,7 @@ pub enum Target {
 pub const HOME: &[&[Target]] = &[
     &[
         Target::Upgrade,
-        Target::Kernel,
+        Target::Finish,
         Target::Reboot,
         Target::News,
     ],
@@ -60,6 +60,7 @@ pub const HOME: &[&[Target]] = &[
 pub const SETTINGS: &[&[Target]] = &[
     &[
         Target::Language,
+        Target::Mode,
         Target::Theme,
         Target::TextSize,
         Target::Usage,
@@ -72,7 +73,6 @@ pub const SETTINGS: &[&[Target]] = &[
         Target::DiffTool,
         Target::Flatpak,
         Target::Notifications,
-        Target::Desktop,
         Target::Connector,
         Target::Features,
     ],
@@ -89,7 +89,7 @@ pub fn all() -> impl Iterator<Item = Target> {
 /// The pages the command line opens, as the help names them.
 pub const PAGES: [Target; 13] = [
     Target::Upgrade,
-    Target::Kernel,
+    Target::Finish,
     Target::News,
     Target::Packages,
     Target::Services,
@@ -117,7 +117,7 @@ impl Target {
     pub fn id(self) -> &'static str {
         match self {
             Target::Upgrade => "upgrade",
-            Target::Kernel => "kernel",
+            Target::Finish => "finish",
             Target::Reboot => "reboot",
             Target::News => "news",
             Target::Packages => "packages",
@@ -130,6 +130,7 @@ impl Target {
             Target::Repair => "repair",
             Target::Settings => "settings",
             Target::Language => "language",
+            Target::Mode => "mode",
             Target::Theme => "theme",
             Target::TextSize => "text-size",
             Target::Usage => "usage",
@@ -140,7 +141,6 @@ impl Target {
             Target::Output => "output",
             Target::Flatpak => "flatpak",
             Target::Notifications => "notifications",
-            Target::Desktop => "desktop",
             Target::Connector => "connector",
             Target::Features => "features",
             Target::About => "about",
@@ -154,7 +154,7 @@ impl Target {
     pub fn label(self) -> &'static str {
         match self {
             Target::Upgrade => t("Update"),
-            Target::Kernel => t("Reinstall kernel"),
+            Target::Finish => t("Finish update"),
             Target::Reboot => t("Restart"),
             Target::News => t("News"),
             Target::Packages => t("Packages"),
@@ -167,6 +167,7 @@ impl Target {
             Target::Repair => t("Repair"),
             Target::Settings => t("Settings"),
             Target::Language => t("Language"),
+            Target::Mode => t("Mode"),
             Target::Theme => t("Theme"),
             Target::TextSize => t("Text size"),
             Target::Usage => t("System usage"),
@@ -177,7 +178,6 @@ impl Target {
             Target::Output => t("Output"),
             Target::Flatpak => t("Flatpak updates"),
             Target::Notifications => t("Update notification"),
-            Target::Desktop => t("App menu entry"),
             Target::Connector => t("Connector"),
             Target::Features => t("Optional packages"),
             Target::About => t("About"),
@@ -187,7 +187,7 @@ impl Target {
     /// What a number of things to see to there reads as, and how much it matters.
     pub fn notice(self, n: usize) -> (String, Level) {
         match self {
-            Target::Kernel => (t("required").into(), Level::Error),
+            Target::Finish => (t("required").into(), Level::Error),
             Target::Reboot => (t("required").into(), Level::Warning),
             Target::News => (tf("{n} unread", &[("n", &n)]), Level::Warning),
             Target::Services => (tf("{n} failed", &[("n", &n)]), Level::Error),

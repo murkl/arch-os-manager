@@ -57,13 +57,13 @@ impl HomePage {
         rows
     }
 
-    /// The row that is probably meant: a running update, a missing kernel, a pending restart,
+    /// The row that is probably meant: a running update, an unfinished one, a pending restart,
     /// then pending updates.
     fn suggested(ctx: &Ctx) -> Option<Target> {
         if ctx.updating() {
             return Some(Target::Upgrade);
         }
-        if let Some(target) = [Target::Kernel, Target::Reboot]
+        if let Some(target) = [Target::Finish, Target::Reboot]
             .into_iter()
             .find(|target| visible(*target, ctx))
         {
@@ -106,8 +106,8 @@ fn says(shown: &str, detail: &str, tone: Tone, ctx: &Ctx) -> bool {
 pub(super) fn visible(target: Target, ctx: &Ctx) -> bool {
     let system = |is: fn(&System) -> bool| ctx.shared.system.ready().is_some_and(is);
     match target {
-        Target::Kernel => system(|s| s.kernel_missing),
-        // Not before the kernel is back.
+        Target::Finish => system(|s| s.unfinished),
+        // Not before the update is finished.
         Target::Reboot => system(|s| s.reboot),
         _ => true,
     }
@@ -186,7 +186,7 @@ fn status(target: Target, ctx: &Ctx) -> (String, Tone, bool) {
             },
             ctx,
         ),
-        Target::Kernel | Target::Reboot => {
+        Target::Finish | Target::Reboot => {
             let (text, tone) = target.attention(1);
             (text, tone, false)
         }

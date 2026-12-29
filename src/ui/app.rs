@@ -358,11 +358,6 @@ impl App {
             page.draw(area, frame.buffer_mut(), &mut self.ctx);
         } else {
             let path = page.headed().then_some(&path[..]);
-            let mut area = area;
-            if path.is_none() {
-                frame.buffer_mut().set_style(area, self.ctx.style.base());
-                area.height = area.height.min(self.ctx.rows);
-            }
             let content = draw::frame(area, frame.buffer_mut(), &self.ctx, path);
             page.draw(content, frame.buffer_mut(), &mut self.ctx);
             let mut hints = page.hints(&self.ctx);
@@ -477,14 +472,14 @@ impl App {
             Fresh::Features(r) => {
                 s.features = Loaded::from(r);
                 if let Some(features) = s.features.ready().cloned() {
-                    // The entry and the timer follow the settings, this program and libnotify,
-                    // which an install or a removal may just have changed.
+                    // The timer follows the settings and libnotify, which an install or a
+                    // removal may just have changed.
                     let settings = self.ctx.settings.clone();
                     let probed = features.clone();
-                    // In order with the settings page applying them, and awaited before the exit.
+                    // Awaited before the exit.
                     super::fetch::serial(move || {
                         if let Err(f) = crate::integration::apply(&settings, &probed) {
-                            crate::warn!("menu entry and notification: {}", f.detail);
+                            crate::warn!("update notification: {}", f.detail);
                         }
                     });
                     self.after_features(&features);
@@ -873,11 +868,10 @@ mod tests {
 
     #[test]
     fn the_path_stands_above_every_page_but_the_card() {
-        use crate::ui::raster::ROWS;
         let mut app = app();
         app.push(Box::new(pages::home::HomePage::new()));
         app.push(Box::new(pages::settings::SettingsPage::new(None)));
-        let backend = ratatui::backend::TestBackend::new(100, ROWS);
+        let backend = ratatui::backend::TestBackend::new(100, 29);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut rows = |app: &mut App| {
             let shown = terminal.draw(|frame| app.draw(frame)).unwrap().buffer;
@@ -895,13 +889,20 @@ mod tests {
         assert!(card[..4].concat().trim().is_empty(), "{card:?}");
         assert!(card[27].contains("esc back"), "{card:?}");
         assert!(card[27].trim_end().ends_with(crate::version()), "{card:?}");
-        // A larger window leaves the card and its keys where they are.
+        // In a larger window the keys stand at its bottom, as on every page.
         let backend = ratatui::backend::TestBackend::new(100, 80);
         let mut large = ratatui::Terminal::new(backend).unwrap();
-        let shown = large.draw(|frame| app.draw(frame)).unwrap().buffer;
-        let shown: String = shown.content().iter().map(|cell| cell.symbol()).collect();
-        assert_eq!(shown.trim_end(), card.concat().trim_end());
+        let mut keys = |app: &mut App| {
+            let shown = large.draw(|frame| app.draw(frame)).unwrap().buffer;
+            let text = |row: &[ratatui::buffer::Cell]| -> String {
+                row.iter().map(|cell| cell.symbol()).collect()
+            };
+            let mut rows = shown.content().chunks(100);
+            rows.position(|row| text(row).contains("esc "))
+        };
+        assert_eq!(keys(&mut app), Some(78));
         app.handle(Msg::Key(Key::Esc));
+        assert_eq!(keys(&mut app), Some(78));
         assert_eq!(rows(&mut app)[..4], before[..4]);
     }
 
@@ -925,18 +926,18 @@ mod tests {
     fn another_start_takes_back_what_the_choice_it_closes_previewed() {
         let mut app = app();
         app.push(Box::new(pages::home::HomePage::new()));
-        for target in [Target::TextSize, Target::Theme] {
+        for target in [Target::TextSize, Target::Mode, Target::Theme] {
             for page in target.open(&mut app.ctx) {
                 app.push(page);
             }
-            let before = (app.ctx.text, app.ctx.style.background);
+            let before = (app.ctx.text_scale(), app.ctx.style.background);
             let (_, page) = app.pages.last_mut().unwrap();
             app.ctx.shown(&mut **page);
             app.handle(Msg::Key(Key::Down));
-            assert_ne!((app.ctx.text, app.ctx.style.background), before);
+            assert_ne!((app.ctx.text_scale(), app.ctx.style.background), before);
             let (took, _) = std::sync::mpsc::sync_channel(1);
             app.handle(Msg::Show(Some(Target::News), took));
-            assert_eq!((app.ctx.text, app.ctx.style.background), before);
+            assert_eq!((app.ctx.text_scale(), app.ctx.style.background), before);
         }
     }
 
@@ -967,7 +968,7 @@ mod tests {
     fn a_page_nobody_touched_makes_way_for_another_start() {
         for &target in crate::target::HOME.concat().iter() {
             // They ask as soon as they open.
-            if [Target::Kernel, Target::Reboot].contains(&target) {
+            if [Target::Finish, Target::Reboot].contains(&target) {
                 continue;
             }
             let mut ctx = Ctx::detached();

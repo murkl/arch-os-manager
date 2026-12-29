@@ -8,12 +8,12 @@ use ratatui::layout::Rect;
 
 use super::DetailPage;
 use super::review;
-use super::run::{Builds, Job, start};
+use super::run::{Builds, Job, removal_of, start};
 use crate::data::packages::{Found, Versions, day, escape_regex, field};
 use crate::data::{aur, date};
 use crate::i18n::{t, tf};
 use crate::ops;
-use crate::ops::packages::{AUR, OUT, REPO, changed};
+use crate::ops::packages::{AUR, DEPENDENCY, EXPLICIT, OUT, REPO, changed};
 use crate::run::{self, Failure, query, query_bytes};
 use crate::ui::fetch::{Fetch, Task};
 use crate::ui::icon;
@@ -568,12 +568,9 @@ impl PackagePage {
                     installed("Install Date").map(|d| day(&d)),
                     Tone::Normal,
                 );
-                let reason = installed("Install Reason").map(|r| {
-                    if r.starts_with("Explicitly") {
-                        t("by choice").to_string()
-                    } else {
-                        t("as a dependency").to_string()
-                    }
+                let reason = by_choice(local).map(|chosen| match chosen {
+                    true => t("by choice").to_string(),
+                    false => t("as a dependency").to_string(),
                 });
                 fact(&mut body, t("Reason"), reason, Tone::Normal);
                 let required =
@@ -585,21 +582,36 @@ impl PackagePage {
 
         let n = self.name.clone();
         let mut acts = Vec::new();
-        if info.local.is_some() {
+        if let Some(local) = &info.local {
             let name = n.clone();
             acts.push(
                 Act::new(t("Remove"), move |ctx: &mut Ctx| {
-                    let text = tf(
-                        "Remove {name}?\nRemoves with pacman -Rns.",
-                        &[("name", &name)],
-                    );
+                    let names = vec![name.clone()];
                     Flow::Push(start(
-                        Job::new(ops::packages::REMOVE, vec![name.clone()]).confirm(text),
+                        Job::new(ops::packages::REMOVE, names.clone()).removes(
+                            ops::packages::REMOVAL,
+                            names,
+                            removal_of,
+                        ),
                         ctx,
                     ))
                 })
                 .icon(icon::REMOVE),
             );
+            if let Some((label, reason)) = other_reason(local) {
+                let note = match reason {
+                    EXPLICIT => t("clean-up skips it"),
+                    _ => t("stays for now"),
+                };
+                let args = vec![reason.to_string(), n.clone()];
+                acts.push(
+                    Act::new(label, move |ctx: &mut Ctx| {
+                        Flow::Push(start(Job::new(ops::packages::REASON, args.clone()), ctx))
+                    })
+                    .icon(icon::KEEP)
+                    .note(note, Tone::Muted),
+                );
+            }
             if info.sync.is_some() {
                 let name = n.clone();
                 acts.push(
@@ -687,6 +699,20 @@ impl Page for PackagePage {
     }
 }
 
+/// Whether an installed package was chosen or came as a dependency, by its install reason.
+fn by_choice(local: &[(String, String)]) -> Option<bool> {
+    field(local, "Install Reason").map(|reason| reason.starts_with("Explicitly"))
+}
+
+/// The install reason a package can change to: kept, it stays without a package that needs it,
+/// and only one that is needed can go back.
+fn other_reason(local: &[(String, String)]) -> Option<(&'static str, &'static str)> {
+    match by_choice(local)? {
+        false => Some((t("Keep"), EXPLICIT)),
+        true => field(local, "Required By").map(|_| (t("Stop keeping"), DEPENDENCY)),
+    }
+}
+
 fn fact(body: &mut Vec<Block>, label: &str, value: Option<String>, tone: Tone) {
     if let Some(v) = value.filter(|v| !v.is_empty()) {
         body.push(Block::Field(label.to_string(), v, tone));
@@ -734,13 +760,7 @@ fn marked_page(marked: BTreeSet<Pick>) -> DetailPage {
             "Install {n} and remove {m}",
             &[("n", &installs.len()), ("m", &local.len())],
         );
-        let text = tf(
-            "Install {install} and remove {remove}?\nRemoves with pacman -Rns.",
-            &[
-                ("install", &installs.join(", ")),
-                ("remove", &local.join(", ")),
-            ],
-        );
+        let installs = installs.join(", ");
         let args: Vec<String> = repo
             .iter()
             .map(|p| changed(REPO, p))
@@ -750,10 +770,18 @@ fn marked_page(marked: BTreeSet<Pick>) -> DetailPage {
         let helper = (!from_aur.is_empty() && run::aur().is_none())
             .then(|| t("needs paru or yay").to_string());
         let aur_names = from_aur.clone();
+        let local = local.clone();
         acts.push(
             Act::new(label, move |ctx: &mut Ctx| {
+                let installs = installs.clone();
+                let asks = move |names: &str| {
+                    tf(
+                        "Install {install} and remove {remove}?\nRemoves with pacman -Rns.",
+                        &[("install", &installs), ("remove", &names)],
+                    )
+                };
                 let mut job = Job::new(ops::packages::CHANGE, args.clone())
-                    .confirm(text.clone())
+                    .removes(ops::packages::REMOVAL, local.clone(), asks)
                     .named(t("Change"));
                 if !aur_names.is_empty() {
                     job = job.builds(Builds::Named(aur_names.clone()));
@@ -810,13 +838,9 @@ fn marked_page(marked: BTreeSet<Pick>) -> DetailPage {
             Act::new(
                 tf("Remove {n}", &[("n", &local.len())]),
                 move |ctx: &mut Ctx| {
-                    let text = tf(
-                        "Remove {names}?\nRemoves with pacman -Rns.",
-                        &[("names", &local.join(", "))],
-                    );
                     Flow::Push(start(
                         Job::new(ops::packages::REMOVE, local.clone())
-                            .confirm(text)
+                            .removes(ops::packages::REMOVAL, local.clone(), removal_of)
                             .named(t("Remove")),
                         ctx,
                     ))
@@ -1035,6 +1059,100 @@ mod tests {
         let mut buf = Buffer::empty(AREA);
         page.draw(AREA, &mut buf, &mut ctx);
         buf.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    /// The rows of the actions of an installed package, and what the page says over them.
+    fn actions(reason: &str, required: &str) -> (PackagePage, Ctx, String) {
+        // As pacman 7.1 prints them.
+        let local = format!(
+            "Name            : foo\nVersion         : 1-1\nRequired By     : {required}\n\
+             Optional For    : bar\nInstall Reason  : {reason}\n"
+        );
+        let local = Some(crate::data::packages::parse_info(&local));
+        let seen = Info {
+            local,
+            ..Info::default()
+        };
+        let mut page = PackagePage::new("foo", Source::Aur, Some(seen));
+        let mut ctx = Ctx::detached();
+        let shown = ctx.shown(&mut page);
+        (page, ctx, shown)
+    }
+
+    #[test]
+    fn a_dependency_can_be_kept_and_one_kept_goes_back_only_where_it_is_needed() {
+        const CHOSEN: &str = "Explicitly installed";
+        const NEEDED: &str = "Installed as a dependency for another package";
+        for (reason, required, offered) in [
+            (NEEDED, "bar  baz", Some(("Keep", EXPLICIT))),
+            (NEEDED, "None", Some(("Keep", EXPLICIT))),
+            (
+                CHOSEN,
+                "bar\n                  baz",
+                Some(("Stop keeping", DEPENDENCY)),
+            ),
+            (CHOSEN, "None", None),
+        ] {
+            let (mut page, mut ctx, shown) = actions(reason, required);
+            let local = page.fetch.value.ready().unwrap().local.clone().unwrap();
+            assert_eq!(other_reason(&local), offered, "{reason} {required}");
+            let shows = |label| shown.contains(&format!("{label}  "));
+            assert_eq!(
+                shows("  Keep"),
+                offered.is_some_and(|(l, _)| l == "Keep"),
+                "{shown}"
+            );
+            assert_eq!(
+                shows("Stop keeping"),
+                offered.is_some_and(|(l, _)| l != "Keep"),
+                "{shown}"
+            );
+            // Each says that nothing goes.
+            for (label, note) in [
+                ("Keep", "clean-up skips it"),
+                ("Stop keeping", "stays for now"),
+            ] {
+                let offers = offered.is_some_and(|(l, _)| l == label);
+                assert_eq!(shown.contains(note), offers, "{shown}");
+            }
+            // Under the removal, and without a question.
+            page.key(Key::Down, &mut ctx);
+            let flow = page.key(Key::Enter, &mut ctx);
+            let run = match flow {
+                Flow::Push(run) if offered.is_some() => run,
+                Flow::Push(run) => {
+                    assert_eq!(run.title(), "Remove");
+                    continue;
+                }
+                _ => panic!("no run"),
+            };
+            assert_eq!(Some(&*run.title()), offered.map(|(label, _)| label));
+            assert!(
+                run.hints(&ctx)
+                    .iter()
+                    .all(|(_, does)| *does != Does::Answer)
+            );
+        }
+    }
+
+    #[test]
+    fn every_removal_reads_what_goes_along_before_it_asks() {
+        let waits = |flow: Flow, ctx: &Ctx| match flow {
+            Flow::Push(asked) => asked.hints(ctx) == [("esc", Does::Back)],
+            _ => false,
+        };
+        let (mut page, mut ctx, _) = actions("Explicitly installed", "None");
+        assert!(waits(page.key(Key::Enter, &mut ctx), &ctx));
+        let (foo, bar) = (
+            Pick::Local("foo".into()),
+            Pick::Repo("extra".into(), "bar".into()),
+        );
+        let mut both = marked_page([foo, bar].into());
+        let shown = ctx.shown(&mut both);
+        assert!(shown.contains("Install 1 and remove 1"), "{shown}");
+        assert!(waits(both.key(Key::Enter, &mut ctx), &ctx));
+        both.key(Key::End, &mut ctx);
+        assert!(waits(both.key(Key::Enter, &mut ctx), &ctx));
     }
 
     #[test]

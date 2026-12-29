@@ -14,10 +14,10 @@ sudo pacman -S --needed git make
 | --- | --- |
 | `make deps` | Installs the packages of the targets below |
 | `make run` | Starts the interface against a throwaway `target/home` |
-| `make lint` | Checks formatting, clippy, shellcheck and msgfmt |
+| `make lint` | Checks formatting, clippy, shellcheck, msgfmt and the menu entry |
 | `make pot` | Collects the texts for the translators in `po/system-manager.pot` |
 | `make test` | Checks the operations against stand-ins, the translations against the texts |
-| `make build` | Builds the release binary |
+| `make build` | Builds the release binary and the translated menu entry |
 | `make package VERSION=<tag>` | Builds the AUR package of the pushed tag that is checked out, in `dist/aur` |
 | `make publish` | Pushes that package to the AUR, run by the release |
 | `make clean` | Removes every build output |
@@ -28,7 +28,7 @@ sudo pacman -S --needed git make
 
 | Path | Holds |
 |---|---|
-| `src/*.rs` | Command line, what the program offers to open, settings, state, log, translation, desktop entry and notification |
+| `src/*.rs` | Command line, what the program offers to open, settings, state, log, translation, notification |
 | `src/ops/<area>.rs` | Operations that read or change the system, and their declaration |
 | `src/ops/exec.rs` | Starts the programs of an operation |
 | `src/ops/link.rs` | What the interface and an operation tell each other |
@@ -40,7 +40,7 @@ sudo pacman -S --needed git make
 | `tests/integration/cli.rs` | Command line against a throwaway home |
 | `tests/integration/connector.rs` | Connector on a bus of its own |
 | `tests/integration/<area>.rs` | Operations against stand-ins for what they start |
-| `assets/` | Fonts, icons, themes and the service file of the connector |
+| `assets/` | Fonts, icons, themes, menu entry, timer of the notification and the service file of the connector |
 | `po/` | Texts for the translators and the translations, embedded by `build.rs`. English is in the code |
 | `aur/PKGBUILD` | AUR package |
 
@@ -56,7 +56,7 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 `make test` fails until `make pot` has collected every text. A text without a translation shows in English. A query runs without terminal and sudo within 120 s, unless its caller sets another limit, a run on its own pseudo terminal. An operation ends with 0, with 1 where a program failed, or with a code from 10 under `errors`.
 
-**Note:** _The fields of `Operation` and `Area` in `src/ops/mod.rs` name what else it declares. Optional packages are `OPTIONAL` in `src/ops/features.rs`._
+**Note:** _The fields of `Operation` and `Area` in `src/ops/mod.rs` name what else it declares. Optional packages are `OPTIONAL` in `src/ops/features.rs`, each under the feature it adds._
 
 ### A New Icon
 
@@ -70,7 +70,7 @@ pyftsubset /usr/share/fonts/TTF/SymbolsNerdFontMono-Regular.ttf \
 
 ### A New Language
 
-Request it on **[➜ Weblate](https://hosted.weblate.org/engage/arch-os/)** and translate there. Weblate opens the pull request with `po/<code>.po`.
+Add it on **[➜ Weblate](https://hosted.weblate.org/engage/arch-os/)** and translate there. Weblate opens the pull request with `po/<code>.po`.
 
 A language appears once 80% of its texts are translated, so an unfinished file can be merged. `msgid "English"` gets the language's own name, such as `Français`.
 

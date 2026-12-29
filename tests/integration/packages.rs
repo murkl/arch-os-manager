@@ -1012,38 +1012,116 @@ fn a_change_installs_first_and_removes_only_what_is_still_there() {
 }
 
 #[test]
+fn a_removal_names_every_package_that_goes_or_fails_as_pacman_does() {
+    let sandbox = Sandbox::new("packages-removal");
+    // As pacman 7.1 answers for base: the package itself, then what nothing else needs.
+    let gone = r"printf '%s\n' base systemd-sysvcompat psmisc licenses iputils attr";
+    sandbox.stand_in("pacman", gone);
+    let asked = sandbox.op("packages removal base foo", TRACED);
+    assert_eq!(asked.code, Some(0));
+    let all = json!([
+        "base",
+        "attr",
+        "iputils",
+        "licenses",
+        "psmisc",
+        "systemd-sysvcompat"
+    ]);
+    assert_eq!(told(&asked.out), [all]);
+    assert_eq!(asked.calls, ["pacman -Rsp --print-format %n -- base foo"]);
+
+    let refused = r#"echo 'error: failed to prepare transaction (could not satisfy dependencies)' >&2
+        echo ":: removing git breaks dependency 'git' required by paru"; exit 1"#;
+    sandbox.stand_in("pacman", refused);
+    let refused = sandbox.op("packages removal git", &[]);
+    assert_eq!((refused.code, &*refused.out), (Some(1), ""));
+    // pacman says why on stdout.
+    let why = ":: removing git breaks dependency 'git' required by paru\n";
+    assert!(refused.err.ends_with(why), "{}", refused.err);
+}
+
+#[test]
+fn a_package_is_kept_or_left_to_those_that_need_it() {
+    let sandbox = Sandbox::new("packages-reason");
+    sandbox.stand_in("sudo", "exit 0");
+    for (reason, flag) in [("explicit", "--asexplicit"), ("dependency", "--asdeps")] {
+        let set = sandbox.op(&format!("packages reason {reason} foo"), TRACED);
+        assert_eq!((set.code, &*set.out), (Some(0), ""));
+        assert_eq!(set.calls, [format!("sudo pacman -D {flag} -- foo")]);
+    }
+    for wrong in ["packages reason foo foo", "packages reason explicit"] {
+        let refused = sandbox.op(wrong, &[]);
+        assert_eq!(
+            (refused.code, &refused.calls[..]),
+            (Some(1), &[][..]),
+            "{wrong}"
+        );
+    }
+}
+
+/// `yt-dlp 1-1 -> 2-1`, as pacman 7.1 lists a package its lists hold a newer version of.
+#[test]
+fn a_downgrade_names_the_package_the_next_update_replaces() {
+    let sandbox = Sandbox::new("packages-replaced");
+    sandbox.stand_in("sudo", "exit 0");
+    let archive = "https://archive.archlinux.org/packages";
+    for (pending, file, found) in [
+        (
+            "echo 'gtk-3 1:1-1 -> 1:2-1'",
+            "g/gtk-3/gtk-3-1%3A1-1-x86_64.pkg.tar.zst",
+            Some("gtk-3"),
+        ),
+        (
+            "echo 'foo 1-1 -> 2-1 [ignored]'",
+            "f/foo/foo-1-1-any.pkg.tar.zst",
+            None,
+        ),
+        ("exit 1", "f/foo/foo-2-1-any.pkg.tar.zst", None),
+    ] {
+        sandbox.stand_in("pacman", pending);
+        let done = sandbox.op(&format!("packages downgrade {archive}/{file}"), &[]);
+        assert_eq!(done.code, Some(0));
+        let found: Vec<String> = found.iter().map(|name| format!("found\t{name}")).collect();
+        assert_eq!(done.events, found, "{file}");
+    }
+    // One pacman did not install is replaced by nothing.
+    sandbox.stand_in("sudo", "exit 1");
+    sandbox.stand_in("pacman", "echo 'foo 1-1 -> 2-1'");
+    let failed = sandbox.op(
+        &format!("packages downgrade {archive}/f/foo/foo-1-1-any.pkg.tar.zst"),
+        &[],
+    );
+    assert_eq!(
+        (failed.code, &failed.events[..]),
+        (Some(1), &["fail\t1".to_string()][..])
+    );
+}
+
+#[test]
 fn a_downgrade_takes_only_files_of_the_cache_and_the_archive() {
     let sandbox = Sandbox::new("packages-downgrade");
     sandbox.stand_in("sudo", "exit 0");
     sandbox.stand_in("pacman-conf", r"printf '%s\n' /old ' /cache/pkg/ '");
+    sandbox.stand_in("pacman", "exit 1");
     let downgrade = |file: &str| {
         let outcome = sandbox.op_of("packages downgrade", &[file], TRACED);
         assert_eq!((&*outcome.out, sandbox.tree().len()), ("", 0), "{file}");
         outcome
     };
+    let installs = |file: &str, before: &[&str]| {
+        let installed = format!("sudo pacman -U -- {file}");
+        let calls = [before, &[&installed, "pacman -Qu -- foo"]].concat();
+        let taken = downgrade(file);
+        assert_eq!(taken.code, Some(0), "{file}");
+        assert_eq!(taken.calls, calls);
+        let traced: Vec<String> = calls.iter().map(|call| format!("cmd\t{call}")).collect();
+        assert_eq!(taken.events, traced);
+    };
     let cached = "/cache/pkg/foo-1:1-1-any.pkg.tar.zst";
-    let taken = downgrade(cached);
-    assert_eq!(taken.code, Some(0));
-    let installed = format!("sudo pacman -U -- {cached}");
-    assert_eq!(taken.calls, ["pacman-conf CacheDir", &installed]);
-    assert_eq!(
-        taken.events,
-        ["cmd\tpacman-conf CacheDir", &format!("cmd\t{installed}")]
-    );
     let archived = "https://archive.archlinux.org/packages/f/foo/foo-1-1-any.pkg.tar.zst";
-    let taken = downgrade(archived);
-    assert_eq!(taken.code, Some(0));
-    let fetched = format!("sudo pacman -U -- {archived}");
-    assert_eq!(taken.calls, [&*fetched]);
-    assert_eq!(taken.events, [format!("cmd\t{fetched}")]);
-    let old = "sudo pacman -U -- /old/foo-1-1-any.pkg.tar.zst";
-    let taken = downgrade("/old/foo-1-1-any.pkg.tar.zst");
-    assert_eq!(taken.code, Some(0));
-    assert_eq!(taken.calls, ["pacman-conf CacheDir", old]);
-    assert_eq!(
-        taken.events,
-        ["cmd\tpacman-conf CacheDir", &format!("cmd\t{old}")]
-    );
+    installs(cached, &["pacman-conf CacheDir"]);
+    installs(archived, &[]);
+    installs("/old/foo-1-1-any.pkg.tar.zst", &["pacman-conf CacheDir"]);
 
     for file in [
         "/tmp/foo-1-1-any.pkg.tar.zst",
@@ -1076,12 +1154,8 @@ fn a_downgrade_takes_only_files_of_the_cache_and_the_archive() {
     assert_eq!(unnamed.code, Some(1));
     assert_eq!(unnamed.calls, ["pacman-conf CacheDir"]);
     assert_eq!(unnamed.events, ["cmd\tpacman-conf CacheDir", "fail\t1"]);
-    let taken = downgrade(archived);
-    assert_eq!(
-        (taken.code, &taken.calls[..]),
-        (Some(0), &[fetched.clone()][..])
-    );
-    assert_eq!(taken.events, [format!("cmd\t{fetched}")]);
+    installs(archived, &[]);
+    let fetched = format!("sudo pacman -U -- {archived}");
     sandbox.stand_in("sudo", "exit 6");
     let failed = downgrade(archived);
     assert_eq!(
@@ -1262,11 +1336,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     sandbox.stand_in("paru", "exit 0");
     up_to_date(&sandbox, "exit 1");
     let env = [RUN, &[("password", "on"), ("aur", "paru")]].concat();
-    let validated = [
-        "systemd-inhibit --list",
-        "sudo --stdin --prompt=[sudo] password (system-manager): ",
-        " --validate",
-    ];
+    let validated = [ELEVATED, "systemd-inhibit --list"];
     // A file that is not there ends the run before its first program.
     let missing = [
         "--pin",
@@ -1279,7 +1349,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     let unlaid = sandbox.op_of("packages install", &missing, &env);
     assert_eq!(unlaid.out, "");
     assert_eq!(unlaid.code, Some(1));
-    assert_eq!(unlaid.events, ["settled", "fail\t1"]);
+    assert_eq!(unlaid.events, ["begun", "fail\t1"]);
     assert_eq!(unlaid.calls, validated);
     assert_eq!(sandbox.tree(), []);
 
@@ -1350,7 +1420,7 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     assert_eq!(
         built.events,
         [
-            "settled",
+            "begun",
             "cmd\tpacman -Qu",
             "cmd\tpgrep -x makepkg",
             &*format!(
@@ -1362,9 +1432,8 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     assert_eq!(
         built.calls,
         [
+            ELEVATED,
             "systemd-inhibit --list",
-            "sudo --stdin --prompt=[sudo] password (system-manager): ",
-            " --validate",
             "pacman -Qu",
             "pgrep -x makepkg",
             &*format!(
@@ -1374,8 +1443,8 @@ fn what_was_reviewed_is_laid_out_behind_the_password() {
     );
     assert_eq!(sandbox.tree(), []);
     assert_eq!(built.code, Some(0));
-    assert_eq!(built.calls[..3], validated);
-    assert_eq!(built.events[0], "settled");
+    assert_eq!(built.calls[..2], validated);
+    assert_eq!(built.events[0], "begun");
     assert_eq!(built.events.len(), 4, "{:?}", built.events);
 }
 
@@ -1409,16 +1478,11 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     let env = with(&hostile, &[("aur", "paru"), ("password", "on")]);
     let install = |args: &[&str]| {
         let outcome = sandbox.op_of("packages install", args, &env);
-        assert_eq!(outcome.events, ["settled"]);
+        assert_eq!(outcome.events, ["begun"]);
         assert_eq!(sandbox.tree(), []);
         outcome
     };
-    let started = [
-        "sudo --stdin --prompt=[sudo] password (system-manager): ",
-        " --validate",
-        "pacman -Qu",
-        "pgrep -x makepkg",
-    ];
+    let started = [ELEVATED, "pacman -Qu", "pgrep -x makepkg"];
     let sync = |packages: &str| {
         format!(
             "paru --skipreview --noupgrademenu --makepkg {dir}/tmp/tmp.*/makepkg --redownload=all -S -- {packages}"
@@ -1440,21 +1504,21 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     let latest = install(&["aur", "foo"]);
     assert_eq!(latest.code, Some(0), "{}", latest.err);
     assert_eq!(latest.out, format!("{}unseen\r\n", archive("foo")));
-    assert_eq!(latest.calls[5..], [&listed[..], &made].concat());
-    assert_eq!(latest.calls[..4], started);
+    assert_eq!(latest.calls[4..], [&listed[..], &made].concat());
+    assert_eq!(latest.calls[..3], started);
     assert_eq!(
-        latest.calls[4],
+        latest.calls[3],
         "paru --skipreview --noupgrademenu -S -- aur/foo"
     );
 
     let pinned = install(&["--pin", "foo", &shown, "", "aur", "foo"]);
     assert_eq!(pinned.code, Some(0), "{}", pinned.err);
     assert_eq!(pinned.out, format!("{}# $Format:evil$\n", archive("foo")));
-    assert_eq!(pinned.calls[..4], started);
-    assert_eq!(pinned.calls[4], sync("aur/foo"));
-    assert_eq!(pinned.calls[5..9], checked_out);
+    assert_eq!(pinned.calls[..3], started);
+    assert_eq!(pinned.calls[3], sync("aur/foo"));
+    assert_eq!(pinned.calls[4..8], checked_out);
     let rest = [&listed[..], &listed, &["archive gone"], &made].concat();
-    assert_eq!(pinned.calls[9..], rest);
+    assert_eq!(pinned.calls[8..], rest);
     assert_eq!(sandbox.tree(), []);
 
     // What only the edit needs is loaded, and what makepkg prints then is no part of the answer.
@@ -1462,14 +1526,14 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
     assert_eq!(edited.code, Some(0), "{}", edited.err);
     assert_eq!(edited.out, format!("{}mine\n", archive("foo")));
     assert_eq!(
-        edited.calls[9..11],
+        edited.calls[8..10],
         [
             "makepkg --force --syncdeps --verifysource --noconfirm",
             "auth sudo"
         ]
     );
-    assert_eq!(edited.calls[11..], rest);
-    assert_eq!(edited.calls[..9], pinned.calls[..9]);
+    assert_eq!(edited.calls[10..], rest);
+    assert_eq!(edited.calls[..8], pinned.calls[..8]);
     assert!(edited.err.contains("mine\n"), "{}", edited.err);
 
     // A package beside the reviewed one is refused, and the operation says so.
@@ -1481,10 +1545,10 @@ fn a_helper_builds_through_the_program_from_the_commit_shown() {
         "{}",
         beside.err
     );
-    assert_eq!(beside.calls[9..], rest);
-    assert_eq!(beside.calls[..4], started);
-    assert_eq!(beside.calls[4], sync("aur/foo aur/bar"));
-    assert_eq!(beside.calls[5..9], checked_out);
+    assert_eq!(beside.calls[8..], rest);
+    assert_eq!(beside.calls[..3], started);
+    assert_eq!(beside.calls[3], sync("aur/foo aur/bar"));
+    assert_eq!(beside.calls[4..8], checked_out);
     assert_eq!(sandbox.tree(), []);
 }
 

@@ -1,56 +1,6 @@
 use super::*;
 
-const SERVICE: &str = "home/.config/systemd/user/system-manager-notify.service";
-
-const TIMER: &str = "home/.config/systemd/user/system-manager-notify.timer";
-
-const WANTS: &str = "home/.config/systemd/user/timers.target.wants/system-manager-notify.timer";
-
-const ENTRY: &str = "home/.local/share/applications/system-manager.desktop";
-
-const ICON: &str = "home/.local/share/icons/hicolor/scalable/apps/system-manager.svg";
-
-const SYMBOLIC: &str = "home/.local/share/icons/hicolor/symbolic/apps/system-manager-symbolic.svg";
-
-/// What `desktop apply` lays out for a program, once it did.
-fn laid_out(sandbox: &Sandbox, program: &str) -> Vec<(String, String)> {
-    let about = "[Unit]\nDescription=Announce system updates\n";
-    let service = format!(
-        "{about}ConditionFileIsExecutable={program}\n\n[Service]\nType=oneshot\n\
-         ExecStart=\"{program}\" notify --new\n"
-    );
-    let timer = format!(
-        "{about}\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=1h\n\n[Install]\n\
-         WantedBy=timers.target\n"
-    );
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=System Manager\nIcon=system-manager\n\
-         Exec=\"{program}\" --window\nTerminal=false\nCategories=System;\n\
-         StartupWMClass=system-manager\nSingleMainWindow=true\n\
-         X-GNOME-UsesNotifications=true\n\
-         Comment=Update, maintain and repair Arch Linux\n\
-         Comment[de]=Arch Linux aktualisieren, pflegen und reparieren\n\
-         Keywords=update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;\n\
-         Keywords[de]=Update;Aktualisierung;Paket;Pacman;AUR;Flatpak;Spiegelserver;Bereinigung;\n"
-    );
-    // Which languages there are besides German follows `po/`.
-    let written = std::fs::read_to_string(sandbox.dir.join(ENTRY)).unwrap();
-    let mut lines: Vec<&str> = written.split_inclusive('\n').collect();
-    lines.retain(|line| !line.contains("]=") || line.contains("[de]="));
-    assert_eq!(lines.concat(), entry);
-    let icon = include_str!("../../assets/desktop-icon.svg");
-    let symbolic = include_str!("../../assets/desktop-icon-symbolic.svg");
-    [
-        (SERVICE, &*service),
-        (TIMER, &*timer),
-        (WANTS, "-> ../system-manager-notify.timer"),
-        (ENTRY, &*written),
-        (ICON, icon),
-        (SYMBOLIC, symbolic),
-    ]
-    .map(|(name, held)| (name.to_string(), held.to_string()))
-    .to_vec()
-}
+const UNIT: &str = "system-manager-notify.timer";
 
 fn closed(id: &str) -> String {
     format!(
@@ -59,302 +9,147 @@ fn closed(id: &str) -> String {
     )
 }
 
-const THEME: &str = "home/.local/share/icons/hicolor";
-
-/// Sets the time a file of the sandbox was changed to long ago, and tells whether it still is.
-fn aged(sandbox: &Sandbox, name: &str, set: bool) -> bool {
-    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    let file = std::fs::File::open(sandbox.dir.join(name)).unwrap();
-    if set {
-        file.set_modified(long_ago).unwrap();
-    }
-    file.metadata().unwrap().modified().unwrap() == long_ago
+/// A service manager that answers or not, and systemctl as `env` starts it.
+fn manager(sandbox: &Sandbox, body: &str) {
+    sandbox.stand_in("env", r#"exec /usr/bin/env "$@""#);
+    sandbox.stand_in("systemctl", body);
 }
 
 #[test]
-fn the_menu_entry_and_the_timer_follow_the_program() {
-    let sandbox = Sandbox::new("desktop-apply");
-    let program = "/opt/my tools/system-manager";
-    let timer = "system-manager-notify.timer";
-    let (reload, known, start, stop) = (
-        "daemon-reload",
-        &*format!("cat {timer}"),
-        &*format!("start {timer}"),
-        &*format!("stop {timer}"),
-    );
-    sandbox.stand_in("systemctl", "exit 0");
-    let fresh = || sandbox.restore(&[]);
-
-    let hourly = [program, "on", "hourly", "off"];
-    fresh();
-    let first = sandbox.op_of("desktop apply", &hourly, &[]);
-    assert_eq!(first.events, NONE);
-    assert_eq!((first.code, &*first.out), (Some(0), ""));
-    assert_eq!(
-        first.calls,
-        systemctl(&["show-environment", reload, known, start])
-    );
-    let installed = laid_out(&sandbox, program);
-    assert_eq!(sandbox.tree(), installed);
-
-    // A start that changes nothing touches nothing.
-    aged(&sandbox, THEME, true);
-    let again = sandbox.op_of("desktop apply", &hourly, &[]);
-    assert_eq!((again.code, &*again.out), (Some(0), ""));
-    assert_eq!(again.events, NONE);
-    assert_eq!(again.calls, systemctl(&["show-environment", known, start]));
-    assert_eq!(sandbox.tree(), installed);
-    assert!(aged(&sandbox, THEME, false));
-
-    // What differs is replaced, a link that leads elsewhere too.
-    let stale = || {
-        sandbox.restore(&installed);
-        for name in [SERVICE, ENTRY, SYMBOLIC] {
-            sandbox.file(name, "stale");
-        }
-        std::fs::remove_file(sandbox.dir.join(WANTS)).unwrap();
-        std::os::unix::fs::symlink("/elsewhere", sandbox.dir.join(WANTS)).unwrap();
-        aged(&sandbox, THEME, true);
+fn the_timer_is_switched_by_systemctl_alone() {
+    let sandbox = Sandbox::new("desktop-timer");
+    let switched = |word: &str, verb: &str, offline: &str| {
+        let outcome = sandbox.op(&format!("desktop timer {word}"), &[]);
+        let switch = format!("systemctl --user {verb} --now {UNIT}");
+        let calls = [
+            "systemctl --user show-environment".to_string(),
+            format!("env {offline}{switch}"),
+            switch,
+        ];
+        assert_eq!((&*outcome.out, &outcome.calls[..]), ("", &calls[..]));
+        assert_eq!(sandbox.tree(), []);
+        (outcome.code, outcome.events)
     };
-    stale();
-    let renewed = sandbox.op_of("desktop apply", &hourly, &[]);
-    assert_eq!((renewed.code, &*renewed.out), (Some(0), ""));
-    assert_eq!(renewed.events, NONE);
-    assert_eq!(
-        renewed.calls,
-        systemctl(&["show-environment", reload, known, start])
-    );
-    assert_eq!(sandbox.tree(), installed);
-    assert!(!aged(&sandbox, THEME, false));
-
-    let other = || {
-        sandbox.restore(&installed);
-        aged(&sandbox, THEME, true);
-    };
-    // The program itself keeps to a longer interval.
-    for interval in ["daily", "weekly"] {
-        other();
-        let slower = sandbox.op_of("desktop apply", &[program, "on", interval, "off"], &[]);
-        assert_eq!((slower.code, &*slower.out), (Some(0), ""));
-        assert_eq!(slower.events, NONE);
-        assert_eq!(slower.calls, systemctl(&["show-environment", known, start]));
-        assert_eq!(sandbox.tree(), installed, "{interval}");
-        assert!(aged(&sandbox, THEME, false));
-    }
-
-    let off = [program, "off", "off", "off"];
-    other();
-    let removed = sandbox.op_of("desktop apply", &off, &[]);
-    assert_eq!(removed.out, "");
-    assert_eq!(removed.events, NONE);
-    assert_eq!(removed.code, Some(0));
-    assert_eq!(
-        removed.calls,
-        systemctl(&["show-environment", known, stop, "show-environment", reload])
-    );
-    assert_eq!(sandbox.tree(), []);
-    assert!(!aged(&sandbox, THEME, false));
-
-    // Without its icons the theme stays as it is.
-    let drawn = || {
-        sandbox.restore(&installed[..4]);
-        std::fs::create_dir_all(sandbox.dir.join(THEME)).unwrap();
-        aged(&sandbox, THEME, true);
-    };
-    drawn();
-    let cleared = sandbox.op_of("desktop apply", &off, &[]);
-    assert_eq!((cleared.code, &*cleared.out), (Some(0), ""));
-    assert_eq!(cleared.events, NONE);
-    assert_eq!(
-        cleared.calls,
-        [
-            "systemctl --user show-environment",
-            "systemctl --user cat system-manager-notify.timer",
-            "systemctl --user stop system-manager-notify.timer",
-            "systemctl --user show-environment",
-            "systemctl --user daemon-reload"
-        ]
-    );
-    assert_eq!(sandbox.tree(), []);
-    assert!(aged(&sandbox, THEME, false));
-    let one = || {
-        sandbox.restore(&installed[5..]);
-        aged(&sandbox, THEME, true);
-    };
-    one();
-    let nothing = sandbox.op_of("desktop apply", &off, &[]);
-    assert_eq!((nothing.code, &*nothing.out), (Some(0), ""));
-    assert_eq!(nothing.events, NONE);
-    assert_eq!(nothing.calls, NONE);
-    assert_eq!((nothing.calls.len(), sandbox.tree().len()), (0, 0));
-    assert!(!aged(&sandbox, THEME, false));
-
-    let entry_only = [program, "on", "off", "off"];
-    fresh();
-    let kept = sandbox.op_of("desktop apply", &entry_only, &[]);
-    assert_eq!(kept.calls, NONE);
-    assert_eq!((kept.code, &*kept.out), (Some(0), ""));
-    assert_eq!(kept.events, NONE);
-    assert_eq!(sandbox.tree(), installed[3..]);
-    let timer_only = [program, "off", "hourly", "off"];
-    fresh();
-    let timed = sandbox.op_of("desktop apply", &timer_only, &[]);
-    assert_eq!((timed.code, &*timed.out), (Some(0), ""));
-    assert_eq!(timed.events, NONE);
-    assert_eq!(
-        timed.calls,
-        [
-            "systemctl --user show-environment",
-            "systemctl --user daemon-reload",
-            "systemctl --user cat system-manager-notify.timer",
-            "systemctl --user start system-manager-notify.timer"
-        ]
-    );
-    assert_eq!(sandbox.tree(), installed[..3]);
-}
-
-#[test]
-fn the_timer_waits_for_a_service_manager_that_reads_it() {
-    let sandbox = Sandbox::new("desktop-manager");
-    let program = "/opt/system-manager";
-    let timer = "system-manager-notify.timer";
-    let known = &*format!("cat {timer}");
-    let fresh = || sandbox.restore(&[]);
-    let (on, off) = (
-        [program, "on", "hourly", "off"],
-        [program, "on", "off", "off"],
-    );
+    manager(&sandbox, "exit 0");
+    assert_eq!(switched("on", "enable", ""), (Some(0), vec![]));
+    assert_eq!(switched("off", "disable", ""), (Some(0), vec![]));
 
     // In an installer's chroot no service manager answers.
-    sandbox.stand_in("systemctl", "exit 1");
-    fresh();
-    let alone = sandbox.op_of("desktop apply", &on, &[]);
-    assert_eq!(alone.out, "");
-    assert_eq!(alone.events, NONE);
-    assert_eq!(alone.code, Some(0));
-    assert_eq!(alone.calls, systemctl(&["show-environment"]));
-    let installed = laid_out(&sandbox, program);
-    let there = || sandbox.restore(&installed);
-    assert_eq!(sandbox.tree(), installed);
-    there();
-    let alone = sandbox.op_of("desktop apply", &off, &[]);
-    assert_eq!((alone.code, &*alone.out), (Some(0), ""));
-    assert_eq!(alone.events, NONE);
-    assert_eq!(
-        alone.calls,
-        systemctl(&["show-environment", "show-environment"])
-    );
-    assert_eq!(sandbox.tree(), installed[3..]);
+    manager(&sandbox, r#"[ "$SYSTEMD_OFFLINE" = 1 ]"#);
+    let offline = "SYSTEMD_OFFLINE=1 ";
+    assert_eq!(switched("on", "enable", offline), (Some(0), vec![]));
+    assert_eq!(switched("off", "disable", offline), (Some(0), vec![]));
 
-    // A throwaway configuration lies where the manager does not look.
-    sandbox.stand_in("systemctl", r#"if [ "$2" = cat ]; then exit 1; fi"#);
-    fresh();
-    let unread = sandbox.op_of("desktop apply", &on, &[]);
-    assert_eq!((unread.code, &*unread.out), (Some(0), ""));
-    assert_eq!(unread.events, NONE);
-    assert_eq!(
-        unread.calls,
-        systemctl(&["show-environment", "daemon-reload", known])
+    manager(
+        &sandbox,
+        r#"if [ "$2" != show-environment ]; then exit 5; fi"#,
     );
-    assert_eq!(sandbox.tree(), installed);
-    there();
-    let unread = sandbox.op_of("desktop apply", &off, &[]);
-    assert_eq!((unread.code, &*unread.out), (Some(0), ""));
-    assert_eq!(unread.events, NONE);
-    assert_eq!(
-        unread.calls,
-        systemctl(&[
-            "show-environment",
-            known,
-            "show-environment",
-            "daemon-reload"
-        ])
-    );
-    assert_eq!(sandbox.tree(), installed[3..]);
+    let failed = (Some(1), vec!["fail\t5".to_string()]);
+    assert_eq!(switched("on", "enable", ""), failed);
+}
 
-    let (start, stop) = (&*format!("start {timer}"), &*format!("stop {timer}"));
-    let env = "show-environment";
-    for (failing, state, args, calls, left) in [
-        (
-            "daemon-reload",
-            &fresh as &dyn Fn(),
-            on,
-            &[env, "daemon-reload"][..],
-            &installed[..],
-        ),
-        ("start", &there, on, &[env, known, start], &installed),
-        ("stop", &there, off, &[env, known, stop], &installed),
-        (
-            "daemon-reload",
-            &there,
-            off,
-            &[env, known, stop, env, "daemon-reload"],
-            &installed[3..],
-        ),
-    ] {
-        let fails = format!(r#"if [ "$2" = {failing} ]; then exit 5; fi"#);
-        sandbox.stand_in("systemctl", &fails);
-        state();
-        let failed = sandbox.op_of("desktop apply", &args, &[]);
-        assert_eq!(failed.out, "");
-        assert_eq!(
-            (failed.code, &failed.events[..]),
-            (Some(1), &["fail\t5".to_string()][..]),
-            "{failing}"
-        );
-        assert_eq!(failed.calls, systemctl(calls), "{failing}");
-        assert_eq!(sandbox.tree(), left, "{failing}");
-    }
+/// Whether this machine has a desktop, so updates are announced.
+fn desktop() -> bool {
+    let sessions = |kind| std::fs::read_dir(format!("/usr/share/{kind}"));
+    let any = |kind| sessions(kind).is_ok_and(|mut entries| entries.next().is_some());
+    any("wayland-sessions") || any("xsessions")
 }
 
 #[test]
-fn the_menu_entry_takes_no_program_it_could_not_quote() {
+fn a_timer_switched_by_hand_stays_until_another_interval_is_chosen() {
+    let sandbox = Sandbox::new("desktop-init");
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    sandbox.stand_in("pacman", "exit 1");
+    sandbox.stand_in("notify-send", "exit 0");
+    manager(&sandbox, "exit 0");
+    let state = "home/.arch-os/state.yaml";
+    // The verb a start switches the timer with, and the interval it keeps.
+    let started = |chosen: &str, env: &[(&str, &str)]| {
+        sandbox.file("home/.arch-os/settings.yaml", chosen);
+        let mut init = sandbox.command(&[PROGRAM.into(), "init".into()], env, "");
+        handed(&mut init, &sandbox.dir);
+        let outcome = sandbox.outcome(&mut init);
+        assert_eq!((outcome.code, &*outcome.err), (Some(0), ""));
+        let verb = |call: &String| {
+            let call = call.strip_prefix("systemctl --user ")?;
+            Some(call.strip_suffix(&format!(" --now {UNIT}"))?.to_string())
+        };
+        let kept = std::fs::read_to_string(sandbox.dir.join(state)).unwrap_or_default();
+        (outcome.calls.iter().find_map(verb), kept)
+    };
+    let nothing = |kept: &str| (None, kept.to_string());
+    let switched = |verb: &str, kept: &str| (Some(verb.to_string()), kept.to_string());
+
+    let throwaway = sandbox.path("home/.arch-os");
+    assert_eq!(started("", &[("SM_HOME", &throwaway)]), nothing(""));
+    if desktop() {
+        assert_eq!(started("", &[]), switched("enable", "timer: hourly\n"));
+        assert_eq!(started("", &[]), nothing("timer: hourly\n"));
+        let daily = started("notify: daily", &[]);
+        assert_eq!(daily, switched("enable", "timer: daily\n"));
+    }
+    let off = started("notify: off", &[]);
+    assert_eq!(off, switched("disable", "timer: \"off\"\n"));
+    assert_eq!(started("notify: off", &[]), nothing("timer: \"off\"\n"));
+
+    // What systemctl refused is tried again.
+    sandbox.file(state, "timer: daily\n");
+    manager(
+        &sandbox,
+        r#"if [ "$2" != show-environment ]; then exit 5; fi"#,
+    );
+    let mut init = sandbox.command(&[PROGRAM.into(), "init".into()], &[], "");
+    handed(&mut init, &sandbox.dir);
+    assert_eq!(sandbox.outcome(&mut init).code, Some(1));
+    let kept = std::fs::read_to_string(sandbox.dir.join(state)).unwrap();
+    assert_eq!(kept, "timer: daily\n");
+}
+
+/// What 2.6 wrote for the program of the package, where that has its own.
+#[test]
+fn an_entry_of_an_earlier_version_goes_with_the_timer_where_the_package_has_one() {
+    let sandbox = Sandbox::new("desktop-leftovers");
+    manager(&sandbox, "exit 0");
+    let entry = "applications/system-manager.desktop";
+    let own = sandbox.file(
+        &format!("home/.local/share/{entry}"),
+        "[Desktop Entry]\nExec=\"/usr/bin/system-manager\" --window\n",
+    );
+    let switched = sandbox.op("desktop timer on", &[]);
+    assert_eq!((switched.code, &*switched.out), (Some(0), ""));
+    let packaged = Path::new("/usr/share").join(entry).is_file();
+    assert_eq!(own.exists(), !packaged);
+}
+
+#[test]
+fn a_timer_that_does_not_switch_leaves_the_update_indicator_to_its_own() {
+    let sandbox = Sandbox::new("desktop-masked");
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    sandbox.stand_in("pacman", "exit 1");
+    sandbox.stand_in("gsettings", GSETTINGS);
+    sandbox.stand_in("dbus-run-session", r#"shift; exec "$@""#);
+    let masked = r#"if [ "$2" != show-environment ]; then exit 5; fi"#;
+    manager(&sandbox, masked);
+    sandbox.file(&format!("{EXTENSION}/metadata.json"), "{}");
+    sandbox.file("home/.arch-os/state.yaml", "timer: daily\n");
+    sandbox.file("home/.arch-os/settings.yaml", "notify: off\n");
+    let mut init = sandbox.command(&[PROGRAM.into(), "init".into()], &[], "");
+    handed(&mut init, &sandbox.dir);
+    let ended = sandbox.outcome(&mut init);
+    assert_eq!(ended.code, Some(1));
+    assert!(ended.err.contains("systemctl --user"), "{}", ended.err);
+    let kept = std::fs::read_to_string(sandbox.dir.join("settings/update-cmd")).unwrap();
+    assert_eq!(kept, format!("'\"{PROGRAM}\" --window upgrade'\n"));
+}
+
+#[test]
+fn the_update_indicator_takes_no_program_it_could_not_quote() {
     let sandbox = Sandbox::new("desktop-refused");
-    sandbox.stand_in("systemctl", "exit 0");
     for unusable in ["/opt/a\"b", "/opt/a\\b", "/opt/a`b", "/opt/a$b", "/opt/a%b"] {
-        let args = [unusable, "on", "hourly", "on"];
-        let refused = sandbox.op_of("desktop apply", &args, &[]);
-        assert_eq!(sandbox.tree(), []);
+        let refused = sandbox.op_of("desktop indicator", &[unusable], &[]);
         assert_eq!((refused.code, &*refused.out), (Some(10), ""), "{unusable}");
         assert!(refused.calls.is_empty() && refused.events.is_empty());
     }
-    let args = ["/opt/system-manager", "on", "monthly", "off"];
-    let unknown = sandbox.op_of("desktop apply", &args, &[]);
-    assert_eq!(unknown.out, "");
-    assert_eq!(unknown.calls, NONE);
-    assert_eq!(
-        (unknown.code, &unknown.events[..]),
-        (Some(1), &["fail\t1".to_string()][..])
-    );
-    assert_eq!((unknown.calls.len(), sandbox.tree().len()), (0, 0));
-}
-
-#[test]
-fn the_menu_entry_and_the_timer_lie_where_the_session_keeps_them() {
-    let sandbox = Sandbox::new("desktop-xdg");
-    let dir = sandbox.dir.display().to_string();
-    sandbox.stand_in("systemctl", "exit 1");
-    let (data, config) = (format!("{dir}/home/data/"), format!("{dir}/home/config"));
-    let env = [("XDG_DATA_HOME", &*data), ("XDG_CONFIG_HOME", &*config)];
-    let args = ["/opt/system-manager", "on", "daily", "off"];
-    sandbox.restore(&[]);
-    let moved = sandbox.op_of("desktop apply", &args, &env);
-    assert_eq!(moved.out, "");
-    assert_eq!(moved.events, NONE);
-    assert_eq!(moved.calls, ["systemctl --user show-environment"]);
-    assert_eq!(moved.code, Some(0));
-    let names: Vec<String> = sandbox.tree().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(
-        names,
-        [
-            "home/config/systemd/user/system-manager-notify.service",
-            "home/config/systemd/user/system-manager-notify.timer",
-            "home/config/systemd/user/timers.target.wants/system-manager-notify.timer",
-            "home/data/applications/system-manager.desktop",
-            "home/data/icons/hicolor/scalable/apps/system-manager.svg",
-            "home/data/icons/hicolor/symbolic/apps/system-manager-symbolic.svg",
-        ]
-    );
 }
 
 /// GSettings that keeps what it is set to in the sandbox.
@@ -370,10 +165,10 @@ fn the_update_indicator_is_pointed_at_the_program() {
     let sandbox = Sandbox::new("desktop-indicator");
     let dir = sandbox.dir.display().to_string();
     let program = "/opt/my tools/system-manager";
-    let args = [program, "off", "off", "on"];
+    let args = [program];
     sandbox.stand_in("gsettings", GSETTINGS);
     sandbox.stand_in("dbus-run-session", r#"shift; exec "$@""#);
-    let missing = sandbox.op_of("desktop apply", &args, &[]);
+    let missing = sandbox.op_of("desktop indicator", &args, &[]);
     assert_eq!(missing.out, "");
     assert_eq!(sandbox.tree(), []);
     assert_eq!(
@@ -406,7 +201,7 @@ fn the_update_indicator_is_pointed_at_the_program() {
     let files = sandbox.tree();
 
     // In an installer's chroot no session bus answers.
-    let private = sandbox.op_of("desktop apply", &args, &[]);
+    let private = sandbox.op_of("desktop indicator", &args, &[]);
     assert_eq!(sandbox.tree(), files);
     assert_eq!(private.events, NONE);
     assert_eq!((private.code, &*private.out), (Some(0), ""));
@@ -421,13 +216,13 @@ fn the_update_indicator_is_pointed_at_the_program() {
     );
 
     let bus = [("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")];
-    let session = sandbox.op_of("desktop apply", &args, &bus);
+    let session = sandbox.op_of("desktop indicator", &args, &bus);
     assert_eq!(sandbox.tree(), files);
     assert_eq!((session.code, &*session.out), (Some(0), ""));
     assert_eq!(session.events, NONE);
     assert_eq!(session.calls, kept);
     let empty = [("DBUS_SESSION_BUS_ADDRESS", "")];
-    let unnamed = sandbox.op_of("desktop apply", &args, &empty);
+    let unnamed = sandbox.op_of("desktop indicator", &args, &empty);
     assert_eq!((unnamed.code, &*unnamed.out), (Some(0), ""));
     assert_eq!(unnamed.events, NONE);
     let through: Vec<String> = kept
@@ -437,15 +232,15 @@ fn the_update_indicator_is_pointed_at_the_program() {
     assert_eq!(unnamed.calls, through);
     assert_eq!(sandbox.tree(), files);
     let _socket = std::os::unix::net::UnixListener::bind(sandbox.dir.join("runtime/bus")).unwrap();
-    let found = sandbox.op_of("desktop apply", &args, &[]);
+    let found = sandbox.op_of("desktop indicator", &args, &[]);
     assert_eq!((found.code, &*found.out), (Some(0), ""));
     assert_eq!(found.events, NONE);
     assert_eq!(found.calls, kept);
     assert_eq!(sandbox.tree(), files);
 
     // GSettings prints a string that holds a single quote in double ones.
-    let quoted = ["/opt/it's/system-manager", "off", "off", "on"];
-    let single = sandbox.op_of("desktop apply", &quoted, &[]);
+    let quoted = ["/opt/it's/system-manager"];
+    let single = sandbox.op_of("desktop indicator", &quoted, &[]);
     assert_eq!(single.out, "");
     assert_eq!(single.events, NONE);
     assert_eq!(single.code, Some(0));
@@ -455,19 +250,19 @@ fn the_update_indicator_is_pointed_at_the_program() {
 
     let other = GSETTINGS.replace(r#"/usr/bin/cat "$kept/$5""#, "echo \"'other'\"");
     sandbox.stand_in("gsettings", &other);
-    let unset = sandbox.op_of("desktop apply", &args, &[]);
+    let unset = sandbox.op_of("desktop indicator", &args, &[]);
     assert_eq!(unset.out, "");
     assert_eq!((unset.code, &unset.events[..]), (Some(13), &[][..]));
     assert_eq!(unset.calls, direct[..3]);
     assert_eq!(sandbox.tree(), files);
     sandbox.stand_in("gsettings", r#"if [ "$3" = get ]; then exit 1; fi"#);
-    let unread = sandbox.op_of("desktop apply", &args, &[]);
+    let unread = sandbox.op_of("desktop indicator", &args, &[]);
     assert_eq!(unread.out, "");
     assert_eq!(unread.events, NONE);
     assert_eq!((unread.code, &unread.calls[..]), (Some(13), &direct[..3]));
     assert_eq!(sandbox.tree(), files);
     sandbox.stand_in("gsettings", "exit 2");
-    let failed = sandbox.op_of("desktop apply", &args, &[]);
+    let failed = sandbox.op_of("desktop indicator", &args, &[]);
     assert_eq!((failed.code, &*failed.out), (Some(1), ""));
     assert_eq!(failed.events, ["fail\t2"]);
     assert_eq!(failed.calls, direct[..2]);

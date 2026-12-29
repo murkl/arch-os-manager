@@ -111,6 +111,8 @@ fn event(told: &Value) -> String {
         "Program" => format!("cmd\t{}", settled(held.as_str().unwrap())),
         "Found" => format!("found\t{}", settled(held.as_str().unwrap())),
         "Terminal" => format!("terminal\t{}", if held == true { "on" } else { "off" }),
+        "Password" if held["rejected"] == true => "password\tagain".into(),
+        "Password" => "password".into(),
         "Failed" => format!("fail\t{}", held["code"]),
         _ => panic!("no event: {told}"),
     }
@@ -171,7 +173,7 @@ impl Sandbox {
         self
     }
 
-    /// `command` with fd 3 for its events and `given` on fd 4 and 5, in the sandbox.
+    /// `command` with fd 3 for its events and `given` on fd 4, in the sandbox.
     fn command(&self, command: &[String], env: &[(&str, &str)], given: &str) -> Command {
         let (events, calls, password) =
             (self.path("events"), self.path("calls"), self.path("given"));
@@ -179,7 +181,7 @@ impl Sandbox {
             std::fs::write(file, "").unwrap();
         }
         std::fs::write(&password, given).unwrap();
-        let wrap = format!(r#"exec "$@" 3>>'{events}' 4<'{password}' 5<'{password}'"#);
+        let wrap = format!(r#"exec "$@" 3>>'{events}' 4<'{password}'"#);
         let mut wrapped = Command::new("/usr/bin/bash");
         wrapped
             .args(["-c", &wrap, "_"])
@@ -315,7 +317,7 @@ impl Sandbox {
     }
 
     /// linux installed, but not the kernel that runs, and the end of the log of pacman.
-    fn kernel(&self, logged: &[&str]) -> &Sandbox {
+    fn logged(&self, logged: &[&str]) -> &Sandbox {
         self.file("usr/lib/modules/7/pkgbase", "linux\n");
         let logged = logged
             .iter()
@@ -364,6 +366,9 @@ impl Drop for Sandbox {
 /// A run that elevates, its programs named on fd 3.
 const RUN: &[(&str, &str)] = &[("holds", "Test"), ("terminal", "off")];
 
+/// How sudo is asked before a run begins.
+const ELEVATED: &str = "sudo --stdin --prompt=[sudo] password (system-manager):  --validate";
+
 /// What comes before the arguments of every request that leaves the machine.
 const FETCH: &str =
     "curl --proto =https --proto-redir =https --tlsv1.2 -fsSL --connect-timeout 10 --max-time 60";
@@ -386,11 +391,6 @@ if [ -n "${SM_GIVEN:-}" ]; then echo "password flag passed on" >>"${0%/bin/*}/ca
 fn owner() -> String {
     let (user, group) = (rustix::process::geteuid(), rustix::process::getegid());
     format!("-o {} -g {}", user.as_raw(), group.as_raw())
-}
-
-fn systemctl(calls: &[&str]) -> Vec<String> {
-    let user = |call: &&str| format!("systemctl --user {call}");
-    calls.iter().map(user).collect()
 }
 
 /// The folder of the update indicator among the data of the sandbox's user.

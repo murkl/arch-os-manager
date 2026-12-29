@@ -22,7 +22,7 @@ pub struct Given {
     pub shown: bool,
     /// What it holds shutdown and its lock for, empty for neither.
     pub holds: String,
-    /// The password waits on fd 4 and fd 5.
+    /// sudo is asked before it begins, and takes the password from fd 4.
     pub password: bool,
 }
 
@@ -52,10 +52,12 @@ pub enum Event {
     Found(String),
     /// Whether the person has the terminal.
     Terminal(bool),
-    /// sudo took none of the passwords.
-    Refused,
-    /// No other password is needed, or none helps.
-    Settled,
+    /// sudo waits for the password, again after one it refused.
+    Password {
+        rejected: bool,
+    },
+    /// sudo needs no other password, and the work begins.
+    Begun,
     Failed(Failed),
 }
 

@@ -36,26 +36,19 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     let probed = sandbox.op_at_once("features probe", TRACED);
     assert_eq!((probed.code, &*probed.err), (Some(0), ""));
     let desktop = sessions("wayland-sessions") || sessions("xsessions");
-    let holding = [
-        ("desktop", desktop),
-        ("wayland", sessions("wayland-sessions")),
-    ];
-    let facts: Vec<&str> = holding
-        .iter()
-        .filter_map(|(fact, holds)| holds.then_some(*fact))
-        .collect();
+    let facts: &[&str] = if desktop { &["desktop"] } else { &[] };
     let found = json!({
         "list": [
-            ["gnome-arch-update", {"Ok": ""}],
-            ["libnotify", {"Ok": "1-1"}],
-            ["kdiff3", "Missing"],
-            ["meld", {"Ok": ""}],
-            ["vim", {"Ok": "5-1"}],
+            ["paru", {"Ok": "2.0.1-1"}],
+            ["yay", "Broken"],
             ["flatpak", "Broken"],
             ["fwupd", {"Ok": ""}],
-            ["paru", {"Ok": "2.0.1-1"}],
             ["reflector", {"Ok": ""}],
-            ["yay", "Broken"],
+            ["meld", {"Ok": ""}],
+            ["kdiff3", "Missing"],
+            ["vim", {"Ok": "5-1"}],
+            ["libnotify", {"Ok": "1-1"}],
+            ["gnome-arch-update", {"Ok": ""}],
         ],
         "facts": facts,
     });
@@ -68,7 +61,7 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
         asked("fwupdmgr --version"),
         asked("notify-send --version"),
         asked("vim --version"),
-        "pacman -Q -- gnome-arch-update libnotify meld vim fwupd paru reflector".to_string(),
+        "pacman -Q -- paru fwupd reflector meld vim libnotify gnome-arch-update".to_string(),
     ];
     let mut calls = traced.clone();
     for answered in ["paru", "fwupdmgr", "notify-send", "vim"] {
@@ -102,19 +95,22 @@ fn the_optional_packages_are_asked_at_once_and_told_in_order() {
     let packaged = told(&sandbox.op_at_once("features probe", &[]).out).remove(0);
     let list = packaged["list"].as_array().unwrap();
     assert!(list.contains(&json!(["gnome-arch-update", {"Ok": ""}])));
-    // DIFFTOOL names a program, by a path as one from where the program starts, as in a shell.
+    // DIFFPROG names a program with its arguments, split at blanks as pacdiff does, by a path as
+    // one from where the program starts.
     sandbox.file("etc/note", "");
     sandbox.cwd = Some(sandbox.dir.join("etc"));
     let named = |tool: &str| {
-        let probed = sandbox.op_at_once("features probe", &[("DIFFTOOL", tool)]);
+        let probed = sandbox.op_at_once("features probe", &[("DIFFPROG", tool)]);
         told(&probed.out)[0].get("named_tool").cloned()
     };
-    assert_eq!(named("vim"), Some(json!("vim")));
+    let vim = sandbox.path("bin/vim");
+    assert_eq!(named("vim"), Some(json!(vim)));
+    assert_eq!(named(" vim -d "), Some(json!(format!("{vim} -d "))));
     let path = sandbox.path("etc/../bin/vim");
     for given in [&*path, "../bin/vim"] {
         assert_eq!(named(given), Some(json!(path)), "{given}");
     }
-    for none in ["", "nothing", "vim -d", "bin/vim"] {
+    for none in ["", " ", "nothing", "nothing vim", "bin/vim"] {
         assert_eq!(named(none), None, "{none}");
     }
 }
@@ -132,13 +128,13 @@ fn a_probe_of_named_packages_asks_no_other() {
     let ok = json!({"Ok": "1-1"});
     assert_eq!(
         told(&probed.out)[0]["list"],
-        json!([["flatpak", ok], ["paru", ok], ["yay", "Missing"]])
+        json!([["paru", ok], ["yay", "Missing"], ["flatpak", ok]])
     );
     assert_eq!(
         probed.calls,
         [
             "flatpak --version",
-            "pacman -Q -- flatpak paru",
+            "pacman -Q -- paru flatpak",
             "paru --version",
             "timeout 10 flatpak --version",
             "timeout 10 paru --version",
@@ -662,6 +658,26 @@ fn a_helper_that_does_not_come_is_not_built() {
         (Some(1), "", &["fail\t127".to_string()][..])
     );
     assert_eq!(sandbox.tree(), []);
+}
+
+#[test]
+fn a_removal_names_the_package_that_stands_for_the_feature() {
+    let sandbox = Sandbox::new("features-removal");
+    sandbox.stand_in("paru", "exit 0");
+    let answers = r#"case "$1 $3" in
+        "-Qqo "*/bin/paru) echo paru-bin ;;
+        "-Qq vim") echo neovim-symlinks ;;
+        "-Rsp %n") printf '%s\n' "${@:5}" also ;;
+        *) exit 1 ;;
+    esac"#;
+    sandbox.stand_in("pacman", answers);
+    for (package, gone) in [("paru", "paru-bin"), ("vim", "neovim-symlinks")] {
+        let asked = sandbox.op(&format!("features removal {package}"), &[]);
+        assert_eq!(asked.code, Some(0), "{package}");
+        assert_eq!(told(&asked.out), [json!([gone, "also"])]);
+    }
+    let unknown = sandbox.op("features removal meld", &[]);
+    assert_eq!((unknown.code, &*unknown.out), (Some(1), ""));
 }
 
 #[test]

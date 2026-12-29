@@ -8,6 +8,7 @@ pub mod desktop;
 mod exec;
 pub mod features;
 pub mod firmware;
+mod leftovers;
 pub mod link;
 pub mod mirrors;
 pub mod packages;
@@ -21,6 +22,7 @@ pub mod upgrade;
 pub use aur::makepkg;
 pub use exec::{Cx, Fail, Lock, Result, exit, lock_path, temporary};
 pub use link::{Event, Failed, Given};
+pub use sudo::PROMPT;
 
 use std::marker::PhantomData;
 use std::process::ExitCode;
@@ -68,7 +70,7 @@ pub struct Operation {
     pub title: &'static str,
     /// Asked before the run: the question, then the irreversible effect.
     pub confirm: Option<&'static str>,
-    /// Calls sudo, so the password is asked before the run.
+    /// Calls sudo, which asks for the password before the run begins.
     pub sudo: bool,
     /// Shows files only root may read, so its output stays out of the log.
     pub private: bool,
@@ -315,13 +317,14 @@ pub static HINTS: &[Hint] = &[
         page: None,
     },
     Hint {
-        patterns: &["account locked by pam_faillock"],
-        text: "Account locked\nTry again later.\n",
+        // sudo tells a locked account from a wrong password only without its `pam_silent`.
+        patterns: &["incorrect password attempt"],
+        text: "Password refused\nToo many attempts lock the account for a while.\n",
         page: None,
     },
     Hint {
-        patterns: &["3 incorrect password attempts"],
-        text: "Wrong password three times",
+        patterns: &["timed out reading password"],
+        text: "No password entered in time",
         page: None,
     },
     Hint {
@@ -374,7 +377,7 @@ pub fn main(args: &[String]) -> ExitCode {
         }
     };
     let result = Cx::enter(op).and_then(|mut cx| {
-        // Behind the password, so a run left at its question has laid out nothing.
+        // After the password, so a run left at its question has laid out nothing.
         let pinned = if pins.is_empty() {
             Ok(())
         } else {

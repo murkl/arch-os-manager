@@ -485,7 +485,7 @@ mod tests {
         const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
         for (method, operation, args) in [
             ("Read", "upgrade run", none()),
-            ("Read", "system validate", none()),
+            ("Read", "desktop open", none()),
             ("Read", "none", none()),
             ("Start", "upgrade list", none()),
             ("Start", "pacnew merge", none()),

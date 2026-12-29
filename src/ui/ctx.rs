@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 
 use super::draw::Bar;
 use super::portal::Desktop;
-use super::theme::{self, AUTO, DARK, LIGHT, OF_DESKTOP, Theme};
+use super::theme::{DEFAULT, Theme};
 use super::{Fresh, Host, Msg, PageId, Style, Tone, fetch};
 use crate::connector::client;
 use crate::data::cleanup::{Part, Plan};
@@ -114,17 +114,35 @@ struct Load {
     remote: bool,
 }
 
-/// The theme the settings name, by its id or as 2.6 and earlier wrote it, else the default, which is
-/// the first.
+/// The theme the settings name, by its id or by one of 2.6 and earlier, where light and dark were
+/// themes of their own, else the default, which is the first.
 fn chosen<'a>(themes: &'a [Theme], settings: &Settings) -> &'a Theme {
     let named = |id: &str| themes.iter().find(|t| t.id == id);
-    let id = settings.theme.as_deref().unwrap_or(AUTO);
-    let before = || match id {
-        "adwaita-dark" => named(DARK),
-        "adwaita-light" => named(LIGHT),
-        _ => None,
+    let id = settings.theme.as_deref().unwrap_or(DEFAULT);
+    let before = match id {
+        "ayu-mirage" => "ayu",
+        "catppuccin-frappe" | "catppuccin-latte" | "catppuccin-macchiato" | "catppuccin-mocha" => {
+            "catppuccin"
+        }
+        "github-dark" => "github",
+        "gruvbox-dark" | "gruvbox-light" => "gruvbox",
+        "nord-light" => "nord",
+        "one-dark" => "one",
+        "solarized-dark" | "solarized-light" => "solarized",
+        _ => id,
     };
-    named(id).or_else(before).unwrap_or(&themes[0])
+    named(id).or_else(|| named(before)).unwrap_or(&themes[0])
+}
+
+/// The style of the theme the settings name, light or dark as they say or the desktop asks.
+fn look(themes: &[Theme], settings: &Settings, desktop: Desktop, host: Host) -> Style {
+    let light = match settings.mode() {
+        "light" => true,
+        "dark" => false,
+        _ => desktop.light,
+    };
+    let colors = chosen(themes, settings).colors(light, desktop.accent);
+    Style::new(&colors, host == Host::Console)
 }
 
 pub struct Ctx {
@@ -134,18 +152,15 @@ pub struct Ctx {
     /// Why the settings chosen last could not be written, until a write succeeds.
     pub settings_unsaved: Option<String>,
     pub state: State,
+    /// The default first.
     pub themes: Vec<Theme>,
     /// User theme files that were skipped, and why.
     pub theme_errors: Vec<String>,
     pub style: Style,
-    /// The id of the theme that shows, chosen or in a preview.
-    worn: String,
+    /// The settings whose looks show, those chosen or of a preview.
+    worn: Settings,
     /// What the desktop asks for.
     pub desktop: Desktop,
-    /// How many times as large the window shows text, none as the desktop asks.
-    pub text: Option<f64>,
-    /// The rows of a window that just opened, which a page without a head keeps in a larger one.
-    pub rows: u16,
     pub host: Host,
     pub shared: Shared,
     /// What the machine uses, read anew every few seconds, none before the first reading.
@@ -156,8 +171,6 @@ pub struct Ctx {
     pub(super) elsewhere: Option<&'static str>,
     /// Counts the runs, so a page can tell its data may be stale.
     pub generation: u64,
-    /// The password was proven, or is not needed, this session.
-    pub authorized: bool,
     /// What a reload asked for reads anew, none where none is asked for.
     pub(super) reload: Option<Vec<Reading>>,
     /// The clean-up page was shown, so the plan is read of every part.
@@ -197,29 +210,23 @@ impl Ctx {
         (themes, theme_errors): (Vec<Theme>, Vec<String>),
         host: Host,
     ) -> Ctx {
-        let theme = chosen(&themes, &settings);
-        let style = Style::new(&theme.colors, host == Host::Console);
-        let worn = theme.id.clone();
-        let text = text_factor(settings.text_size());
+        let desktop = Desktop::default();
         Ctx {
+            style: look(&themes, &settings, desktop, host),
+            worn: settings.clone(),
+            desktop,
             settings,
             settings_error,
             settings_unsaved: None,
             state,
             themes,
             theme_errors,
-            style,
-            worn,
-            desktop: Desktop::default(),
-            text,
-            rows: super::raster::ROWS,
             host,
             shared: Shared::default(),
             usage: None,
             followed: None,
             elsewhere: None,
             generation: 0,
-            authorized: false,
             reload: None,
             whole_plan: false,
             queued: Vec::new(),
@@ -452,28 +459,24 @@ impl Ctx {
 
     /// Looks as the settings say, which takes a preview back.
     pub fn dress(&mut self) {
-        self.wear(&self.theme().id.clone());
-        self.text = text_factor(self.settings.text_size());
+        self.wear(self.settings.clone());
     }
 
-    /// Shows a theme, chosen or not.
-    pub fn wear(&mut self, id: &str) {
-        if let Some(theme) = self.themes.iter().find(|t| t.id == id) {
-            self.style = Style::new(&theme.colors, self.host == Host::Console);
-            self.worn = id.to_string();
-        }
+    /// Looks as these settings say, chosen or not.
+    pub fn wear(&mut self, settings: Settings) {
+        self.worn = settings;
+        self.follow(self.desktop);
     }
 
     /// Takes what the desktop asks for, which shows where the settings or a preview follow it.
     pub fn follow(&mut self, desktop: Desktop) {
         self.desktop = desktop;
-        self.themes[..OF_DESKTOP].clone_from_slice(&theme::of_desktop(&desktop));
-        self.wear(&self.worn.clone());
+        self.style = look(&self.themes, &self.worn, desktop, self.host);
     }
 
     /// How many times as large text is to show.
     pub fn text_scale(&self) -> f64 {
-        self.text.unwrap_or(self.desktop.text)
+        text_factor(self.worn.text_size()).unwrap_or(self.desktop.text)
     }
 
     pub fn features(&self) -> Option<&Features> {
@@ -527,6 +530,48 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_theme_of_2_6_is_the_one_it_is_part_of_unless_a_file_has_its_id() {
+        let mut ctx = Ctx::detached();
+        let theme = |id: &str, ctx: &mut Ctx| {
+            ctx.settings.theme = Some(id.into());
+            ctx.theme().id.clone()
+        };
+        for (id, old) in [
+            (
+                "default",
+                "adwaita-dark adwaita-light kanagawa nightfox palenight",
+            ),
+            ("ayu", "ayu-mirage"),
+            (
+                "catppuccin",
+                "catppuccin-frappe catppuccin-latte catppuccin-macchiato catppuccin-mocha",
+            ),
+            ("dracula", "dracula"),
+            ("everforest", "everforest"),
+            ("github", "github-dark"),
+            ("gruvbox", "gruvbox-dark gruvbox-light"),
+            ("monokai-pro", "monokai-pro"),
+            ("nord", "nord nord-light"),
+            ("one", "one-dark"),
+            ("rose-pine", "rose-pine"),
+            ("solarized", "solarized-dark solarized-light"),
+            ("tokyo-night", "tokyo-night"),
+            // Never the id of a theme.
+            ("default", "auto dark light nord-mine"),
+        ] {
+            for old in old.split(' ') {
+                assert_eq!(theme(old, &mut ctx), id, "{old}");
+            }
+        }
+        for id in ["adwaita-light", "gruvbox-dark", "dark"] {
+            let mut own = ctx.themes[1].clone();
+            own.id = id.into();
+            ctx.themes.push(own);
+            assert_eq!(theme(id, &mut ctx), id);
+        }
+    }
 
     #[test]
     fn a_missing_package_is_told_only_once_it_is_known() {

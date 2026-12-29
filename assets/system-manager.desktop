@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=System Manager
+Comment=Update, maintain and repair Arch Linux
+Keywords=update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;
+Categories=System;
+Icon=system-manager
+Exec=system-manager --window
+StartupWMClass=system-manager
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true

@@ -1,8 +1,18 @@
+# Light is Alucard. Dark has muted lightened until it reads on the background.
 name: Dracula
-colors:
+light:
+  background: "#FFFBEB"
+  surface: "#E2DECA"
+  muted: "#6C664B"
+  text: "#1F1F1F"
+  accent: "#A3144D"
+  success: "#14710A"
+  warning: "#846E15"
+  error: "#CB3A2A"
+dark:
   background: "#282A36"
   surface: "#44475A"
-  muted: "#6272A4"
+  muted: "#6E7DAB"
   text: "#F8F8F2"
   accent: "#FF79C6"
   success: "#50FA7B"

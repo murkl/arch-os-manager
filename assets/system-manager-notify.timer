@@ -1,0 +1,9 @@
+[Unit]
+Description=Announce system updates
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

@@ -327,6 +327,8 @@ pub enum Does {
     Run,
     Answer,
     Edit,
+    Install,
+    Remove,
     Use,
     Hide,
     Show,
@@ -362,6 +364,8 @@ impl Does {
             Does::Run => t("run"),
             Does::Answer => t("answer"),
             Does::Edit => t("edit"),
+            Does::Install => t("install"),
+            Does::Remove => t("remove"),
             Does::Use => t("use"),
             Does::Hide => t("hide"),
             Does::Show => t("show"),
@@ -451,8 +455,7 @@ pub trait Page {
     fn pace(&self) -> Duration {
         BEAT
     }
-    /// The path to it stands above it. A page without has that room as well, and in a larger
-    /// window stands as in one that just opened.
+    /// The path to it stands above it. A page without has that room as well.
     fn headed(&self) -> bool {
         true
     }

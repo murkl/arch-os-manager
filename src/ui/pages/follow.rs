@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::DetailPage;
-use super::run::{Now, SETTLE, kernel_missing, next_steps, replace_with};
+use super::run::{Now, SETTLE, next_steps, replace_with, unfinished};
 use crate::connector::client::{self, Kind, State};
 use crate::i18n::t;
 use crate::run::Prompt;
@@ -190,7 +190,7 @@ impl FollowPage {
         let mut acts = Vec::new();
         if let Some(op) = run.op().filter(|_| run.state == State::Done) {
             acts.extend(next_steps(op, ctx));
-        } else if let Some((why, act)) = kernel_missing(ctx) {
+        } else if let Some((why, act)) = unfinished(ctx) {
             body.push(why);
             acts.push(act);
         }

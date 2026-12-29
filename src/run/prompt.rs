@@ -1,7 +1,7 @@
 //! Questions a run asks, recognised in the C locale the operations run in.
 
-use super::sudo;
 use crate::i18n::{t, tf};
+use crate::ops::PROMPT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prompt {
@@ -25,7 +25,7 @@ pub enum Prompt {
 impl Prompt {
     /// Finds the question on the unfinished line, with the finished lines before it.
     pub fn detect(current: &str, recent: &[String]) -> Option<Prompt> {
-        if current.ends_with(sudo::PROMPT) {
+        if current.ends_with(PROMPT) {
             return Some(Prompt::Password);
         }
         let line = current.trim_end();
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn recognises_sudo_and_helper_menus_and_nothing_else() {
         assert_eq!(
-            Prompt::detect(&format!("x{}", sudo::PROMPT), &[]),
+            Prompt::detect(&format!("x{}", PROMPT), &[]),
             Some(Prompt::Password)
         );
         let recent = [

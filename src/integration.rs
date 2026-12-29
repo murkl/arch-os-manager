@@ -1,5 +1,5 @@
-//! The app menu entry, the update notification and the update indicator, kept as the
-//! settings and the optional packages say.
+//! The update notification and the update indicator, kept as the settings and the optional
+//! packages say.
 
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -7,26 +7,56 @@ use std::time::Duration;
 use crate::data::updates::{Pending, Update};
 use crate::i18n::{t, tn};
 use crate::ops;
-use crate::ops::desktop::{Applied, BUTTON, Notice, TEXT};
+use crate::ops::desktop::{BUTTON, Notice, OFF, TEXT};
 use crate::ops::features::Features;
 use crate::run::{self, Failure, query_bytes};
 use crate::settings::Settings;
 use crate::state::State;
 
-/// Writes or removes the entry, its icon and the timer, for this program where it lies now.
-/// The update indicator, where it is installed, checks and updates through this program.
+/// What `apply` puts in place.
+pub struct Applied {
+    /// How often updates are announced, or `off`.
+    pub notify: &'static str,
+    /// The update indicator, set up only where installed.
+    pub indicator: bool,
+}
+
+/// Sets up both, each also where the other failed.
 pub fn apply(settings: &Settings, features: &Features) -> Result<Applied, Failure> {
-    let exe =
-        crate::paths::program().map_err(|e| Failure::new(ops::desktop::APPLY, e.to_string()))?;
-    // Removed while running: an entry would point at nothing.
-    if !exe.is_file() {
-        let gone = format!("{} is gone", exe.display());
-        return Err(Failure::new(ops::desktop::APPLY, gone));
-    }
     let applied = plan(settings, features);
-    let args = exe.display().to_string();
-    query_bytes(ops::desktop::APPLY, &applied.args(&args))?;
-    Ok(applied)
+    let timer = switch_timer(applied.notify);
+    let indicator = match applied.indicator {
+        true => point_indicator(),
+        false => Ok(()),
+    };
+    if let (Err(_), Err(f)) = (&timer, &indicator) {
+        crate::warn!("update indicator: {}", f.detail);
+    }
+    timer.and(indicator).map(|()| applied)
+}
+
+/// Switches the timer where another interval is due than last time, so one switched by hand
+/// stays as it is.
+fn switch_timer(notify: &str) -> Result<(), Failure> {
+    // The timer is the session's, which a throwaway run leaves alone.
+    if crate::paths::throwaway() || State::load().timer.as_deref() == Some(notify) {
+        return Ok(());
+    }
+    let on = if notify == OFF { "off" } else { "on" };
+    query_bytes(ops::desktop::TIMER, &[on])?;
+    State::update(|s| s.timer = Some(notify.into()));
+    Ok(())
+}
+
+/// Points the update indicator at this program where it lies now.
+fn point_indicator() -> Result<(), Failure> {
+    let failed = |why| Failure::new(ops::desktop::INDICATOR, why);
+    let exe = crate::paths::program().map_err(|e| failed(e.to_string()))?;
+    // Removed while running: the indicator would start nothing.
+    if !exe.is_file() {
+        return Err(failed(format!("{} is gone", exe.display())));
+    }
+    query_bytes(ops::desktop::INDICATOR, &[&exe.display().to_string()]).map(drop)
 }
 
 /// What a notification came to: the handle the operation gave it, and the answer.
@@ -265,15 +295,14 @@ impl Reminder {
     }
 }
 
-/// What the settings ask for, as far as the system offers it: the entry needs a Wayland session,
-/// the timer a desktop and libnotify. Without them the settings wait.
+/// What the settings ask for, as far as the system offers it: the notification needs a desktop
+/// and libnotify. Without them the setting waits.
 fn plan(settings: &Settings, features: &Features) -> Applied {
     let desktop = features.lacks("desktop").is_none();
     Applied {
-        entry: settings.app_menu.unwrap_or(true) && features.lacks("wayland").is_none(),
-        timer: match desktop && run::available(ops::desktop::NOTIFY.op, features) {
+        notify: match desktop && run::available(ops::desktop::NOTIFY.op, features) {
             true => settings.interval().name,
-            false => "off",
+            false => OFF,
         },
         indicator: features.ok("gnome-arch-update"),
     }

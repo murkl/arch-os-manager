@@ -15,7 +15,7 @@ use super::read::{elsewhere, pins, runnable, settings};
 use super::{busy, disabled, error, exceeded, failed, invalid, stale};
 use crate::i18n::tf;
 use crate::ops::{self, Op};
-use crate::run::sudo::{self, Proof};
+use crate::run::sudo;
 use crate::run::{Event, Failure, Phase, Prompt, Run};
 
 /// How long the service stays after the last answer, so the next call starts the program as
@@ -53,20 +53,8 @@ pub enum Msg {
 }
 
 enum Stage {
-    /// sudo is asked whether it goes, with the password where one was `given`.
-    Proof {
-        run: Run,
-        given: bool,
-    },
-    /// The password is asked, again where the last one was none.
-    Ask {
-        rejected: bool,
-    },
-    Work(Run),
-    Over {
-        end: Value,
-        output: Vec<String>,
-    },
+    Work(Box<Run>),
+    Over { end: Value, output: Vec<String> },
 }
 
 struct Job {
@@ -231,7 +219,7 @@ impl Engine {
         match msg {
             Msg::Run(program, event) => {
                 if program == self.program
-                    && let Some(Stage::Proof { run, .. } | Stage::Work(run)) = self.stage()
+                    && let Some(Stage::Work(run)) = self.stage()
                 {
                     run.on_event(event);
                 }
@@ -288,10 +276,9 @@ impl Engine {
 
     fn begin(&mut self, op: Op, args: Vec<String>) -> u32 {
         let id = self.number();
-        let stage = match op.operation.sudo {
-            true => self.proof(false),
-            false => self.work(op, &args),
-        };
+        let stage = self
+            .launch(op, &args)
+            .map_or_else(broken, |run| Stage::Work(Box::new(run)));
         self.job = Some(Job {
             id,
             op,
@@ -300,18 +287,6 @@ impl Engine {
             unanswered: false,
         });
         id
-    }
-
-    /// Asks sudo whether it goes, with the password where one is `given`.
-    fn proof(&mut self, given: bool) -> Stage {
-        match self.launch(ops::system::VALIDATE, &[]) {
-            Ok(run) => Stage::Proof { run, given },
-            Err(f) => broken(f),
-        }
-    }
-
-    fn work(&mut self, op: Op, args: &[String]) -> Stage {
-        self.launch(op, args).map_or_else(broken, Stage::Work)
     }
 
     fn launch(&mut self, op: Op, args: &[String]) -> Result<Run, Failure> {
@@ -329,18 +304,13 @@ impl Engine {
 
     /// Goes on where a program ended, and sees to the open question.
     pub fn tick(&mut self) {
-        if self.leaving() && matches!(self.stage(), Some(Stage::Proof { .. } | Stage::Ask { .. })) {
+        if self.leaving() && self.waits() {
             self.clear();
         }
         let Some(mut job) = self.job.take() else {
             return;
         };
         let next = match &mut job.stage {
-            Stage::Proof { run, given } => sudo::proof(run, *given).map(|proof| match proof {
-                Proof::Given => self.work(job.op, &job.args),
-                Proof::Asked(rejected) => Stage::Ask { rejected },
-                Proof::Failed(f) => broken(f),
-            }),
             Stage::Work(run) => {
                 run.tick();
                 run.result().map(|result| Stage::Over {
@@ -348,23 +318,19 @@ impl Engine {
                     output: run.tail(LINES),
                 })
             }
-            _ => None,
+            Stage::Over { .. } => None,
         };
-        self.job = Some(job);
-        if let Some(next) = next {
-            self.enter(next);
+        if let Some(over) = next {
+            job.stage = over;
+            self.heard();
         }
+        self.job = Some(job);
         self.look();
     }
 
-    fn enter(&mut self, stage: Stage) {
-        if let Stage::Over { .. } = &stage {
-            sudo::forget();
-            self.heard();
-        }
-        if let Some(job) = &mut self.job {
-            job.stage = stage;
-        }
+    /// sudo waits for the password, and the run has not begun.
+    fn waits(&mut self) -> bool {
+        matches!(self.stage(), Some(Stage::Work(run)) if run.waits)
     }
 
     /// Notes what the run asks now. The same question asked again is a new one.
@@ -393,26 +359,17 @@ impl Engine {
         };
         crate::warn!("{}: stopped at a question nobody answers", job.op);
         self.question = None;
-        match &mut job.stage {
-            Stage::Work(run) => {
-                job.unanswered = unanswered;
-                return run.stop();
-            }
-            // The sudo that refused a password waits for the next.
-            Stage::Proof { run, .. } => run.interrupt(),
-            _ => {}
+        if let Stage::Work(run) = &mut job.stage {
+            job.unanswered = unanswered;
+            run.stop();
         }
-        self.enter(Stage::Over {
-            end: silence(),
-            output: Vec::new(),
-        });
     }
 
+    /// Takes back a run that has not begun.
     fn clear(&mut self) {
-        if let Some(Stage::Proof { run, .. }) = self.stage() {
-            run.interrupt();
+        if let Some(Stage::Work(run)) = self.stage() {
+            run.stop();
         }
-        sudo::forget();
         (self.job, self.question) = (None, None);
     }
 
@@ -426,12 +383,16 @@ impl Engine {
             return json!({});
         };
         let mut view = match &job.stage {
-            Stage::Proof { .. } | Stage::Ask { .. } => json!({"state": "starting"}),
             Stage::Work(run) => {
                 let p = &run.progress;
                 let count = |n: u32| (p.total > 0).then_some(n);
+                let state = match (run.stopping(), run.begun) {
+                    (true, _) => "stopping",
+                    (_, true) => "running",
+                    _ => "starting",
+                };
                 json!({
-                    "state": if run.stopping() { "stopping" } else { "running" },
+                    "state": state,
                     "step": run.step,
                     "phase": p.phase.map(Phase::label),
                     "done": count(p.done),
@@ -511,24 +472,16 @@ impl Engine {
     /// Passes a password on to who asked for it, and asks anew where it is none.
     fn typed(&mut self, text: Option<String>) {
         self.question = None;
-        let stage = match (self.stage(), text) {
-            (Some(Stage::Work(run) | Stage::Proof { run, .. }), text) => {
-                // A terminal that echoes would show it in the output and the log.
-                let text = text.filter(|_| run.refused() || run.hides());
-                run.rejected = text.is_none();
-                if let Some(text) = text {
-                    run.answer(&text);
-                    sudo::wipe(text);
-                }
-                return;
-            }
-            (_, Some(text)) => {
-                sudo::set(text);
-                self.proof(true)
-            }
-            (_, None) => Stage::Ask { rejected: true },
+        let Some(Stage::Work(run)) = self.stage() else {
+            return;
         };
-        self.enter(stage);
+        // A terminal that echoes would show it in the output and the log.
+        let text = text.filter(|_| run.waits || run.hides());
+        run.rejected = text.is_none();
+        if let Some(text) = text {
+            run.answer(&text);
+            sudo::wipe(text);
+        }
     }
 
     fn named(&mut self, run: u32) -> Result<&mut Job, MethodErr> {
@@ -541,9 +494,9 @@ impl Engine {
     /// Interrupts the run, or takes it back where it has not begun.
     pub fn stop(&mut self, run: u32) -> Result<(), MethodErr> {
         match &mut self.named(run)?.stage {
+            Stage::Work(run) if run.waits => self.clear(),
             Stage::Work(run) => run.stop(),
             Stage::Over { .. } => return Err(stale(format!("run {run} is over"))),
-            _ => self.clear(),
         }
         Ok(())
     }
@@ -552,7 +505,7 @@ impl Engine {
     pub fn dismiss(&mut self, run: u32) -> Result<(), MethodErr> {
         match self.named(run)?.stage {
             Stage::Over { .. } => self.job = None,
-            _ => return Err(busy()),
+            Stage::Work(_) => return Err(busy()),
         }
         Ok(())
     }
@@ -561,7 +514,7 @@ impl Engine {
         match self.job.as_ref().map(|j| &j.stage) {
             Some(Stage::Work(run)) => run.tail(LINES),
             Some(Stage::Over { output, .. }) => output.clone(),
-            _ => Vec::new(),
+            None => Vec::new(),
         }
     }
 }
@@ -613,13 +566,12 @@ fn asks(job: &Job) -> Option<Value> {
     let password =
         |text: &str, rejected| json!({"kind": "password", "text": text, "rejected": rejected});
     let run = match &job.stage {
-        Stage::Ask { rejected } => return Some(password(&purpose(job.op, &job.args), *rejected)),
-        Stage::Proof { run, .. } if run.refused() => {
-            return Some(password(&purpose(job.op, &job.args), true));
-        }
         Stage::Work(run) if !run.stopping() => run,
         _ => return None,
     };
+    if run.waits {
+        return Some(password(&purpose(job.op, &job.args), run.rejected));
+    }
     let Some(prompt) = &run.prompt else {
         let line = run.waiting()?.trim();
         return Some(match run.hides() {
@@ -741,42 +693,39 @@ fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::sync::MutexGuard;
     use std::sync::mpsc::{Receiver, sync_channel};
 
     /// An engine out of reach of the system, whose runs are scripts of the tests.
     struct Bench {
         engine: Engine,
         rx: Receiver<Msg>,
-        _alone: MutexGuard<'static, ()>,
     }
 
-    /// With `check` in place of `system validate` while no password is held. Of those held only
-    /// `right` is taken, and `barred` is of a user sudo turns away.
-    fn bench(check: &'static str, script: &'static str) -> Bench {
-        let alone = sudo::alone();
-        sudo::forget();
+    /// With `sudo` before the script of a run that elevates.
+    fn bench(sudo: &'static str, script: &'static str) -> Bench {
         let (tx, rx) = sync_channel(crate::run::QUEUE);
         let launch = Box::new(move |op: Op, _: &[String], sink| {
-            let script = match (op == ops::system::VALIDATE, sudo::get()) {
-                (false, _) => script,
-                (true, None) => check,
-                (true, Some(p)) if p == "right" => "exit 0",
-                (true, Some(p)) if p == "barred" => {
-                    "echo 'foo is not in the sudoers file.'; echo '\"Refused\"' >&3; exit 10"
-                }
-                (true, Some(_)) => "echo '\"Refused\"' >&3; exit 10",
-            };
+            let begun = format!("{sudo}\necho '\"Begun\"' >&3\n{script}");
+            let script = if op.operation.sudo { &begun } else { script };
             Ok(Run::standing_in(op, script, sink))
         });
         Bench {
             engine: Engine::new(tx, Arc::default(), launch, || true),
             rx,
-            _alone: alone,
         }
     }
 
-    const ASKS: &str = "exit 10";
+    /// sudo that needs no password.
+    const OPEN: &str = "";
+
+    /// sudo that takes `right`, refuses any other three times and turns `barred` away.
+    const ASKS: &str = r#"for rejected in false true true ''; do
+            if [ -z "$rejected" ]; then echo 'sudo: 3 incorrect password attempts'; exit 1; fi
+            echo "{\"Password\":{\"rejected\":$rejected}}" >&3
+            read -r word <&4 || exit 1
+            if [ "$word" = right ]; then break; fi
+            if [ "$word" = barred ]; then echo 'foo is not in the sudoers file.'; exit 1; fi
+        done"#;
 
     impl Bench {
         fn begin(&mut self, op: Op, args: &[&str]) -> u32 {
@@ -838,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn a_password_is_asked_until_sudo_takes_it_and_forgotten_after_the_run() {
+    fn a_password_is_asked_until_sudo_takes_it() {
         let mut b = bench(ASKS, "[ -t 0 ] && echo '{\"Found\":\"foo\"}' >&3");
         let run = b.begin(
             ops::packages::REMOVE,
@@ -863,7 +812,6 @@ mod tests {
             let (next, question) = b.asked(last);
             assert_eq!(question["rejected"], true, "{unfit:?}");
             assert_eq!(name(b.engine.password(last).unwrap_err()), "Stale");
-            assert_eq!(sudo::get(), None);
             last = next;
         }
         // Only the last socket counts, and the ones before are read from no more.
@@ -875,7 +823,6 @@ mod tests {
         assert_eq!(before.read(&mut [0]).ok(), Some(0));
         let end = b.ends("done");
         assert_eq!((&end["id"], &end["found"]), (&json!(run), &json!(["foo"])));
-        assert_eq!(sudo::get(), None);
     }
 
     #[test]
@@ -885,7 +832,6 @@ mod tests {
         let (question, _) = b.asked(0);
         b.type_in(question, "barred\n");
         assert_eq!(b.ends("failed")["headline"], "User not in sudoers");
-        assert_eq!(sudo::get(), None);
     }
 
     #[test]
@@ -897,7 +843,7 @@ mod tests {
             until [ -e '{}' ]; do /usr/bin/sleep 0.02; done; echo last; exit 17",
             seen.display()
         );
-        let mut b = bench("exit 0", script.leak());
+        let mut b = bench(OPEN, script.leak());
         let run = b.begin(ops::upgrade::RUN, &["--reviewed"]);
         let view = b.until(|v| v["done"] == 3);
         assert_eq!(
@@ -926,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_run_that_took_long_leaves_time_to_ask_for_its_output() {
-        let mut b = bench("exit 0", "sleep 0.1; echo last");
+        let mut b = bench(OPEN, "sleep 0.1; echo last");
         b.begin(ops::upgrade::RUN, &["--reviewed"]);
         b.engine.heard = Instant::now().checked_sub(IDLE).unwrap();
         b.ends("done");
@@ -935,15 +881,19 @@ mod tests {
     }
 
     #[test]
-    fn a_password_whose_check_cannot_start_is_forgotten() {
-        let mut b = bench(ASKS, "exit 0");
-        b.begin(ops::upgrade::RUN, &["--reviewed"]);
-        let (question, _) = b.asked(0);
-        b.engine.launch = Box::new(|op, _, _| Err(Failure::new(op, "no process")));
-        let socket = b.engine.password(question).unwrap();
-        (&socket).write_all(b"right\n").unwrap();
-        b.ends("failed");
-        assert!(sudo::get().is_none());
+    fn a_run_whose_passwords_were_all_refused_failed() {
+        let mut b = bench(ASKS, "echo ran");
+        b.begin(ops::packages::REMOVE, &["foo"]);
+        let mut last = 0;
+        for rejected in [false, true, true] {
+            let (question, asked) = b.asked(last);
+            assert_eq!(asked["rejected"], rejected);
+            b.type_in(question, "wrong\n");
+            last = question;
+        }
+        assert_eq!(b.ends("failed")["headline"], "Password refused");
+        assert!(!b.engine.output().contains(&"ran".to_string()));
+        assert!(!b.engine.output().join("\n").contains("wrong"));
     }
 
     #[test]
@@ -952,7 +902,7 @@ mod tests {
             printf ':: There are 2 providers available for java:\\n   1) jre  2) jdk\\n\\nEnter a number (default=1): '; read -r b
             printf 'Which one, then? '; read -r c
             echo \"$a $b $c.\"";
-        let mut b = bench("exit 0", script);
+        let mut b = bench(OPEN, script);
         b.begin(ops::packages::INSTALL, &["repo", "foo"]);
         let (first, question) = b.asked(0);
         assert_eq!(
@@ -994,7 +944,7 @@ mod tests {
     #[test]
     fn a_secret_asked_in_words_not_known_takes_the_socket() {
         let mut b = bench(
-            "exit 0",
+            OPEN,
             "read -r -s -p 'Passphrase of the key: ' a; echo; echo ${#a}",
         );
         b.begin(ops::packages::INSTALL, &["aur", "foo"]);
@@ -1023,7 +973,7 @@ mod tests {
                 "text",
             ),
         ] {
-            let mut b = bench("exit 0", script);
+            let mut b = bench(OPEN, script);
             b.begin(ops::packages::REMOVE, &["foo"]);
             let (id, question) = b.asked(0);
             assert_eq!(question["kind"], kind, "{script}");
@@ -1089,7 +1039,7 @@ mod tests {
     fn a_password_never_goes_where_the_terminal_would_show_it() {
         // sudo's own question, while whatever asks leaves the echo on.
         let script = "read -r -p '[sudo] password (system-manager): ' a; echo \"got $a\"";
-        let mut b = bench("exit 0", script);
+        let mut b = bench(OPEN, script);
         let run = b.begin(ops::packages::REMOVE, &["foo"]);
         let (first, question) = b.asked(0);
         assert_eq!(question["kind"], "password");
@@ -1123,7 +1073,7 @@ mod tests {
     #[test]
     fn a_run_tells_what_a_stop_risks() {
         let mut b = bench(
-            "exit 0",
+            OPEN,
             "echo ':: Processing package changes...'; echo up; /usr/bin/sleep 30",
         );
         let run = b.begin(ops::packages::REMOVE, &["foo"]);

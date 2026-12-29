@@ -1,0 +1,20 @@
+# Muted of dark is dark5: the comment colour does not read on the background.
+name: Tokyo Night
+light:
+  background: "#E6E7ED"
+  surface: "#DCDEE3"
+  muted: "#707280"
+  text: "#343B59"
+  accent: "#2959AA"
+  success: "#33635C"
+  warning: "#8F5E15"
+  error: "#8C4351"
+dark:
+  background: "#1A1B26"
+  surface: "#292E42"
+  muted: "#737AA2"
+  text: "#C0CAF5"
+  accent: "#7AA2F7"
+  success: "#9ECE6A"
+  warning: "#E0AF68"
+  error: "#F7768E"

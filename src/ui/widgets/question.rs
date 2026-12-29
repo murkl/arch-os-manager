@@ -152,7 +152,7 @@ impl Question {
 }
 
 /// Why the typed password was not taken.
-pub fn note(empty: bool, rejected: bool) -> Option<&'static str> {
+fn note(empty: bool, rejected: bool) -> Option<&'static str> {
     if empty {
         Some(t("Password required."))
     } else if rejected {
@@ -162,8 +162,7 @@ pub fn note(empty: bool, rejected: bool) -> Option<&'static str> {
     }
 }
 
-/// The password in a card, the same before a run and within one, with what it is for where that
-/// is told. Without a box it is checked.
+/// The password in a card, with what it is for where that is told. Without a box it is checked.
 pub fn password_card(
     area: Rect,
     buf: &mut Buffer,

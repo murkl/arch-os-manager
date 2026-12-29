@@ -1,10 +1,21 @@
+# Light has Nord's Snow Storm as background, the accents darkened until they read on it.
+# Dark has muted and red lightened until they read on the background.
 name: Nord
-colors:
+light:
+  background: "#ECEFF4"
+  surface: "#E5E9F0"
+  muted: "#7B88A1"
+  text: "#2E3440"
+  accent: "#4E6F97"
+  success: "#4C7A3D"
+  warning: "#9A6B00"
+  error: "#A3434D"
+dark:
   background: "#2E3440"
   surface: "#3B4252"
-  muted: "#616E88"
+  muted: "#7C88A1"
   text: "#D8DEE9"
   accent: "#88C0D0"
   success: "#A3BE8C"
   warning: "#EBCB8B"
-  error: "#BF616A"
+  error: "#C56F77"

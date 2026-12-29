@@ -35,6 +35,9 @@ fn the_repair_removes_only_a_lock_nobody_holds() {
             &*format!("cmd\tsudo find /proc/*/fd -maxdepth 1 -lname {dir}/var/db.lck -print -quit"),
             "step\tlock",
             &*format!("cmd\tsudo rm -f -- {dir}/var/db.lck"),
+            "cmd\tpacman-conf LogFile",
+            "cmd\tpacman-conf RootDir",
+            "cmd\tpacman-conf DBPath",
             "step\tkeyring",
             "cmd\tsudo pacman -Sy --needed archlinux-keyring",
             "step\tupgrade",
@@ -48,6 +51,9 @@ fn the_repair_removes_only_a_lock_nobody_holds() {
             "pacman-conf DBPath",
             &*format!("sudo find /proc/*/fd -maxdepth 1 -lname {dir}/var/db.lck -print -quit"),
             &*format!("sudo rm -f -- {dir}/var/db.lck"),
+            "pacman-conf LogFile",
+            "pacman-conf RootDir",
+            "pacman-conf DBPath",
             "sudo pacman -Sy --needed archlinux-keyring",
             "sudo pacman -Su"
         ]
@@ -61,7 +67,7 @@ fn the_repair_removes_only_a_lock_nobody_holds() {
         format!("cmd\t{removed}"),
     ];
     assert_eq!(stale.events[..4], before);
-    assert_eq!(stale.events[4..], upgrade);
+    assert_eq!(stale.events[7..], upgrade);
     assert_eq!(stale.calls[2..4], [held.clone(), removed]);
 
     let holder = r#"if [ "$1" = find ]; then echo /proc/1/fd/7; exit 1; fi"#;
@@ -79,6 +85,9 @@ fn the_repair_removes_only_a_lock_nobody_holds() {
         free.events,
         [
             "cmd\tpacman-conf DBPath",
+            "cmd\tpacman-conf LogFile",
+            "cmd\tpacman-conf RootDir",
+            "cmd\tpacman-conf DBPath",
             "step\tkeyring",
             "cmd\tsudo pacman -Sy --needed archlinux-keyring",
             "step\tupgrade",
@@ -90,11 +99,14 @@ fn the_repair_removes_only_a_lock_nobody_holds() {
         [
             "systemd-inhibit --list",
             "pacman-conf DBPath",
+            "pacman-conf LogFile",
+            "pacman-conf RootDir",
+            "pacman-conf DBPath",
             "sudo pacman -Sy --needed archlinux-keyring",
             "sudo pacman -Su"
         ]
     );
-    assert_eq!(free.events[1..], upgrade);
+    assert_eq!(free.events[4..], upgrade);
 
     sandbox.stand_in("sudo", "exit 6");
     let failed = sandbox.op("repair run", &[]);
@@ -102,6 +114,9 @@ fn the_repair_removes_only_a_lock_nobody_holds() {
     assert_eq!(
         failed.calls,
         [
+            "pacman-conf DBPath",
+            "pacman-conf LogFile",
+            "pacman-conf RootDir",
             "pacman-conf DBPath",
             "sudo pacman -Sy --needed archlinux-keyring"
         ]
@@ -303,28 +318,51 @@ fn packages_are_reinstalled_only_on_a_system_up_to_date() {
 }
 
 #[test]
-fn the_kernel_comes_with_every_pending_update() {
-    let sandbox = Sandbox::new("repair-kernel");
+fn a_stopped_update_is_taken_again_with_all_its_packages() {
+    let sandbox = Sandbox::new("repair-stopped");
     sandbox.stand_in("sudo", "exit 0");
-    sandbox.kernel(&[]);
-    sandbox.stand_in("pacman", "printf '%s\\n' bash linux");
-    let repaired = sandbox.op("repair kernel", &[]);
-    assert_eq!(repaired.code, Some(0));
-    assert!(repaired.calls.contains(&"sudo pacman -Syu -- linux".into()));
-    // One from elsewhere is not theirs to reinstall.
-    sandbox.stand_in("pacman", "echo bash");
-    let foreign = sandbox.op("repair kernel", &[]);
-    assert_eq!(foreign.code, Some(14));
-    assert!(!foreign.calls.iter().any(|call| call.starts_with("sudo")));
-}
+    sandbox.stand_in("pacman", r"printf '%s\n' bash linux tree vim");
+    sandbox.file("db/local/bash-5-1/desc", "%NAME%\nbash\n");
+    let changes = [
+        "transaction started",
+        "upgraded linux (6-1 -> 7-1)",
+        "installed tree (2-1)",
+    ];
+    let finished = |changes: &[&str]| {
+        sandbox.logged(changes);
+        let finished = sandbox.op("repair run", &[]);
+        let own = |call: &String| call.starts_with("sudo");
+        let calls: Vec<String> = finished.calls.into_iter().filter(own).collect();
+        (finished.code, finished.out, calls)
+    };
+    let keyring = "sudo pacman -Sy --needed archlinux-keyring";
+    let (code, _, calls) = finished(&changes);
+    assert_eq!(code, Some(0));
+    assert_eq!(calls, [keyring, "sudo pacman -Su linux tree"]);
 
-#[test]
-fn the_kernels_are_those_of_the_root_wherever_it_runs() {
-    let mut sandbox = Sandbox::new("repair-kernel-root");
-    sandbox.file("usr/lib/modules/7/pkgbase", "linux-elsewhere\n");
-    sandbox.stand_in("pacman-conf", "echo /");
-    sandbox.stand_in("pacman", "echo linux-elsewhere");
-    sandbox.stand_in("sudo", "exit 0");
-    sandbox.cwd = Some(sandbox.dir.clone());
-    assert_eq!(sandbox.op("repair kernel", &[]).code, Some(14));
+    // One from elsewhere is left to the person, after all the others.
+    let elsewhere = [&changes[..], &["upgraded yay (1-1 -> 2-1)"]].concat();
+    let (code, out, calls) = finished(&elsewhere);
+    assert_eq!((code, &*out), (Some(14), "yay\n"));
+    assert_eq!(calls, [keyring, "sudo pacman -Su linux tree"]);
+
+    // The one it was killed at comes first, in the version whose files are there already.
+    let entry = sandbox.dir.join("db/local/vim-9.2-1").display().to_string();
+    sandbox.file("db/local/vim-9.2-1/mtree", "");
+    let (code, _, calls) = finished(&changes);
+    assert_eq!(code, Some(0));
+    let expected = [
+        &*format!("sudo touch {entry}/desc {entry}/files"),
+        "sudo pacman -S --overwrite * -- vim",
+        keyring,
+        "sudo pacman -Su linux tree vim",
+    ];
+    assert_eq!(calls, expected);
+    // Nothing else comes in between where that fails.
+    sandbox.stand_in("sudo", r#"if [ "$2" = -S ]; then exit 1; fi"#);
+    let (code, _, calls) = finished(&changes);
+    assert_eq!(
+        (code, &calls[..]),
+        (Some(1), &expected.map(String::from)[..2])
+    );
 }

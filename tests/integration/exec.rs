@@ -84,45 +84,70 @@ fn an_interrupt_during_pacman_ends_the_update_after_it() {
     assert_eq!(stopped.code, None);
 }
 
+/// sudo that asks as it is told, takes `right` and refuses anything else in words of its own.
+const ASKS: &str = r#"prompt="${2#--prompt=}"
+[ "$1" = --stdin ] || exit 0
+while printf %s "$prompt" && read -r word; do
+    if [ "$word" = right ]; then exit 0; fi
+    echo Wrong, again.
+done
+exit 1"#;
+
 #[test]
-fn an_interrupt_leaves_the_renewal_of_the_time_stamp_running() {
-    let mut renewal = std::process::Command::new(env!("CARGO_BIN_EXE_system-manager"))
-        .args(["sudo-renew", &std::process::id().to_string()])
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = rustix::process::Pid::from_child(&renewal);
-    // Its start takes a moment, in which either would end it.
-    wait_until("both signals ignored", || {
-        let status = std::fs::read_to_string(format!("/proc/{}/status", renewal.id())).unwrap();
-        let ignored = status.lines().find_map(|l| l.strip_prefix("SigIgn:"));
-        let ignored = u64::from_str_radix(ignored.unwrap().trim(), 16).unwrap();
-        [libc::SIGINT, libc::SIGQUIT]
-            .iter()
-            .all(|signal| ignored & (1 << (signal - 1)) != 0)
-    });
-    for signal in [rustix::process::Signal::INT, rustix::process::Signal::QUIT] {
-        rustix::process::kill_process(pid, signal).unwrap();
-    }
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    let ended = renewal.try_wait().unwrap();
-    let _ = renewal.kill();
-    renewal.wait().unwrap();
-    assert_eq!(ended, None);
+fn sudo_asks_the_page_until_it_took_a_password() {
+    let sandbox = Sandbox::new("password-asked");
+    sandbox.stand_in("sudo", ASKS);
+    let env = [RUN, &[("password", "on")]].concat();
+    let taken = sandbox.op_given("mirrors rank", &env, "wrong\nright\n");
+    let started = "cmd\tsudo systemctl start reflector.service";
+    let events = ["password", "password\tagain", "begun", started];
+    assert_eq!(taken.events[..4], events);
+    assert_eq!((&*taken.out, &*taken.err), ("", "Wrong, again.\n"));
+    assert_eq!(taken.calls[..2], [ELEVATED, "systemd-inhibit --list"]);
+
+    // Without another one sudo gives up, and nothing begins.
+    let refused = sandbox.op_given("mirrors rank", &env, "wrong\n");
+    assert_eq!((refused.code, &*refused.err), (Some(1), "Wrong, again.\n"));
+    assert_eq!(refused.events, events[..2]);
+    assert_eq!(refused.calls, [ELEVATED]);
+}
+
+#[test]
+fn the_time_stamp_of_sudo_is_renewed_while_a_run_goes_on() {
+    let sandbox = Sandbox::new("renewed");
+    // Each program waits for one more renewal. The first is refused, and the next comes only as
+    // the program after it got through.
+    let renewed = r#"calls="${0%/bin/*}/calls"
+    count() { /usr/bin/grep -c "renewed by $PPID" "$calls"; }
+    case "$1" in
+        --non-interactive) echo "renewed by $PPID" >>"$calls"; [ "$(count)" != 1 ]; exit ;;
+        pacman) before="$(count)"
+        for _ in {1..900}; do
+            if [ "$(count)" != "$before" ]; then exit 0; fi
+            /usr/bin/sleep 0.05
+        done; exit 1 ;;
+    esac"#;
+    sandbox.configured().stand_in("sudo", renewed);
+    std::fs::create_dir(sandbox.dir.join("db")).unwrap();
+    let env = [RUN, &[("password", "on")]].concat();
+    let ran = sandbox.op("repair run", &env);
+    let renewals = |call: &&String| *call == "sudo --non-interactive --validate";
+    assert_eq!(ran.calls.iter().filter(renewals).count(), 2, "{ran:?}");
+    assert_eq!(ran.code, Some(0), "{ran:?}");
 }
 
 #[test]
 fn the_password_reaches_only_what_takes_it() {
     let sandbox = Sandbox::new("password-channels");
     let held = r#"if [ "$1" = --list ]; then exit 0; fi
-for fd in 3 4 5; do
+for fd in 3 4; do
     if [ -e "/proc/$$/fd/$fd" ]; then echo "holds fd $fd" >>"${0%/bin/*}/calls"; fi
 done
 echo looked >>"${0%/bin/*}/calls""#;
     sandbox.stand_in("systemd-inhibit", held);
     sandbox.stand_in("sudo", LOOKED);
     let env = [RUN, &[("password", "on")]].concat();
-    let ran = sandbox.op_given("system validate", &env, "secret\n");
+    let ran = sandbox.op_given("services system start foo.service", &env, "secret\n");
     assert_eq!(ran.code, Some(0));
     assert!(ran.calls.iter().any(|call| call == "looked"));
     let held: Vec<_> = ran
@@ -221,7 +246,7 @@ if [ "$group" = $$ ]; then echo apart >>"${0%/bin/*}/calls"; fi
 echo looked >>"${0%/bin/*}/calls""#;
     sandbox.stand_in("systemd-inhibit", group);
     sandbox.stand_in("sudo", LOOKED);
-    let ran = sandbox.op("system validate", RUN);
+    let ran = sandbox.op("mirrors rank", RUN);
     assert!(ran.calls.iter().any(|call| call == "looked"));
     assert!(ran.calls.iter().any(|call| call == "apart"));
     let quiet = "systemd-inhibit --no-ask-password ";
@@ -229,7 +254,8 @@ echo looked >>"${0%/bin/*}/calls""#;
 }
 
 /// Waits for the inhibitor, for which nobody else waits, to have looked.
-const LOOKED: &str = r#"for _ in {1..400}; do
+const LOOKED: &str = r#"if [ "$1" = --stdin ]; then exit 0; fi
+for _ in {1..400}; do
     if /usr/bin/grep -qx looked "${0%/bin/*}/calls"; then exit 0; fi
     /usr/bin/sleep 0.05
 done"#;
@@ -260,9 +286,7 @@ fn a_word_no_page_passes_is_refused_before_anything_runs() {
         "services log all a.service",
         "services system mask a.service",
         "cleanup run everything",
-        "desktop apply /bin/sm yes off off",
-        "desktop apply /bin/sm on monthly off",
-        "desktop apply /bin/sm on off maybe",
+        "desktop timer hourly",
     ] {
         let refused = sandbox.op(op, &[]);
         assert_eq!((refused.code, &*refused.out), (Some(1), ""), "{op}");

@@ -1,0 +1,21 @@
+# Light has blue, green, yellow and muted darkened, as Solarized's own are too light on base3.
+# Dark has blue and muted lightened until they read on base03.
+name: Solarized
+light:
+  background: "#FDF6E3"
+  surface: "#EEE8D5"
+  muted: "#829292"
+  text: "#586E75"
+  accent: "#2076B3"
+  success: "#7A8C00"
+  warning: "#A67C00"
+  error: "#DC322F"
+dark:
+  background: "#002B36"
+  surface: "#073642"
+  muted: "#657F87"
+  text: "#93A1A1"
+  accent: "#2F93D9"
+  success: "#859900"
+  warning: "#B58900"
+  error: "#DC322F"

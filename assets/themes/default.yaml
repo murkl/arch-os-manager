@@ -1,0 +1,20 @@
+# GNOME's libadwaita palettes.
+name: Default
+light:
+  background: "#FAFAFB"
+  surface: "#EBEBED"
+  muted: "#77767B"
+  text: "#323237"
+  accent: "#0461BE"
+  success: "#007C3D"
+  warning: "#905400"
+  error: "#C30000"
+dark:
+  background: "#222226"
+  surface: "#2E2E32"
+  muted: "#9C9C9D"
+  text: "#FFFFFF"
+  accent: "#81D0FF"
+  success: "#78E9AB"
+  warning: "#FFC252"
+  error: "#FF938C"

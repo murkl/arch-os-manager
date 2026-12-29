@@ -33,7 +33,7 @@
 - Next steps after every run
 - Terminal, console or own window
 - Compact or verbose output
-- [Themes](REFERENCE.md#themes): automatic, light, dark, Catppuccin, Gruvbox, Nord, Dracula or custom
+- [Themes](REFERENCE.md#themes): Catppuccin, Dracula, Gruvbox, Nord, Solarized and more, or custom, in light, dark or automatic
 - Several languages, translated on [Weblate](https://hosted.weblate.org/engage/arch-os/)
 
 [Optional packages](REFERENCE.md#optional-packages) add features, installed under **Settings › Optional packages**.
@@ -54,7 +54,7 @@ Start it:
 system-manager
 ```
 
-The first start adds **System Manager** to the app menu. From there it opens in a window.
+**System Manager** in the app menu opens it in a window.
 
 <p align="center"><img src="assets/home.png" width="100%" alt="The main menu: CPU, RAM and disk in use, then every task with its state"><br><sub><b>Main menu</b> · system state and tasks</sub></p>
 

@@ -20,6 +20,8 @@ pub enum Lead {
     Icon(&'static str, Tone),
     /// A state: a filled dot in its tone, a ring when muted.
     Dot(Tone),
+    /// Whether something is there: a check, else a ring.
+    Check(bool),
     /// An item of running text.
     Bullet,
     /// A marked row.
@@ -32,7 +34,7 @@ impl Lead {
         match self {
             Lead::None => false,
             Lead::Icon(..) => s.glyphs.icons,
-            Lead::Dot(_) | Lead::Bullet | Lead::Mark => true,
+            Lead::Dot(_) | Lead::Check(_) | Lead::Bullet | Lead::Mark => true,
         }
     }
 }
@@ -51,6 +53,10 @@ pub struct Row<I> {
     pub heading: bool,
     /// Lines under the label, wrapped where it starts. The cursor steps over them with the row.
     pub note: String,
+    /// Below the list while the row has the cursor.
+    pub about: String,
+    /// What the filter finds the row by, besides what it shows.
+    pub found_by: String,
 }
 
 impl<I> Row<I> {
@@ -78,6 +84,8 @@ impl<I> Row<I> {
             dim: false,
             heading: false,
             note: String::new(),
+            about: String::new(),
+            found_by: String::new(),
         }
     }
 
@@ -97,6 +105,12 @@ impl<I> Row<I> {
         self
     }
 
+    /// Whether it is there, by its lead alone.
+    pub fn check(mut self, there: bool) -> Row<I> {
+        self.lead = Lead::Check(there);
+        self
+    }
+
     pub fn dim(mut self, dim: bool) -> Row<I> {
         self.dim = dim;
         self
@@ -104,6 +118,16 @@ impl<I> Row<I> {
 
     pub fn note(mut self, note: impl Into<String>) -> Row<I> {
         self.note = note.into();
+        self
+    }
+
+    pub fn about(mut self, about: impl Into<String>) -> Row<I> {
+        self.about = about.into();
+        self
+    }
+
+    pub fn found_by(mut self, names: impl Into<String>) -> Row<I> {
+        self.found_by = names.into();
         self
     }
 }
@@ -134,6 +158,8 @@ pub fn draw_row(
         Lead::Icon(icon, tone) => (icon, tone),
         Lead::Dot(Tone::Muted) => (s.glyphs.ring, Tone::Muted),
         Lead::Dot(tone) => (s.glyphs.dot, tone),
+        Lead::Check(true) => (s.glyphs.mark, Tone::Ok),
+        Lead::Check(false) => (s.glyphs.ring, Tone::Muted),
         Lead::Bullet => (s.glyphs.bullet, Tone::Accent),
         Lead::Mark => (s.glyphs.mark, Tone::Accent),
     };
@@ -441,7 +467,7 @@ impl<I: Clone + Ord> List<I> {
             return false;
         };
         query.is_empty()
-            || [&r.label, &r.detail, &r.note]
+            || [&r.label, &r.detail, &r.note, &r.found_by]
                 .iter()
                 .any(|text| text.to_lowercase().contains(query))
     }
@@ -526,6 +552,17 @@ impl<I: Clone + Ord> List<I> {
     /// Returns the rows it drew on.
     pub fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &Ctx) -> u16 {
         let s = &ctx.style;
+        // The longest text about a row keeps its place, so the list stays as the cursor moves.
+        let about = |row: &Row<I>| match row.about.is_empty() {
+            true => Vec::new(),
+            false => wrap(&row.about, area.width.into()),
+        };
+        let foot = self.rows.iter().map(|row| about(row).len()).max();
+        // It gives way where no row would be left.
+        let foot = foot.filter(|&n| n > 0 && n + 1 < area.height.into());
+        let foot = foot.map_or(0, |lines| lines as u16 + 1);
+        let (whole, mut area) = (area, area);
+        area.height -= foot;
         let mut y = area.y;
         if let Some(filter) = &self.filter {
             filter.draw(buf, area.x, y, area.width, ctx);
@@ -683,6 +720,11 @@ impl<I: Clone + Ord> List<I> {
                     Cell::new().bg(s.selection),
                 );
             }
+        }
+        let said = self.selected().map(about).unwrap_or_default();
+        let top = whole.bottom().saturating_sub(said.len() as u16);
+        for (ly, line) in (top..whole.bottom()).zip(&said).filter(|_| foot > 0) {
+            put(buf, area.x, ly, line, area.width, s.tone(Tone::Normal));
         }
         y - area.y + lines.len().saturating_sub(self.offset).min(height) as u16
     }

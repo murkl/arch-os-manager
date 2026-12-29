@@ -47,6 +47,10 @@ impl Input {
             Key::Char(c) if !c.is_control() => {
                 if self.masked {
                     sudo::guard();
+                    if self.text.is_empty() {
+                        // Grown later, the text would leave copies of itself behind.
+                        self.text.reserve(1024);
+                    }
                 }
                 let byte = self.byte(at);
                 self.text.insert(byte, c);

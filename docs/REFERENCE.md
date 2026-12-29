@@ -8,8 +8,8 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 |---|---|
 | `system-manager` | Opens the interface in the terminal, else in a window |
 | `system-manager --window` | Opens the interface in a window, also `-w` |
-| `system-manager <page>` | Opens `upgrade`, `kernel`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
-| `system-manager init` | Sets up the menu entry, the update notification and the update indicator |
+| `system-manager <page>` | Opens `upgrade`, `finish`, `news`, `packages`, `services`, `log`, `cleanup`, `pacnew`, `mirrors`, `firmware`, `repair`, `settings` or `features` |
+| `system-manager init` | Sets up the update notification and the update indicator |
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
 | `system-manager connector` | Serves other programs on the session bus, which starts it by itself |
@@ -54,7 +54,8 @@ A session has one window. A second start calls for attention in the open one and
 | No answer within 3 s | A second window opens, the first has the session again once that is closed |
 | No session bus, or `SM_HOME` set | Every start has a window of its own |
 | Text size of the desktop changed, such as **Large Text** in GNOME | Text follows at once, unless **Settings › Text size** names another |
-| Light, dark or accent of the desktop changed | Colours follow at once, as far as **Settings › Theme** takes them from the desktop |
+| Light or dark of the desktop changed | Colours follow at once, unless **Settings › Mode** names one |
+| Accent of the desktop changed | Follows at once in the theme **Default** |
 
 Packages another program changed are read anew within a few seconds.
 
@@ -87,7 +88,7 @@ Any other prompt opens the details. `output: verbose` shows runs in the terminal
 
 | Case | Behaviour |
 |---|---|
-| Shutdown, sleep or logout during a run with sudo | Held off, except over SSH. The desktop may offer to log out anyway. Without the menu entry of the settings GNOME does not warn |
+| Shutdown, sleep or logout during a run with sudo | Held off, except over SSH. The desktop may offer to log out anyway |
 | Stop while packages are installed or removed | Asks with a warning, as the system may not start afterwards |
 | Lid closed | Suspends as `LidSwitchIgnoreInhibited` of logind says, by default also during a run |
 | Window or terminal closed | The run goes on, a later question only the person can answer stops it, within a minute at most |
@@ -103,23 +104,26 @@ A run ends with its outcome and what may follow, each with its reason.
 
 | Offer | When |
 |---|---|
-| Reinstall kernel | A stopped update left no kernel in `/boot`. Installs it anew with every pending update. Read from the log of pacman, with mkinitcpio only |
-| Restart | A new kernel waits, unless it is missing |
+| Finish update | An update was interrupted, by the log and the database of pacman. After its last package, only a missing default image of mkinitcpio counts. Runs **[➜ Package management](#repair)** |
+| Restart | A new kernel waits, unless an update is unfinished |
 | Config updates | `.pacnew` or `.pacsave` files are open |
 | Services | A service failed |
 | Clean up | Marked unneeded packages or 1 GiB in marked parts |
-| Update | Updates are pending |
+| Update | Updates are pending, not after an older version, which it would replace |
 
 ## Password
 
-Asked once per session before the first elevated run and checked with `sudo --validate`. It stays in memory and reaches `sudo --stdin` through a socket.
+sudo asks once per run, before anything begins. The password goes straight to `sudo --stdin` through a socket and is not kept.
 
 | Case | Behaviour |
 |---|---|
-| `NOPASSWD` | Not asked |
-| Wrong password | Asked again, one failed attempt for `pam_faillock` |
-| Account locked by `pam_faillock` | Run refused |
-| AUR helper | Not asked, sudo's time stamp is renewed during the run |
+| `NOPASSWD` | Not asked, unless another rule of the user needs the password, as `verifypw` of sudoers says |
+| Wrong password | sudo asks again up to its limit, three by default, then the run fails |
+| Account locked by `pam_faillock` | Refused like a wrong password, sudo names the lock only with `!pam_silent` in sudoers |
+| No password within 5 minutes, `passwd_timeout` in sudoers | The run fails, one failed attempt for `pam_faillock` |
+| `esc` at the question | Nothing begins, no failed attempt |
+| Long run, AUR helper | Not asked again, sudo's time stamp is renewed until the run ends |
+| Time stamp over all the same, such as after sleep | sudo asks once more, the run goes on |
 
 ## Update
 
@@ -145,7 +149,7 @@ An update runs the repositories, the AUR, then Flatpak.
 
 ## Config Updates
 
-**Merge** opens the diff tool and takes what is saved on the left. `DIFFTOOL` names another program for it and goes before the setting, such as `DIFFTOOL=dplex system-manager pacnew`. A program not found is ignored. The value is a name or a path without arguments, a script holds those. The program gets the current and the new file, saves into the first and ends with 0. `meld`, `kdiff3` and `vim` keep their own arguments.
+**Merge** opens the diff tool and takes what is saved on the left. `DIFFPROG` names another program for it as for pacdiff and goes before the setting, such as `DIFFPROG='vim -d' system-manager pacnew`. A program not found is ignored. It gets the new and the current file after its own arguments, saves into the current one and ends with 0.
 
 | File | Behaviour |
 |---|---|
@@ -163,7 +167,7 @@ An entry that cannot be undone asks first.
 
 | Entry | Does |
 |---|---|
-| **Package management** | Removes a stale database lock, updates `archlinux-keyring`, then the system |
+| **Package management** | Removes a stale database lock, updates `archlinux-keyring`, then the system, with all packages of an interrupted update again. Those not in the repositories are only listed |
 | **Keyring** | Recreates the keyring from the keyring packages. Keys imported by hand are lost |
 | **Package files** | Checks every package for missing or altered files, **Reinstall** reinstalls them. Configuration stays, AUR packages are only listed |
 
@@ -173,28 +177,30 @@ An entry that cannot be undone asks first.
 
 | Part | Removes | Default |
 |---|---|---|
-| `orphans` | Unneeded dependencies | marked |
+| `orphans` | Dependencies no package needs any more, with what only they need | marked |
 | `cache` | Package files beyond 3 versions and of removed packages | marked |
 | `aur` | paru and yay build folders of removed packages | marked |
 | `flatpak` | Unused runtimes | marked |
 | `docker` | Unused images and the build cache, while Docker runs | unmarked |
 | `podman` | Unused images of the user | unmarked |
 
+**Keep** on the page of a package leaves it out of `orphans`. **Stop keeping** removes nothing, the package then goes with those that need it.
+
 Containers and volumes stay. `? MiB` marks a size known only on removal.
 
 ## Optional Packages
 
-**Settings › Optional packages** installs and removes them, each only where the system fits.
+**Settings › Optional packages** lists what they add, and installs and removes them, each only where the system fits. One package of a row is enough.
 
-| Package | Adds |
-|---|---|
-| `paru`, `yay` | Builds and updates packages from the AUR |
-| `reflector` | Ranks the mirrors by speed, country of the time zone |
-| `flatpak` | Updates and cleans up Flatpak apps |
-| `fwupd` | Updates the firmware |
-| `gnome-arch-update` | Shows pending updates in the top bar |
-| `libnotify` | Shows desktop notifications about new updates, questions and failed runs |
-| `meld`, `kdiff3`, `vim` | Merges configuration updates |
+| Feature | Packages | Adds |
+|---|---|---|
+| AUR | `paru`, `yay` | Builds and updates packages from the AUR |
+| Flatpak | `flatpak` | Updates and cleans up Flatpak apps |
+| Firmware | `fwupd` | Updates the firmware |
+| Mirrors | `reflector` | Ranks the mirrors by speed, country of the time zone |
+| Config updates | `meld`, `kdiff3`, `vim` | Merges configuration updates |
+| Notifications | `libnotify` | Shows desktop notifications about new updates, questions and failed runs |
+| GNOME extension | `gnome-arch-update` | Arch Linux Updates Indicator, shows updates in the top bar |
 
 ## Settings
 
@@ -203,7 +209,8 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | Key | Values | Default |
 |---|---|---|
 | `language` | a language code such as `de` | from `LC_ALL`, `LC_MESSAGES`, `LANG` |
-| `theme` | `auto`, `light`, `dark` or a theme id, not on the Linux console | `auto` |
+| `mode` | `auto`, `light`, `dark`, not on the Linux console | `auto` |
+| `theme` | a theme id, not on the Linux console | `default` |
 | `text-size` | `auto`, `small`, `medium`, `large`, only in the window | `auto` |
 | `usage` | `true`, `false` | `true` |
 | `status` | `all`, `important`, `none` | `all` |
@@ -211,14 +218,13 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `aur-review` | `true`, `false` | `true` |
 | `diff-tool` | `meld`, `kdiff3`, `vim` | first that works |
 | `output` | `compact`, `verbose` | `compact` |
-| `app-menu` | `true`, `false` | `true` |
 | `notify` | `hourly`, `daily`, `weekly`, `off` | `hourly` |
 | `flatpak` | `true`, `false` | `true` |
 | `connector` | `true`, `false` | `false` |
 | `cleanup` | a part with `true` or `false` | `orphans`, `cache`, `aur`, `flatpak` |
 | `hidden-log` | hidden system log messages | none |
 
-An unparsable file is ignored and named under **Settings › About**. Every start and `init` set up the menu entry and the notification.
+An unparsable file is ignored and named under **Settings › About**. A start or `init` switches the timer of the notification with `systemctl --user` where `notify` changed. A timer switched by hand stays as it is.
 
 | Case | Behaviour |
 |---|---|
@@ -231,21 +237,30 @@ An unparsable file is ignored and named under **Settings › About**. Every star
 
 ## Themes
 
-`auto` takes light, dark and the accent from the desktop and follows each change. `light` and `dark` take only the accent. Over SSH, or without the settings portal of the desktop, `auto` is dark and the accent GNOME's blue. The other built-in themes are the files in [`assets/themes/`](../assets/themes). Text and accent meet WCAG AA on their background.
+Every theme has light and dark colours, **Settings › Mode** picks which. `auto` follows the desktop, and is dark over SSH or without the settings portal of the desktop. The theme `default` has GNOME's colours and takes the accent from the desktop, else GNOME's blue. The built-in themes are the files in [`assets/themes/`](../assets/themes). Text and accent meet WCAG AA on their background.
 
-The file `~/.arch-os/themes/<id>.yaml` adds a theme or replaces the built-in one of its id, except `auto`, `light` and `dark`.
+The file `~/.arch-os/themes/<id>.yaml` adds a theme or replaces the built-in one of its id, except `default`. A file with only `light` or only `dark` shows it in every mode.
 
 ```yaml
 name: Nord
-colors:
+light:
+  background: "#ECEFF4"
+  surface: "#E5E9F0"
+  muted: "#7B88A1"
+  text: "#2E3440"
+  accent: "#4E6F97"
+  success: "#4C7A3D"
+  warning: "#9A6B00"
+  error: "#A3434D"
+dark:
   background: "#2E3440"
   surface: "#3B4252"
-  muted: "#616E88"
+  muted: "#7C88A1"
   text: "#D8DEE9"
   accent: "#88C0D0"
   success: "#A3BE8C"
   warning: "#EBCB8B"
-  error: "#BF616A"
+  error: "#C56F77"
 ```
 
 | Slot | Used for |
@@ -283,7 +298,7 @@ Texts come in the language of the settings. A record is `a{sv}` without the keys
 | `Start(s operation, as arguments) → u` | Starts a run and returns its number |
 | `Answer(u question, s text)` | Answers a question |
 | `Password(u question) → h` | Returns a socket for the password |
-| `Stop(u run)` | Stops a run, as `ctrl+c` does. One that has not begun goes away, and `Run` is empty |
+| `Stop(u run)` | Stops a run, as `ctrl+c` does. One whose first password question is open goes away, and `Run` is empty |
 | `Output() → as` | Returns the last 300 lines of the run |
 | `Dismiss(u run)` | Puts away a run that ended |
 
@@ -306,7 +321,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `failed` | Sources that could not be asked: `aur`, `flatpak` |
 | `running` | Area of a run going on, also of the interface |
 | `review` | Whether AUR packages need a review |
-| `notices` | Records of `page`, which is `reboot` where the system needs one and `kernel` where a stopped update left none, `title`, `text`, `level`: `info`, `warning`, `error` |
+| `notices` | Records of `page`, which is `reboot` where the system needs one and `finish` where an update was interrupted, `title`, `text`, `level`: `info`, `warning`, `error` |
 | `unknown` | Record of what could not be read, each operation with its headline, then the explanation on the next line |
 
 | Key of `Operations` | Holds |
@@ -326,7 +341,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `question` | Open question |
 | `headline`, `explanation` | Why it stopped or failed, or what an update left out |
 | `page` | Page of the interface that fixes the failure |
-| `found` | Packages `repair files` found, for `repair reinstall` |
+| `found` | Packages `repair files` found, for `repair reinstall`, or the one of `packages downgrade` where the next update replaces it |
 
 | Key of `question` | Holds |
 |---|---|
@@ -336,7 +351,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `default` | Preselected answer, with `confirm` and `choice` |
 | `options` | Records with `value` and `label`, with `choice` |
 
-`confirm` takes `y` or `n`, `choice` a `value` or the default, `text` one line or nothing for the default of the program that asks. A question left open for 10 minutes ends the run as `failed`.
+`confirm` takes `y` or `n`, `choice` a `value` or the default, `text` one line or nothing for the default of the program that asks. A question left open for 10 minutes ends the run as `failed`, the password after the 5 minutes sudo waits.
 
 ### Password
 
@@ -344,14 +359,15 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 2. Ask the person, then call `Password` with its number
 3. Write the password and a line feed to the socket within 10 s and close it
 
-A refused password comes back as a new question with `rejected`. The service forgets it with the end of the run.
+A refused password comes back as a new question with `rejected`, after the last attempt sudo allows the run ends as `failed`. Every run asks anew, the service passes the password on and keeps nothing.
 
 ### Reading
 
 | Operation | Arguments | Answer |
 |---|---|---|
 | `cleanup plan` | parts of **[➜ Clean-Up](#clean-up)**, none for all | `orphans`, `cache`, `aur` as records of `name`, `bytes`, and `docker`, `podman` with `state`: `ready`, `stopped`, `denied`, `failed`. `ready` has `unused` and `bytes`. A part not named stays empty |
-| `features probe` | packages, none for all | `packages` as records of `name`, `state` (`ok`, `missing`, `broken` after a failed test start, which not every package gets), `version`, and `facts`, of `desktop`, `gnome`, `wayland` those that hold |
+| `features probe` | packages, none for all | `packages` as records of `name`, `state` (`ok`, `missing`, `broken` after a failed test start, which not every package gets), `version`, and `facts`, of `desktop`, `gnome` those that hold |
+| `features removal` | name | Every package `features remove` takes, first the one installed for the name, fails where pacman refuses |
 | `firmware list` | | Records of `device`, `current`, `new`, `summary` |
 | `mirrors list` | | `changed` in seconds, `timer` for a weekly ranking, `servers` by host name |
 | `mirrors read` | | The mirror list as text |
@@ -361,6 +377,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `packages versions` | name | `versions` as records of `version`, `location`, `cached`, and `unreachable` for the archive |
 | `packages aur-search` | words as one argument | Records of `name`, `version`, `description`, `package_base` and other fields of the AUR |
 | `packages aur-info` | names | As `packages aur-search`, with dependencies |
+| `packages removal` | packages | Every package `packages remove` takes, those named first, fails where pacman refuses |
 | `packages unmet` | dependencies | Those neither installed nor in a repository |
 | `packages pkgbuild` | package base | `commit`, and `files` as records of `name`, `text`, `utf8`. A binary file has no `text`. Mark invisible and look-alike characters before showing it |
 | `pacnew list` | | Paths of `.pacnew` and `.pacsave` files |
@@ -368,7 +385,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `services list` | `system` or `user` | Records of `unit`, `description`, `active`, `enabled`, `session`, `user`. The desktop session ends without a unit of `session` |
 | `services log` | `system` or `user`, unit | Last 30 records of `time` in microseconds, `ident`, `message` |
 | `system errors` | | As `services log`, the last 500 |
-| `system state` | | `hostname`, `kernel`, `booted` in seconds, `pacman`, `desktop`, `session`, `reboot`, `kernel_missing` |
+| `system state` | | `hostname`, `kernel`, `booted` in seconds, `pacman`, `desktop`, `session`, `reboot`, `unfinished` |
 | `upgrade list` | | `updates` as records of `source`, `name`, `old`, `new`, `title`, `branch`, and `failed` |
 | `upgrade aur` | | As `upgrade list`, only the AUR |
 | `upgrade news` | | Records of `title`, `link`, `date`, `html` |
@@ -382,6 +399,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `packages remove` | packages |
 | `packages change` | `repo:name`, `aur:name`, `remove:name` |
 | `packages downgrade` | `location` of `packages versions`. A file only where root alone can change it |
+| `packages reason` | `explicit` to keep it or `dependency`, then the package |
 | `features install`, `features remove` | name, except `gnome-arch-update` |
 | `cleanup run` | parts of **[➜ Clean-Up](#clean-up)** |
 | `pacnew take`, `pacnew keep` | path. `take` refuses accounts and `sudoers`, which `system-manager pacnew` merges |
@@ -389,7 +407,7 @@ A refused password comes back as a new question with `rejected`. The service for
 | `mirrors save` | the mirror list as text |
 | `services system`, `services user` | `start`, `stop`, `restart`, `enable` or `disable`, then the unit |
 | `firmware update` | |
-| `repair run`, `repair keyring`, `repair files`, `repair kernel` | |
+| `repair run`, `repair keyring`, `repair files` | |
 | `repair reinstall` | packages |
 | `desktop extension-install`, `desktop extension-remove` | none, installs or removes `gnome-arch-update` |
 | `system reboot` | |
@@ -485,12 +503,12 @@ loop.run();
 |---|---|
 | `~/.arch-os/settings.yaml` | Settings |
 | `~/.arch-os/themes/<id>.yaml` | Own themes |
-| `~/.arch-os/state.yaml` | News read, updates announced, time of the last check |
+| `~/.arch-os/state.yaml` | News read, updates announced, time of the last check, interval of the timer |
 | `~/.arch-os/logs/system-manager.log` | Log, rotated at 2 MiB to `system-manager.log.1` |
 | `~/.arch-os/logs/report.txt` | Last bug report |
 | `~/.arch-os/news.json` | News seen, for offline |
-| `~/.local/share/applications/system-manager.desktop` | Menu entry |
-| `~/.config/systemd/user/system-manager-notify.{service,timer}` | Update notification |
+| `/usr/share/applications/system-manager.desktop` | Menu entry, from the package |
+| `/usr/lib/systemd/user/system-manager-notify.{service,timer}` | Update notification, from the package |
 
 ## Report a Bug
 
