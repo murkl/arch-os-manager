@@ -307,7 +307,9 @@ impl Page for FollowPage {
             return Flow::Stay;
         }
         if self.ended.is_some() {
-            return match self.settled() {
+            // What is offered waits until the system is read again, the way out does not.
+            let leaves = matches!(key.nav(false), Some(Nav::Back | Nav::Quit));
+            return match self.settled() && (leaves || !ctx.settling()) {
                 true => self.result.key(key, ctx),
                 false => Flow::Stay,
             };
@@ -357,7 +359,8 @@ impl Page for FollowPage {
     }
 
     fn typing(&self) -> bool {
-        self.ended.is_none()
+        self.cancel.is_none()
+            && self.ended.is_none()
             && matches!(self.prompt(), Some(Prompt::Password | Prompt::Text { .. }))
     }
 
@@ -472,6 +475,35 @@ mod tests {
         assert!(matches!(page.key(Key::Char('h'), &mut ctx), Flow::Stay));
         assert!(matches!(page.key(Key::Backspace, &mut ctx), Flow::Ignored));
         assert_eq!(page.question.key(Key::Enter), Picked::Open("n".into()));
+    }
+
+    #[test]
+    fn a_paste_does_not_answer_whether_to_stop() {
+        let password = json!({"question": {"id": 1, "kind": "password", "text": "foo",
+            "rejected": false}});
+        let (mut page, mut ctx) = followed(password);
+        page.key(Key::Ctrl('c'), &mut ctx);
+        assert!(ctx.shown(&mut page).contains("Stop the operation?"));
+        // As the app hands a paste on: typed where the page does not take it as a whole.
+        if !page.paste("l", &mut ctx) && page.typing() {
+            page.key(Key::Char('l'), &mut ctx);
+        }
+        assert_eq!(page.cancel, Some(NoYes::default()));
+    }
+
+    #[test]
+    fn the_end_takes_no_key_while_the_system_is_read_again() {
+        let (mut page, mut ctx) = followed(json!({}));
+        goes_on(&mut page, &mut ctx, json!({"state": "done"}));
+        page.ended = page.ended.map(|at| at - SETTLE);
+        assert!(!page.hints(&ctx).is_empty());
+        ctx.reload();
+        assert!(page.hints(&ctx).is_empty());
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Stay));
+        // Handed on, the app leaves the page or quits.
+        for key in [Key::Esc, Key::Char('q'), Key::Ctrl('c')] {
+            assert!(matches!(page.key(key, &mut ctx), Flow::Ignored), "{key:?}");
+        }
     }
 
     #[test]

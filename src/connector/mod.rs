@@ -511,6 +511,26 @@ mod tests {
     }
 
     #[test]
+    fn the_interface_file_says_what_the_service_does() {
+        let (mut cr, _rx) = served();
+        let said = call(
+            &mut cr,
+            "org.freedesktop.DBus.Introspectable",
+            "Introspect",
+            (),
+        );
+        let said: String = said.unwrap().read1().unwrap();
+        let own = |xml: &str| {
+            let from = xml.find(&format!("<interface name=\"{NAME}\">"));
+            let from = from.expect("the interface");
+            let to = xml[from..].find("</interface>").expect("its end");
+            xml[from..from + to].to_string()
+        };
+        let file = include_str!("../../assets/io.github.murkl.SystemManager1.xml");
+        assert_eq!(own(file), own(&said), "{said}");
+    }
+
+    #[test]
     fn a_failure_is_its_headline_and_below_its_explanation() {
         let mut f = Failure::new(ops::upgrade::LIST.op, "why\0");
         f.known = Some("Head\0line\nTry again.\n");

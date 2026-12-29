@@ -303,3 +303,62 @@ fn a_closed_output_ends_quietly_and_a_full_disk_fails() {
         text(&full.stderr)
     );
 }
+
+/// A sandbox in which a check finds no update.
+fn nothing_pending(name: &str) -> Sandbox {
+    let sandbox = Sandbox::new(name);
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    sandbox.stand_in("pacman", "exit 1");
+    sandbox.stand_in("checkupdates", "exit 2");
+    sandbox
+}
+
+#[test]
+fn a_notify_whose_reader_is_gone_ends_quietly() {
+    let sandbox = nothing_pending("cli-notify-closed");
+    let mut notify = sandbox.command(&[PROGRAM, "notify"].map(String::from), &[], "");
+    handed(&mut notify, &sandbox.dir);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let closed = notify
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(
+        (closed.status.code(), text(&closed.stderr)),
+        (Some(0), String::new())
+    );
+}
+
+#[test]
+fn more_than_a_page_or_a_command_is_refused() {
+    let home = Home::new("two");
+    for words in [
+        &["check", "notify"][..],
+        &["report", "upgrade"],
+        &["upgrade", "news"],
+        &["--window", "check"],
+    ] {
+        let asked = home.command(words).env("PATH", "").output().unwrap();
+        assert_eq!(asked.status.code(), Some(64), "{words:?}");
+        assert!(text(&asked.stderr).contains("\n\nUsage\n"), "{words:?}");
+    }
+}
+
+#[test]
+fn settings_that_do_not_parse_are_said_and_logged() {
+    let sandbox = nothing_pending("cli-settings");
+    sandbox.file("home/.arch-os/settings.yaml", "bogus: 1\n");
+    let checked = sandbox.run(&[PROGRAM, "check"].map(String::from), &[], "");
+    let said = "settings.yaml not used: ";
+    assert_eq!(checked.code, Some(2));
+    assert!(
+        checked.err.starts_with(&format!("system-manager: {said}")),
+        "{}",
+        checked.err
+    );
+    let log = sandbox.dir.join("home/.arch-os/logs/system-manager.log");
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(log.contains(said), "{log}");
+}

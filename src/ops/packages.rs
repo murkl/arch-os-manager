@@ -186,18 +186,23 @@ fn info(cx: &mut Cx, args: &[String]) -> Result {
     }
 }
 
-/// The package files of `name` in a cache, by name, each signature left out.
+/// Whether a file or address is named as a package file: its compression ends it, so a
+/// signature and a download that broke off are none.
+fn packed(name: &str) -> bool {
+    let ending = name.rsplit_once(".pkg.tar.");
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    ending.is_some_and(|(_, ending)| ending.bytes().all(plain))
+}
+
+/// The package files of `name` in a cache, by name.
 fn cached(dir: &str, name: &str) -> Vec<String> {
     let start = format!("{dir}/{name}-");
     let (folder, start) = start.rsplit_once('/').unwrap_or_default();
-    let packed = |file: &String| {
-        let rest = file.strip_prefix(start);
-        rest.is_some_and(|rest| rest.contains(".pkg.tar.")) && !file.ends_with(".sig")
-    };
+    let own = |file: &String| file.strip_prefix(start).is_some_and(packed);
     let entries = std::fs::read_dir(format!("{folder}/"));
     let names = entries.into_iter().flatten().flatten();
     let names = names.filter_map(|entry| entry.file_name().into_string().ok());
-    let mut files: Vec<String> = names.filter(packed).collect();
+    let mut files: Vec<String> = names.filter(own).collect();
     files.sort();
     let path = |file| format!("{folder}/{file}");
     files.into_iter().map(path).collect()
@@ -244,15 +249,11 @@ fn package(location: &str) -> String {
 
 /// The addresses a page of the archive links to that name a package file, as written there.
 fn linked(page: &str) -> impl Iterator<Item = &str> {
-    let package = |address: &&str| {
-        let ending = address.rsplit_once(".pkg.tar.");
-        ending.is_some_and(|(_, ending)| ending.bytes().all(|b| b.is_ascii_lowercase()))
-    };
     let links = page
         .split('\n')
         .flat_map(|line| line.split("href=\"").skip(1));
     let addresses = links.filter_map(|link| link.split_once('"'));
-    addresses.map(|(address, _)| address).filter(package)
+    addresses.map(|(address, _)| address).filter(|a| packed(a))
 }
 
 /// Every version of a package at hand, newest first, with where it lies. Without the Arch Linux

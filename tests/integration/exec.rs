@@ -113,6 +113,15 @@ fn sudo_asks_the_page_until_it_took_a_password() {
 }
 
 #[test]
+fn the_last_words_of_sudo_show_without_a_line_end() {
+    let sandbox = Sandbox::new("password-last-words");
+    sandbox.stand_in("sudo", "printf 'sudo: no way'; exit 1");
+    let env = [RUN, &[("password", "on")]].concat();
+    let refused = sandbox.op_given("mirrors rank", &env, "");
+    assert_eq!((refused.code, &*refused.err), (Some(1), "sudo: no way\n"));
+}
+
+#[test]
 fn the_time_stamp_of_sudo_is_renewed_while_a_run_goes_on() {
     let sandbox = Sandbox::new("renewed");
     // Each program waits for one more renewal. The first is refused, and the next comes only as

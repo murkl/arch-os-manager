@@ -1368,6 +1368,12 @@ fn clicked(name: &str, action: &str, lay: impl FnOnce(&Bus, &Client)) -> &'stati
     assert!(ended.status.success(), "{ended:?}");
     let page = format!("systemd-run --user --collect --quiet -- {PROGRAM} upgrade");
     let started = owned(&client) && client.run()["operation"] == "upgrade run";
+    // Taken back once sudo has noted its call, or the note comes while the sandbox is removed.
+    if started {
+        client.asked(0, "password");
+        let run = client.run()["id"].as_u64().unwrap() as u32;
+        let () = client.call("Stop", (run,)).unwrap();
+    }
     match (started, bus.calls().contains(&page)) {
         (true, false) => "update",
         (false, true) => "window",

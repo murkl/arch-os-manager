@@ -608,3 +608,25 @@ fn the_clean_up_passes_over_what_is_not_there() {
     assert_eq!(untaken.calls, NONE);
     assert_eq!((untaken.code, untaken.calls.len()), (Some(0), 0));
 }
+
+#[test]
+fn the_clean_up_changes_nothing_behind_a_link() {
+    let sandbox = Sandbox::new("cleanup-link");
+    sandbox.stand_in("pgrep", "exit 1");
+    sandbox.stand_in("pacman", "exit 0").configured();
+    let kept = sandbox.file("home/project/secret", "mine");
+    let folder = kept.parent().unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let set = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(&kept, 0o400);
+    set(folder, 0o500);
+    let clone = sandbox.dir.join("home/.cache/paru/clone");
+    std::fs::create_dir_all(&clone).unwrap();
+    std::os::unix::fs::symlink(folder, clone.join("gone")).unwrap();
+    let ran = sandbox.op("cleanup run aur", &[]);
+    assert_eq!((ran.code, &*ran.err), (Some(0), ""));
+    assert_eq!((mode(folder), mode(&kept)), (0o500, 0o400));
+    assert!(!clone.join("gone").is_symlink());
+}

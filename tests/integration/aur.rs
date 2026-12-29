@@ -383,3 +383,29 @@ fn a_build_goes_on_with_the_password_given() {
     );
     assert_eq!((asked.code, &*asked.out), (Some(0), "none\n"));
 }
+
+#[test]
+fn an_edit_replaces_a_link_and_is_not_written_through() {
+    let mut sandbox = Sandbox::new("makepkg-link");
+    let env = aur_package(&mut sandbox, "ln -s ../victim PKGBUILD\ncommit");
+    let aur = sandbox.dir.join("aur");
+    std::fs::write(aur.join("victim"), "precious\n").unwrap();
+    let mut copied = Command::new("/usr/bin/git");
+    copied.args(["clone", "--quiet", "foo.git", "foo"]);
+    copied.current_dir(&aur);
+    copied.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    assert!(copied.status().unwrap().success());
+    sandbox.cwd = Some(aur.join("foo"));
+    sandbox.file("tmp/pins/foo/commit", &commit_of(&sandbox, "HEAD"));
+    sandbox.file("tmp/pins/foo/PKGBUILD", "mine\n");
+    sandbox.stand_in("makepkg", "exit 0");
+    let pins = sandbox.path("tmp/pins");
+    let env = with(&env, &[("SM_PINS", &pins)]);
+    let built = as_makepkg(&sandbox, &[], &[], &env, &|| {});
+    assert_eq!(built.code, Some(0), "{}", built.err);
+    let read = |file: &str| std::fs::read_to_string(aur.join(file)).unwrap();
+    assert_eq!(
+        (read("victim"), read("foo/PKGBUILD")),
+        ("precious\n".into(), "mine\n".into())
+    );
+}

@@ -36,7 +36,7 @@ const LINES: usize = 300;
 const READINGS: usize = 16;
 
 /// Starts the program of a run, `Run::start` but for the tests.
-pub type Launch =
+type Launch =
     Box<dyn Fn(Op, &[String], Box<dyn Fn(Event) + Send + Sync>) -> Result<Run, Failure> + Send>;
 
 /// What the threads tell the loop.

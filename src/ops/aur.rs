@@ -278,6 +278,8 @@ fn reviewed(args: &[OsString]) -> Ended<Infallible> {
         let edited = pin.join("PKGBUILD");
         if edited.exists() {
             let text = std::fs::read(&edited).map_err(|e| failed(edited.display(), e))?;
+            // Taken away first, so a link of that name is replaced, not written through.
+            let _ = std::fs::remove_file("PKGBUILD");
             std::fs::write("PKGBUILD", text).map_err(|e| failed("PKGBUILD", e))?;
             // The helper installs what the AUR names. What only the edit needs comes here,
             // also where this version is built already.

@@ -310,7 +310,7 @@ impl Page for SettingsPage {
             Target::Connector => Flow::Push(Box::new(ConfirmPage::new(
                 target.label().into(),
                 t(
-                    "Enable the connector?\nMainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n",
+                    "Enable the connector?\nAny program of the session can then read the system and start operations over D-Bus. Root access still requires the password.\n",
                 ),
                 Tone::Warn,
                 |ctx| {
@@ -538,10 +538,6 @@ impl Page for ChoicePage {
             }
         }
     }
-
-    fn typing(&self) -> bool {
-        self.list.typing()
-    }
 }
 
 pub struct AboutPage {
@@ -580,7 +576,9 @@ impl Page for AboutPage {
             let desktop = sys.desktop.as_ref().map(|desktop| {
                 let session = sys.session.as_deref().map(|kind| {
                     let mut kind = kind.to_string();
-                    kind[..1].make_ascii_uppercase();
+                    if let Some(first) = kind.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
                     format!(" {} {kind}", ctx.style.glyphs.separator)
                 });
                 pair(
@@ -714,6 +712,17 @@ mod tests {
             page.key(Key::Enter, &mut ctx);
             assert_eq!(value(&ctx), None);
         }
+    }
+
+    #[test]
+    fn a_session_kind_of_any_letters_shows() {
+        let mut ctx = Ctx::detached();
+        ctx.shared.system = Loaded::Ready(System {
+            desktop: Some("GNOME".into()),
+            session: Some("\u{e4}x".into()),
+            ..System::default()
+        });
+        row_of(&about(&mut ctx, 60, 40), "GNOME · \u{e4}x");
     }
 
     /// The rows of the about page.

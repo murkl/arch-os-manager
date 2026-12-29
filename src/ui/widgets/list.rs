@@ -489,7 +489,7 @@ impl<I: Clone + Ord> List<I> {
         self.filter.is_some()
     }
 
-    pub fn open_filter(&mut self) {
+    fn open_filter(&mut self) {
         if self.filter.is_none() {
             self.filter = Some(Input::new(t("Filter")));
         }
@@ -520,7 +520,7 @@ impl<I: Clone + Ord> List<I> {
                     .and_then(|r| r.id.clone())
                     .map_or(Picked::Used, Picked::Open);
             }
-            Some(Nav::Filter) if self.filterable => self.open_filter(),
+            Some(Nav::Filter) if self.filterable && !self.rows.is_empty() => self.open_filter(),
             Some(Nav::Back) if typing && self.always => match self.filter.as_mut() {
                 Some(f) if !f.text.is_empty() => f.text.clear(),
                 _ => return Picked::Ignored,
@@ -622,7 +622,7 @@ impl<I: Clone + Ord> List<I> {
             .position(|l| matches!(l, Line::Row(i) if *i == self.cursor))
             .unwrap_or(0);
         let notes = |at: usize| {
-            let below = lines[at + 1..].iter();
+            let below = lines.get(at + 1..).unwrap_or_default().iter();
             below.take_while(|l| matches!(l, Line::Note(_))).count()
         };
         if let Some(to) = ctx.dragged(rows) {
@@ -727,5 +727,18 @@ impl<I: Clone + Ord> List<I> {
             put(buf, area.x, ly, line, area.width, s.tone(Tone::Normal));
         }
         y - area.y + lines.len().saturating_sub(self.offset).min(height) as u16
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blank_heading_alone_draws_nothing() {
+        let ctx = Ctx::detached();
+        let mut list: List<String> = List::new(vec![Row::heading("")]);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 24, 5));
+        assert_eq!(list.draw(buf.area, &mut buf, &ctx), 0);
     }
 }

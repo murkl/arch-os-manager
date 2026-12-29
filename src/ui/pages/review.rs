@@ -648,7 +648,7 @@ impl Page for ReviewPage {
     }
 
     fn typing(&self) -> bool {
-        matches!(self.mode, Mode::Editing(..))
+        matches!(self.mode, Mode::Editing(_, _, None))
     }
 
     /// Nothing to build goes straight on.
@@ -1065,6 +1065,21 @@ mod tests {
         assert!(shown(&mut page, 2).contains("pkgver=1"));
         let args = ["--pin", "foo", "6a21", "", "aur", "foo"];
         assert_eq!(page.reviewed().unwrap().args, args);
+    }
+
+    #[test]
+    fn a_paste_does_not_answer_whether_to_discard() {
+        let mut page = page();
+        press(&mut page, Key::Char('e'));
+        press(&mut page, Key::Char('#'));
+        press(&mut page, Key::Esc);
+        assert!(shown(&mut page, 1).contains("Discard changes?"));
+        // As the app hands a paste on: typed where the page does not take it as a whole.
+        if !page.paste("l", &mut context(sync_channel(9).0, 1)) && page.typing() {
+            press(&mut page, Key::Char('l'));
+        }
+        press(&mut page, Key::Enter);
+        assert!(matches!(page.mode, Mode::Editing(..)));
     }
 
     #[test]

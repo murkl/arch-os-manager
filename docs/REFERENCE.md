@@ -17,7 +17,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager --help` | Lists the pages and commands, also `-h` |
 | `system-manager --version` | Prints the version, also `-V` |
 
-`check` exits 2 without updates, 1 if none shows and a source failed. `check` and `notify` wait up to an hour for a running update.
+`check` exits 2 without updates, 1 if none shows and a source failed. Unknown or conflicting arguments exit 64. `check` and `notify` wait up to an hour for a running update.
 
 ## Keys
 
@@ -224,7 +224,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `cleanup` | a part with `true` or `false` | `orphans`, `cache`, `aur`, `flatpak` |
 | `hidden-log` | hidden system log messages | none |
 
-An unparsable file is ignored and named under **Settings › About**. A start or `init` switches the timer of the notification with `systemctl --user` where `notify` changed. A timer switched by hand stays as it is.
+An unparsable file is ignored and named under **Settings › About**, by `init`, `check` and `notify` on stderr. A start or `init` switches the timer of the notification with `systemctl --user` where `notify` changed. A timer switched by hand stays as it is.
 
 | Case | Behaviour |
 |---|---|
@@ -276,13 +276,14 @@ Icons need `ttf-nerd-fonts-symbols` in a terminal, the Linux console gets 16 col
 
 ## Connector
 
-Mainly for the Arch OS extension for GNOME, over D-Bus. Off by default, switched on under **Settings › Connector**. Any program of the session then reads and runs what the interface does through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
+Off by default, switched on under **Settings › Connector**. Any program of the session then reads and runs what the interface does over D-Bus, through the session bus. The bus starts the service with the first call, and it ends 10 s after the last call or run. A failed run keeps it until `Dismiss`.
 
 | Part | Value |
 |---|---|
 | Name, interface | `io.github.murkl.SystemManager1` |
 | Path | `/io/github/murkl/SystemManager1` |
 | Name of a client | `io.github.murkl.SystemManager1.Client` |
+| Interface file | `/usr/share/dbus-1/interfaces/io.github.murkl.SystemManager1.xml` |
 
 A program that shows every run, asks its questions and tells how it failed, whoever started it, takes the name of a client while it does so. Several queue for it. A program that asks without the name asks beside its holder, and the first answer counts.
 
@@ -427,7 +428,7 @@ While `review` is `true`, a run builds an AUR package only as it was shown, an A
 | `org.freedesktop.DBus.Error.InvalidArgs` | No such operation or answer, or arguments the operation does not take |
 | `org.freedesktop.DBus.Error.LimitsExceeded` | 16 readings are under way, or the arguments take more than 128 KiB |
 
-### Examples
+### Example
 
 Search the repositories:
 
@@ -435,69 +436,12 @@ Search the repositories:
 busctl --user call io.github.murkl.SystemManager1 /io/github/murkl/SystemManager1 io.github.murkl.SystemManager1 Read sas "packages search" 1 firefox
 ```
 
-Update the system with GJS, the password read from the input:
-
-```js
-import Gio from 'gi://Gio';
-import GioUnix from 'gi://GioUnix';
-import GLib from 'gi://GLib';
-
-const NAME = 'io.github.murkl.SystemManager1';
-const LIMIT = 3 * 60 * 1000;
-const manager = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, null,
-    NAME, '/io/github/murkl/SystemManager1', NAME, null);
-const input = new Gio.DataInputStream({base_stream: new GioUnix.InputStream({fd: 0})});
-const loop = new GLib.MainLoop(null, false);
-let answered = 0;
-
-function call(method, args) {
-    return manager.call_sync(method, args, Gio.DBusCallFlags.NONE, LIMIT, null);
-}
-
-function answer(run, {id, kind, text, default: preset}) {
-    print(text);
-    const [line] = input.read_line_utf8(null);
-    if (line === null) {
-        call('Stop', new GLib.Variant('(u)', [run]));
-        return;
-    }
-    if (kind !== 'password') {
-        call('Answer', new GLib.Variant('(us)', [id, line || (preset ?? '')]));
-        return;
-    }
-    const [, fds] = manager.call_with_unix_fd_list_sync('Password', new GLib.Variant('(u)', [id]),
-        Gio.DBusCallFlags.NONE, -1, null, null);
-    const socket = new GioUnix.OutputStream({fd: fds.get(0), close_fd: true});
-    socket.write_all(`${line}\n`, null);
-    socket.close(null);
-}
-
-manager.connect('g-properties-changed', () => {
-    const run = manager.get_cached_property('Run')?.recursiveUnpack();
-    if (!run?.id) {
-        loop.quit();
-        return;
-    }
-    if (run.question && run.question.id !== answered) {
-        answered = run.question.id;
-        answer(run.id, run.question);
-    }
-    if (['done', 'stopped', 'failed'].includes(run.state)) {
-        print(run.headline ?? run.state);
-        call('Dismiss', new GLib.Variant('(u)', [run.id]));
-        loop.quit();
-    }
-});
-call('Start', new GLib.Variant('(sas)', ['upgrade run', []]));
-loop.run();
-```
-
 > [!CAUTION]
 > The connector does not tell programs apart. Every program on the session bus may start a run and answer its questions, only the password keeps it from root. While the service is not running, a program can take its name and receive the password. The password question names what it is for and the short commit of each pinned AUR package. It counts what does not fit. The setting is no protection against a program that changes `settings.yaml`.
 
 ## Files
 
-`SM_HOME` moves `~/.arch-os`, `XDG_DATA_HOME` and `XDG_CONFIG_HOME` the rest.
+`SM_HOME` moves `~/.arch-os`.
 
 | Path | Content |
 |---|---|

@@ -8,7 +8,7 @@ use crate::i18n::{t, tf};
 use crate::ops;
 use crate::run::query_bytes;
 use crate::ui::fetch::Fetch;
-use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, loaded, recheck, show};
+use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, loaded, recheck};
 use crate::ui::widgets::list::{List, Row};
 use crate::ui::{Ctx, Does, Flow, Key, Loaded, Page, Tone};
 
@@ -54,7 +54,7 @@ impl Page for PacnewPage {
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<(&'static str, Does)> {
-        if ctx.checking() {
+        if self.unread(ctx) {
             return vec![("esc", Does::Back)];
         }
         if self.empty(ctx) {
@@ -64,7 +64,7 @@ impl Page for PacnewPage {
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
-        if self.animating(ctx) {
+        if self.unread(ctx) {
             return Flow::Ignored;
         }
         if self.empty(ctx) {
@@ -85,6 +85,11 @@ impl Page for PacnewPage {
 }
 
 impl PacnewPage {
+    /// Whether `draw` shows neither the files nor that none is left.
+    fn unread(&self, ctx: &Ctx) -> bool {
+        ctx.checking() || ctx.shared.pacnew.ready().is_none()
+    }
+
     /// Whether the files are read and none is left.
     fn empty(&self, ctx: &Ctx) -> bool {
         ctx.shared.pacnew.ready().is_some_and(Vec::is_empty)
@@ -129,7 +134,8 @@ impl Page for FilePage {
             .ready()
             .is_some_and(|files| !files.contains(&self.file))
         {
-            show(vec![done(t("Done"))], area, buf, ctx);
+            self.detail.set(vec![done(t("Done"))], Vec::new());
+            self.detail.draw(area, buf, ctx);
             return;
         }
         let mut body = vec![Block::Text(self.file.clone(), Tone::Muted), Block::Blank];
@@ -275,5 +281,57 @@ mod tests {
             !shown.contains("needs") && !shown.contains("checking"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn a_file_dealt_with_offers_nothing_more() {
+        let mut ctx = Ctx::detached();
+        let file = "/etc/foo.conf.pacnew".to_string();
+        ctx.shared.pacnew = Loaded::Ready(vec![file.clone()]);
+        let mut page = FilePage {
+            file,
+            diff: Fetch::new(|| Ok(String::new())),
+            detail: Detail::default(),
+        };
+        assert!(ctx.shown(&mut page).contains("Use the new version"));
+        ctx.shared.pacnew = Loaded::Ready(Vec::new());
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("Done") && !shown.contains("Use the new"));
+        assert!(!page.hints(&ctx).iter().any(|(key, _)| *key == "⏎"));
+        assert!(!matches!(page.key(Key::Enter, &mut ctx), Flow::Push(_)));
+    }
+
+    #[test]
+    fn the_footer_names_no_key_of_the_list_while_it_loads() {
+        let ctx = Ctx::detached();
+        assert!(matches!(ctx.shared.pacnew, Loaded::Loading));
+        assert_eq!(PacnewPage::new().hints(&ctx), [("esc", Does::Back)]);
+    }
+
+    #[test]
+    fn a_reload_that_failed_leaves_only_the_way_back() {
+        let mut ctx = Ctx::detached();
+        ctx.shared.pacnew = Loaded::Ready(vec!["/etc/foo.conf.pacnew".into()]);
+        let mut page = PacnewPage::new();
+        assert!(ctx.shown(&mut page).contains("foo.conf"));
+        let failure = crate::run::Failure::new(ops::pacnew::LIST.op, "offline");
+        ctx.shared.pacnew = Loaded::Failed(failure);
+        let shown = ctx.shown(&mut page);
+        assert!(shown.contains("offline") && !shown.contains("foo.conf"));
+        assert_eq!(page.hints(&ctx), [("esc", Does::Back)]);
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Ignored));
+        page.key(Key::Char('f'), &mut ctx);
+        assert!(!page.typing());
+    }
+
+    #[test]
+    fn no_filter_opens_where_no_list_shows() {
+        let mut ctx = Ctx::detached();
+        let failure = crate::run::Failure::new(ops::pacnew::LIST.op, "offline");
+        ctx.shared.pacnew = Loaded::Failed(failure);
+        let mut page = PacnewPage::new();
+        assert!(ctx.shown(&mut page).contains("offline"));
+        page.key(Key::Char('f'), &mut ctx);
+        assert!(!page.typing());
     }
 }

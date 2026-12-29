@@ -1008,7 +1008,7 @@ msgstr ""
 
 msgid ""
 "Enable the connector?\n"
-"Mainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+"Any program of the session can then read the system and start operations over D-Bus. Root access still requires the password.\n"
 msgstr ""
 
 msgid "desktop accent color"

@@ -32,9 +32,11 @@ Pages
   {last}
 
 Commands
-  check    Lists pending updates. Exits with 2 if there are none.
-  notify   Notifies about pending updates. With --new, only about new ones.
-  report   Writes a bug report from the log.
+  init       Sets up the update notification and the update indicator.
+  check      Lists pending updates. Exits with 2 if there are none.
+  notify     Notifies about pending updates. With --new, only about new ones.
+  connector  Serves other programs on the session bus.
+  report     Writes a bug report from the log.
 
 "
     )
@@ -97,6 +99,12 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     }
     if only_new && command != Some(Command::Notify) {
         return Err("--new goes with notify".into());
+    }
+    if args.iter().filter(|arg| !arg.starts_with('-')).count() > 1 {
+        return Err("only one page or command".into());
+    }
+    if window && command.is_some() {
+        return Err("--window goes with a page".into());
     }
     Ok(Ask::Start {
         window,
@@ -251,7 +259,11 @@ fn refuses_root(command: Option<Command>) -> bool {
 
 /// The settings in force, in their language, as a start of the interface reads them.
 fn settings() -> Settings {
-    let (settings, _) = Settings::load();
+    let (settings, unusable) = Settings::load();
+    if let Some(e) = unusable {
+        crate::warn!("settings.yaml not used: {e}");
+        eprintln!("system-manager: settings.yaml not used: {e}");
+    }
     i18n::set(settings.language());
     settings
 }
@@ -379,7 +391,7 @@ fn notify(only_new: bool) -> ExitCode {
     let shown = read
         .and_then(|pending| crate::integration::notify(&settings, pending, only_new, page, update));
     match shown {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => say(&status, ExitCode::SUCCESS),
         Err(f) => {
             crate::warn!("notify: {}", f.detail);
             ExitCode::FAILURE

@@ -490,10 +490,6 @@ fn build(cx: &Cx, helper: &str) -> Result {
         .run()
 }
 
-/// reflector's own configuration ranks by age, worldwide: as packaged, it gets lines appended
-/// that rank by speed, within the country of the time zone where Arch has a mirror there.
-/// pacman ends with 1 on altered files of the package itself, so only what it prints tells a
-/// changed configuration.
 const REFLECTOR: &str = "/etc/xdg/reflector/reflector.conf";
 
 /// reflector's own configuration ranks by age, worldwide. As packaged, it gets lines appended,

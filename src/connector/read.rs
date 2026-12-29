@@ -21,7 +21,7 @@ use crate::state::State;
 use crate::target::Target;
 
 /// What only the program itself calls, or needs a terminal.
-pub const REFUSED: &[Op] = &[
+const REFUSED: &[Op] = &[
     ops::desktop::CLOSE,
     ops::desktop::INDICATOR,
     ops::desktop::METERED.op,

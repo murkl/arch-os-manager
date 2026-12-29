@@ -331,7 +331,10 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
         "foo-1.0-1-x86_64.pkg.tar.zst",
         "foo-1.0-1-x86_64.pkg.tar.zst.sig",
         "foo-0.7-1-any.pkg.tar.zst.sig",
+        "foo-3.0-1-any.pkg.tar.zst.part",
         "foo-1.0-1-any.pkg.tar.xz",
+        "foo-1.3-1-any.pkg.tar.bz2",
+        "foo-1.4-1-any.pkg.tar.lz4",
         "foo-2:1.1-1-x86_64.pkg.tar.zst",
         "foo-bar-3.0-1-any.pkg.tar.zst",
         "foo-0.9-any.pkg.tar.zst",
@@ -358,6 +361,8 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
     let archive = "https://archive.archlinux.org/packages/f/foo/";
     let cached = format!(
         "2:1.1-1\tcache\t{dir}/pkg/foo-2:1.1-1-x86_64.pkg.tar.zst\n\
+         1.4-1\tcache\t{dir}/pkg/foo-1.4-1-any.pkg.tar.lz4\n\
+         1.3-1\tcache\t{dir}/pkg/foo-1.3-1-any.pkg.tar.bz2\n\
          1.0-1\tcache\t{dir}/pkg/foo-1.0-1-any.pkg.tar.xz\n"
     );
 
@@ -369,6 +374,8 @@ fn the_versions_of_a_package_come_from_the_cache_and_the_archive() {
         versions(&format!(
             "2:1.1-1\tcache\t{dir}/pkg/foo-2:1.1-1-x86_64.pkg.tar.zst\n\
              1:0.9-2\tarchive\t{archive}foo-1%3A0.9-2-x86_64.pkg.tar.zst\n\
+             1.4-1\tcache\t{dir}/pkg/foo-1.4-1-any.pkg.tar.lz4\n\
+             1.3-1\tcache\t{dir}/pkg/foo-1.3-1-any.pkg.tar.bz2\n\
              1.2+git-1\tarchive\t{archive}foo-1.2%2Bgit-1-any.pkg.tar.xz\n\
              1.0-1\tcache\t{dir}/pkg/foo-1.0-1-any.pkg.tar.xz\n"
         ))

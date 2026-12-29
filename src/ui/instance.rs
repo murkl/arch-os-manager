@@ -148,6 +148,11 @@ pub(super) mod tests {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+            // Killed, the daemon leaves its socket behind.
+            let path = self.1.strip_prefix("unix:path=");
+            let _ = path
+                .and_then(|path| path.split(',').next())
+                .map(std::fs::remove_file);
         }
     }
 
