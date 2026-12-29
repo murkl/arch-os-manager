@@ -213,7 +213,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `theme` | a theme id, not on the Linux console | `default` |
 | `text-size` | `auto`, `small`, `medium`, `large`, only in the window | `auto` |
 | `usage` | `true`, `false` | `true` |
-| `status` | `all`, `important`, `none` | `all` |
+| `status` | `important`, `all`, `none` | `important` |
 | `aur-helper` | `paru`, `yay`, `none` | paru, else yay |
 | `aur-review` | `true`, `false` | `true` |
 | `diff-tool` | `meld`, `kdiff3`, `vim` | first that works |

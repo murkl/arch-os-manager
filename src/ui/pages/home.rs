@@ -310,3 +310,22 @@ impl Page for HomePage {
         ctx.busy() || ctx.usage.is_none()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_says_only_what_is_important_unless_all_is_chosen() {
+        let mut ctx = Ctx::detached();
+        ctx.shared.updates = Loaded::Ready(Default::default());
+        let said = |ctx: &Ctx| {
+            let rows = HomePage::new().rows(ctx);
+            let update = rows.iter().find(|row| row.id == Some(Target::Upgrade));
+            update.unwrap().detail.clone()
+        };
+        assert_eq!(said(&ctx), "");
+        ctx.settings.status = Some("all".into());
+        assert_eq!(said(&ctx), "up to date");
+    }
+}

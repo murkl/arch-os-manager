@@ -28,7 +28,8 @@ pub struct Settings {
     /// The usage under the header of the start page, on unless switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<bool>,
-    /// What the rows of the start page say on their right, one of `STATUS`, all unless chosen.
+    /// What the rows of the start page say on their right, one of `STATUS`, important unless
+    /// chosen.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -77,9 +78,9 @@ pub const MODES: [&str; 3] = ["auto", "light", "dark"];
 /// How a run shows: compact, or verbose in the terminal with every prompt typed. The first is the
 /// default.
 pub const OUTPUT: [&str; 2] = ["compact", "verbose"];
-/// What the rows of the start page say: everything, only updates, warnings and errors, or
+/// What the rows of the start page say: only updates, warnings and errors, everything, or
 /// nothing. The first is the default.
-pub const STATUS: [&str; 3] = ["all", "important", "none"];
+pub const STATUS: [&str; 3] = ["important", "all", "none"];
 
 /// The sizes of text in the window, each with how many times as large it is, none for as the
 /// desktop asks. The first is the default, the last what Large Text of GNOME comes to.
@@ -132,7 +133,7 @@ fn flatpak<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
 /// `status` as one of `STATUS`, or as 2.5 and earlier wrote it: `true` for all, `false` for none.
 fn status<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     match Written::deserialize(d)? {
-        Written::Switch(true) => Ok(None),
+        Written::Switch(true) => Ok(Some("all".into())),
         Written::Switch(false) => Ok(Some("none".into())),
         Written::Named(n) => Ok(Some(n)),
     }
@@ -363,7 +364,8 @@ mod tests {
     #[test]
     fn the_status_switch_of_2_5_reads_as_all_or_none() {
         let (on, written) = taken_over("settings-status", "theme: nord\nstatus: true\n");
-        assert_eq!((on.status(), &*written), ("all", "theme: nord\n"));
+        assert_eq!(on.status(), "all");
+        assert_eq!(written, "theme: nord\nstatus: all\n");
         let (off, written) = taken_over("settings-status", "theme: nord\nstatus: false\n");
         assert_eq!(off.status(), "none");
         assert_eq!(written, "theme: nord\nstatus: none\n");
