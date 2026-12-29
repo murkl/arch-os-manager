@@ -1,0 +1,20 @@
+# Light is Lotus, muted, green and orange darkened until they read on the background. Dark is Wave.
+name: Kanagawa
+light:
+  background: "#F2ECBC"
+  surface: "#E5DDB0"
+  muted: "#87867D"
+  text: "#545464"
+  accent: "#4D699B"
+  success: "#6E884D"
+  warning: "#C26800"
+  error: "#C84053"
+dark:
+  background: "#1F1F28"
+  surface: "#2A2A37"
+  muted: "#727169"
+  text: "#DCD7BA"
+  accent: "#7E9CD8"
+  success: "#98BB6C"
+  warning: "#FF9E3B"
+  error: "#E46876"

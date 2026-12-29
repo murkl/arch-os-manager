@@ -126,6 +126,7 @@ const BUILT_IN: &[(&str, &str)] = files![
     "everforest",
     "github",
     "gruvbox",
+    "kanagawa",
     "monokai-pro",
     "nord",
     "one",
