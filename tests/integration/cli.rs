@@ -62,44 +62,82 @@ fn the_binary_links_glibc_libgcc_and_dbus_alone() {
     assert_eq!(linked, ["libc.so.6", "libdbus-1.so.3", "libgcc_s.so.1"]);
 }
 
+/// What no report may hold, as a person, a package or another program says it.
+const PRIVATE: &str = "private-words";
+
 #[test]
-fn a_report_holds_the_last_runs_and_the_environment_without_the_home() {
-    let home = Home::new("report");
-    let old = format!("{}/old\n", home.0.display());
-    std::fs::write(
-        home.logs().join("system-manager.log.1"),
-        "first\n".repeat(3000),
-    )
-    .unwrap();
-    std::fs::write(home.logs().join("system-manager.log"), old).unwrap();
-    std::fs::write(
-        home.0.join(".arch-os/settings.yaml"),
-        "output: verbose\nhidden-log: [private words]\n",
-    )
-    .unwrap();
+fn a_report_holds_the_environment_and_the_failures_alone() {
+    let sandbox = Sandbox::new("cli-report");
+    let home = sandbox.path("home");
+    sandbox.stand_in("timeout", r#"shift; "$@""#);
+    sandbox.stand_in("pacman", &format!("echo {PRIVATE} >&2; exit 3"));
+    helper(&sandbox, "paru", "exit 0", "exit 0", "exit 1");
+    sandbox.file(
+        "home/.arch-os/settings.yaml",
+        &format!("output: verbose\ntheme: {PRIVATE}\nhidden-log: [{PRIVATE}]\n"),
+    );
+    let stamp = "2026-12-28 00:34:51";
+    let old = format!("{stamp} FAIL  2.6.2 upgrade run: step aur, aur.rs:9, paru, exit 1\n");
+    sandbox.file("home/.arch-os/logs/system-manager.log.1", &old);
+    let logged = [
+        format!("INFO  packages info [\"{PRIVATE}\"]: 1 lines in 9 ms"),
+        format!("OUT   upgrade run| FAIL  {PRIVATE} in {home}"),
+        format!("ERROR {PRIVATE}"),
+        "FAIL  2.6.2 upgrade run: step aur, aur.rs:9, paru, exit 1".into(),
+    ];
+    let logged = logged.map(|line| format!("{stamp} {line}\n")).concat();
+    sandbox.file("home/.arch-os/logs/system-manager.log", &logged);
 
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = home.command(&["report"]).output().unwrap();
-    assert!(status.success(), "{}", text(&stderr));
-    let path = home.logs().join("report.txt");
-    assert!(text(&stdout).contains(&*path.to_string_lossy()));
+    let env = [
+        ("LANG", "de_DE.UTF-8"),
+        ("LC_ALL", ""),
+        ("XDG_CURRENT_DESKTOP", "KDE"),
+    ];
+    let mut command = sandbox.command(&[PROGRAM, "report"].map(String::from), &env, "");
+    handed(&mut command, &sandbox.dir);
+    let reported = sandbox.outcome(&mut command);
+    assert_eq!(reported.code, Some(0), "{}", reported.err);
+    let file = sandbox.dir.join("home/.arch-os/logs/report.txt");
+    let report = std::fs::read_to_string(&file).unwrap();
+    assert!(reported.out.starts_with(&report), "{}", reported.out);
+    assert!(reported.out.contains("~/.arch-os/logs/report.txt"));
+    assert!(!reported.out.contains(&home), "{}", reported.out);
 
-    let report = std::fs::read_to_string(path).unwrap();
-    assert_eq!(report.lines().count(), 2000);
-    assert!(report.contains("first\n") && report.contains("\n~/old\n"));
     for part in [
-        "[\"report\"]",
-        "kernel ",
-        "XDG_CURRENT_DESKTOP=GNOME",
-        "LANG=de_DE.UTF-8",
-        "verbose",
+        "\nkernel ",
+        " XDG_CURRENT_DESKTOP=KDE language=de\n",
+        "\nsettings {\"theme\":\"own\",\"output\":\"verbose\"}\n",
+        "\nversions paru",
     ] {
-        assert!(report.contains(part), "{part}");
+        assert!(report.contains(part), "{part}: {report}");
     }
-    assert!(!report.contains("private words"));
+    let (_, failures) = report.split_once("\nfailures\n").unwrap();
+    let failures: Vec<&str> = failures.lines().collect();
+    let [before, now] = failures[..] else {
+        panic!("{report}")
+    };
+    assert_eq!(
+        before,
+        "2.6.2 upgrade run: step aur, aur.rs:9, paru, exit 1"
+    );
+    assert!(now.contains(" system state: system.rs:"), "{now}");
+    assert!(now.ends_with(", pacman, exit 3"), "{now}");
+    assert!(!report.contains(PRIVATE), "{report}");
+    assert!(
+        !report.contains(stamp) && !report.contains(&home),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_window_that_does_not_open_is_kept_for_the_report() {
+    let home = Home::new("window");
+    let started = home.command(&["--window"]).output().unwrap();
+    assert_eq!(started.status.code(), Some(1), "{}", text(&started.stderr));
+    let log = std::fs::read_to_string(home.logs().join("system-manager.log")).unwrap();
+    let kept: Vec<&str> = log.lines().filter(|line| line.contains(" FAIL ")).collect();
+    assert_eq!(kept.len(), 1, "{log}");
+    assert!(kept[0].ends_with(" window: ended with an error"), "{log}");
 }
 
 #[test]
@@ -259,13 +297,12 @@ fn an_argument_that_is_no_text_ends_as_an_unknown_one() {
 fn the_log_names_the_home_as_a_tilde() {
     let home = Home::new("tilde");
     let page = format!("{}/x", home.0.display());
-    home.command(&["report"]).output().unwrap();
     std::fs::write(
         home.0.join(".arch-os/settings.yaml"),
-        format!("theme: {page}\n"),
+        format!("aur-helper: {page}\n"),
     )
     .unwrap();
-    home.command(&["report"]).output().unwrap();
+    home.command(&["check"]).env("PATH", "").output().unwrap();
     let log = std::fs::read_to_string(home.logs().join("system-manager.log")).unwrap();
     assert!(
         log.contains("~/x") && !log.contains(&*home.0.to_string_lossy()),
@@ -349,7 +386,8 @@ fn more_than_a_page_or_a_command_is_refused() {
 #[test]
 fn settings_that_do_not_parse_are_said_and_logged() {
     let sandbox = nothing_pending("cli-settings");
-    sandbox.file("home/.arch-os/settings.yaml", "bogus: 1\n");
+    let settings = format!("hidden-log: [{PRIVATE}]\nbogus: 1\n");
+    sandbox.file("home/.arch-os/settings.yaml", &settings);
     let checked = sandbox.run(&[PROGRAM, "check"].map(String::from), &[], "");
     let said = "settings.yaml not used: ";
     assert_eq!(checked.code, Some(2));
@@ -360,5 +398,6 @@ fn settings_that_do_not_parse_are_said_and_logged() {
     );
     let log = sandbox.dir.join("home/.arch-os/logs/system-manager.log");
     let log = std::fs::read_to_string(log).unwrap();
-    assert!(log.contains(said), "{log}");
+    assert!(log.contains(said) && log.contains("line 2"), "{log}");
+    assert!(!log.contains(PRIVATE), "{log}");
 }

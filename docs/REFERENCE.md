@@ -13,7 +13,7 @@ Runs as the user and asks for the sudo password itself. As root only `check` wor
 | `system-manager check` | Prints pending updates like checkupdates, AUR as `aur/name`, Flatpak as `flatpak/id` |
 | `system-manager notify` | Notifies about pending updates, with `--new` only about new ones |
 | `system-manager connector` | Serves other programs on the session bus, which starts it by itself |
-| `system-manager report` | Writes a bug report from the end of the log |
+| `system-manager report` | Writes a bug report and shows it |
 | `system-manager --help` | Lists the pages and commands, also `-h` |
 | `system-manager --version` | Prints the version, also `-V` |
 
@@ -463,6 +463,12 @@ Write a report right after the failure:
 system-manager report
 ```
 
-Attach `~/.arch-os/logs/report.txt` to a **[new issue](https://github.com/murkl/arch-os-manager/issues/new/choose)**.
+Attach `~/.arch-os/logs/report.txt` to a **[new issue](https://github.com/murkl/arch-os-manager/issues/new/choose)** and add the error message.
 
-**Note:** _The report holds the kernel, desktop, language, settings, package names and the output of the last runs. The home shows as `~`, passwords are excluded. Issues are public, so read it before attaching it._
+The report holds:
+
+- Versions of System Manager, kernel, pacman, GNOME and the AUR helper
+- Desktop, session, terminal, language and settings, a custom theme only as `own`
+- The last 20 different failures, each with operation, step, place in the source, program, exit code and known cause
+
+**Note:** _Program output, searches, times and hidden messages stay in the local log. Issues are public, so remove private details from the error message first._

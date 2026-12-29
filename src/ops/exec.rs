@@ -48,6 +48,7 @@ pub enum Fail {
         code: i32,
         at: &'static Location<'static>,
         command: String,
+        program: Option<String>,
     },
 }
 
@@ -100,6 +101,7 @@ impl<T, E: std::fmt::Display> OrFail<T> for std::result::Result<T, E> {
                 code: 1,
                 at,
                 command: what.to_string(),
+                program: None,
             }
         })
     }
@@ -219,6 +221,7 @@ impl Cx {
         Cmd {
             cx: self,
             inner,
+            program: program.to_string(),
             allowed: &[],
             quiet: false,
             heard: None,
@@ -241,6 +244,7 @@ impl Cx {
         );
         let args = args.into_iter().map(|a| a.as_ref().to_os_string());
         let mut cmd = self.cmd("sudo", std::iter::once(program.into()).chain(args));
+        cmd.program = program.to_string();
         cmd.last = program == "pacman";
         cmd
     }
@@ -381,14 +385,25 @@ impl Cx {
         }
     }
 
-    /// Where the operation failed: code, file, line, command, for the page to show.
-    pub fn failed(&self, code: i32, at: &Location, command: &str) {
+    /// Where the operation failed: code, file, line, command, for the page to show. A declared
+    /// code says it by itself.
+    pub fn failed(&self, fail: &Fail) {
+        let Fail::Failed {
+            code,
+            at,
+            command,
+            program,
+        } = fail
+        else {
+            return;
+        };
         let file = at.file().rsplit('/').next().unwrap_or_default();
         self.event(&Event::Failed(Failed {
-            code,
+            code: *code,
             file: file.to_string(),
             line: at.line(),
-            command: command.to_string(),
+            command: command.clone(),
+            program: program.clone(),
         }));
     }
 
@@ -406,6 +421,8 @@ impl Cx {
 pub struct Cmd<'a> {
     cx: &'a Cx,
     inner: Command,
+    /// What it runs, below sudo as well.
+    program: String,
     allowed: &'static [i32],
     quiet: bool,
     /// The file that takes what it says on stderr.
@@ -643,6 +660,8 @@ impl Cmd<'_> {
             code,
             at,
             command: shown(&self.inner),
+            // Only DIFFPROG brings a path, which is the person's.
+            program: Some(self.program.clone()).filter(|program| !program.contains('/')),
         })
     }
 }
@@ -979,6 +998,27 @@ fn stay(why: &str) -> Option<Channel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_names_the_program_below_sudo_and_never_a_path() {
+        let cx = Cx {
+            op: super::super::repair::KEYRING,
+            given: Given::default(),
+            events: None,
+            trace: Trace::Off,
+            taken: false,
+            pinned: None,
+            _lock: None,
+            _stay: None,
+        };
+        let named = |cmd: Cmd| match cmd.checked(1, Location::caller()) {
+            Err(Fail::Failed { program, .. }) => program,
+            _ => panic!("no failure"),
+        };
+        assert_eq!(named(cx.cmd("paru", ["foo"])).as_deref(), Some("paru"));
+        assert_eq!(named(cx.sudo("pacman", ["-S"])).as_deref(), Some("pacman"));
+        assert_eq!(named(cx.cmd("/home/someone/bin/merge", ["a"])), None);
+    }
 
     #[test]
     fn a_command_is_shown_as_a_shell_reads_it() {

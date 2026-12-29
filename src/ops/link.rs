@@ -68,6 +68,8 @@ pub struct Failed {
     pub file: String,
     pub line: u32,
     pub command: String,
+    /// The program that failed, none for a file or an answer, and for one a person names.
+    pub program: Option<String>,
 }
 
 impl std::fmt::Display for Failed {
@@ -77,6 +79,7 @@ impl std::fmt::Display for Failed {
             file,
             line,
             command,
+            program: _,
         } = self;
         write!(f, "{file}:{line}: {command} (exit {code})")
     }

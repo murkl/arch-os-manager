@@ -40,7 +40,7 @@ impl State {
         let Ok(text) = std::fs::read_to_string(path) else {
             return State::default();
         };
-        serde_saphyr::from_str(&text).unwrap_or_else(|e| {
+        crate::files::yaml(&text).unwrap_or_else(|e| {
             crate::warn!("state.yaml is not used: {e}");
             State::default()
         })

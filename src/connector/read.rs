@@ -284,8 +284,9 @@ fn read(op: Op, args: &[String]) -> Result<Value, Failure> {
     let given: Vec<&str> = args.iter().map(String::as_str).collect();
     let answer = query_bytes_up_to(op, &given, LARGEST)?;
     shape(&answer).map_err(|e| {
-        crate::error!("{op}: {e}");
-        Failure::new(op, e)
+        let failure = Failure::new(op, e).why("answer not read");
+        failure.log(None);
+        failure
     })
 }
 

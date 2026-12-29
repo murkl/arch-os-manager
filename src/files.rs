@@ -26,6 +26,11 @@ pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     written
 }
 
+/// The value of a YAML text. The error names the place alone, as the lines there may be private.
+pub fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_saphyr::from_str(text).map_err(|e| e.without_snippet().to_string())
+}
+
 /// The lock beside a file, held exclusively until it is dropped. Without one, as on a folder that
 /// cannot be written, the update goes ahead unguarded.
 #[must_use = "dropped, the lock is free again"]

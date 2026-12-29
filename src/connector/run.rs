@@ -653,13 +653,13 @@ fn silence() -> Value {
 /// The end of a run whose operation never ran.
 fn broken(f: Failure) -> Stage {
     Stage::Over {
-        end: failure(&f),
+        end: failure(&f, None),
         output: f.tail,
     }
 }
 
-fn failure(f: &Failure) -> Value {
-    crate::error!("{}: {}\n{}", f.op, f.headline(), f.detail);
+fn failure(f: &Failure, step: Option<&'static str>) -> Value {
+    f.log(step);
     json!({
         "state": "failed",
         "headline": f.headline(),
@@ -681,7 +681,7 @@ fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
                 "headline": f.headline(),
                 "explanation": some(&f.explanation()),
             }),
-            None => failure(&f),
+            None => failure(&f, run.reached),
         },
     };
     if !run.found.is_empty() {

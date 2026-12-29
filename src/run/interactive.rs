@@ -34,6 +34,8 @@ pub struct Run {
     pub progress: Progress,
     /// The sentence of the step the operation announced last.
     pub step: Option<String>,
+    /// Its key, as the operation declares it.
+    pub reached: Option<&'static str>,
     /// Where that step lies among all of them.
     span: (f64, f64),
     /// How much of all its steps is through.
@@ -129,7 +131,8 @@ impl Run {
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Run, Failure> {
         crate::info!("run {op} {args:?}");
-        let session = Session::start(op, args, size, sink).map_err(|e| Failure::new(op, e))?;
+        let session = Session::start(op, args, size, sink)
+            .map_err(|e| Failure::new(op, e).why("not started"))?;
         let mut run = Run::with(op, session, size);
         run.verbose = super::terminal();
         Ok(run)
@@ -160,6 +163,7 @@ impl Run {
             recent: VecDeque::new(),
             progress: Progress::default(),
             step: None,
+            reached: None,
             span: match op.operation.steps {
                 [] => (0.0, 1.0),
                 _ => (0.0, 0.0),
@@ -226,7 +230,9 @@ impl Run {
             Event::Told(told) => match told {
                 ops::Event::Step(key) => {
                     crate::info!("{}: step {key}", self.op);
-                    let step = ops::step(self.op.operation.steps, &key);
+                    let steps = self.op.operation.steps;
+                    self.reached = steps.iter().map(|(k, ..)| *k).find(|k| *k == key);
+                    let step = ops::step(steps, &key);
                     self.step = step.map(|(s, _)| t(s).to_string());
                     self.span = step.map_or(self.span, |(_, span)| span);
                     self.progress = Progress::default();

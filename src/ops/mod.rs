@@ -132,6 +132,9 @@ pub struct Area {
     pub lock: Lock,
     /// Exit codes from 10 on: headline, then the next step if any.
     pub errors: &'static [(i32, &'static str)],
+    /// Those of them that are no failure, as the person chose so or nothing is there, for a bug
+    /// report to leave out.
+    pub expected: &'static [i32],
     /// The text of an exit code where the person said no to a program holding the terminal.
     pub declined: &'static [(i32, &'static str)],
     pub hints: &'static [Hint],
@@ -144,6 +147,7 @@ impl Area {
             ops,
             lock: Lock::Shared,
             errors: &[],
+            expected: &[],
             declined: &[],
             hints: &[],
         }
@@ -398,8 +402,8 @@ pub fn main(args: &[String]) -> ExitCode {
             cx.trace();
             (op.operation.run)(&mut cx, args)
         });
-        if let Err(Fail::Failed { code, at, command }) = &result {
-            cx.failed(*code, at, command);
+        if let Err(fail) = &result {
+            cx.failed(fail);
         }
         result
     });

@@ -315,8 +315,8 @@ fn the_service_file_starts_the_connector() {
     let source = include_str!("../../src/connector/mod.rs");
     assert!(source.contains(&format!("const NAME: &str = \"{NAME}\";")));
     assert!(source.contains(&format!("const CLIENT: &str = \"{CLIENT}\";")));
-    let package = include_str!("../../aur/PKGBUILD");
-    assert!(package.contains(&format!(" assets/{NAME}.service")));
+    let installed = include_str!("../../Makefile");
+    assert!(installed.contains(&format!(" assets/{NAME}.service")));
 }
 
 #[test]
@@ -897,6 +897,11 @@ fn one_run_at_a_time_and_a_failure_stays_until_dismissed() {
         (&failed["headline"], &failed["page"]),
         (&json!("Package database locked"), &json!("repair"))
     );
+    let log = bus.sandbox.path("home/.arch-os/logs/system-manager.log");
+    let log = std::fs::read_to_string(log).unwrap();
+    let kept = log.lines().filter(|line| line.contains(" FAIL "));
+    let kept = kept.filter(|line| line.ends_with(", Package database locked"));
+    assert_eq!(kept.count(), 1, "{log}");
     assert_eq!(client.call::<()>("Stop", (run,)).unwrap_err(), "Stale");
     let () = client.call("Dismiss", (run,)).unwrap();
     assert_eq!(client.run(), json!({}));

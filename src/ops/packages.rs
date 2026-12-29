@@ -29,6 +29,7 @@ pub const LOCAL: &str = "local";
 pub const NOT_FOUND: i32 = 11;
 
 pub static AREA: Area = Area {
+    expected: &[NOT_FOUND],
     errors: &[
         (10, UNREACHABLE),
         (NOT_FOUND, "Package not found\nRefresh the package list.\n"),

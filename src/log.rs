@@ -67,13 +67,33 @@ fn neutral(text: &str) -> String {
     }
 }
 
-/// The last lines, also from before the log was rotated.
-pub fn recent(path: &Path, lines: usize) -> std::io::Result<String> {
+/// The level of the lines a bug report passes on.
+const FAILURE: &str = "FAIL";
+
+/// Keeps a failure for a bug report, which is public: `msg` holds only what the program itself
+/// declares, never what a person, a package or another program says.
+pub fn failure(msg: &str) {
+    write(FAILURE, &format!("{} {msg}", crate::version()));
+}
+
+/// The last failures kept, each once, the latest last, also from before the log was rotated.
+pub fn failures(path: &Path, most: usize) -> std::io::Result<Vec<String>> {
     let mut text = std::fs::read(rotated(path)).unwrap_or_default();
     text.extend(std::fs::read(path)?);
-    let text = neutral(&String::from_utf8_lossy(&text));
-    let skipped = text.lines().count().saturating_sub(lines);
-    Ok(text.split_inclusive('\n').skip(skipped).collect())
+    let text = String::from_utf8_lossy(&text);
+    // Behind the date and the time.
+    let kept = |line: &str| -> Option<String> {
+        let (level, msg) = line.splitn(3, ' ').nth(2)?.split_once(' ')?;
+        (level == FAILURE).then(|| msg.trim_start().to_string())
+    };
+    let mut failures = Vec::new();
+    for failure in text.lines().rev().filter_map(kept) {
+        if failures.len() < most && !failures.contains(&failure) {
+            failures.push(failure);
+        }
+    }
+    failures.reverse();
+    Ok(failures)
 }
 
 pub fn write(level: &str, msg: &str) {

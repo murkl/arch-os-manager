@@ -83,7 +83,9 @@ fn value<T: DeserializeOwned>(op: Op, answer: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(answer).map_err(|e| {
         let detail = format!("{op}: answer not read: {e}");
         crate::error!("{detail}");
-        Failure::new(op, detail)
+        let failure = Failure::new(op, detail).why("answer not read");
+        failure.keep(None);
+        failure
     })
 }
 
@@ -103,11 +105,14 @@ fn logged(
             "{op} {args:?}: {} lines in {millis} ms",
             out.split_inclusive(|b| *b == b'\n').count()
         ),
-        Err(f) => crate::error!(
-            "{op} {args:?}: {} after {millis} ms\n{}",
-            f.detail,
-            f.tail.join("\n")
-        ),
+        Err(f) => {
+            crate::error!(
+                "{op} {args:?}: {} after {millis} ms\n{}",
+                f.detail,
+                f.tail.join("\n")
+            );
+            f.keep(None);
+        }
     }
     result
 }
@@ -152,7 +157,7 @@ fn collect(
     };
     let mut child = cmd
         .spawn()
-        .map_err(|e| Failure::new(op, format!("system-manager: {e}")))?;
+        .map_err(|e| Failure::new(op, format!("system-manager: {e}")).why("not started"))?;
     drop(events_w);
 
     let stderr = child.stderr.take().map(read_thread);
@@ -201,14 +206,17 @@ fn collect(
 
     let stderr = String::from_utf8_lossy(&stderr);
     let stopped = if timed_out.load(Ordering::SeqCst) {
-        Some(format!("{op}: no answer within {} s", limit.as_secs()))
+        Some((
+            format!("{op}: no answer within {} s", limit.as_secs()),
+            "timeout",
+        ))
     } else if out.len() > most {
-        Some(format!("more than {most} bytes"))
+        Some((format!("more than {most} bytes"), "answer too long"))
     } else {
         None
     };
-    if let Some(why) = stopped {
-        let mut f = Failure::new(op, why);
+    if let Some((detail, why)) = stopped {
+        let mut f = Failure::new(op, detail).why(why);
         f.tail = stderr.lines().map(str::to_string).collect();
         return Err(f);
     }

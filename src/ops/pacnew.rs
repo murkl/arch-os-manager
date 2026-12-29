@@ -6,6 +6,7 @@ use super::exec::{OrFail, Scratch, arg, which};
 use super::{Area, Cx, Op, Operation, Query, Result, exit};
 
 pub static AREA: Area = Area {
+    expected: &[12],
     errors: &[
         (10, "Files not comparable"),
         (11, "Configuration update not found"),
