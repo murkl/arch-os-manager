@@ -1034,10 +1034,10 @@ msgstr ""
 
 msgid ""
 "Enable the connector?\n"
-"Mainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+"Any program of the session can then read the system and start operations over D-Bus. Root access still requires the password.\n"
 msgstr ""
 "Abilitare il connettore?\n"
-"Soprattutto per l'estensione di Arch OS per GNOME, tramite D-Bus. Qualsiasi programma della sessione potrà leggere il sistema e avviare operazioni. L'accesso root richiede comunque la password.\n"
+"Qualsiasi programma della sessione potrà leggere il sistema e avviare operazioni tramite D-Bus. L'accesso root richiede comunque la password.\n"
 
 msgid "desktop accent color"
 msgstr ""

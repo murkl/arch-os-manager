@@ -908,7 +908,9 @@ impl Page for RunPage {
             if self.output.get() {
                 return self.key_output(key);
             }
-            if !self.settled() {
+            // What is offered waits until the system is read again, the way out does not.
+            let leaves = matches!(key.nav(false), Some(Nav::Back | Nav::Quit));
+            if !self.settled() || ctx.settling() && !leaves {
                 return Flow::Stay;
             }
             return match self.result.key(key, ctx) {
@@ -1486,6 +1488,21 @@ mod tests {
         let update = r#"{"updates":[{"source":"repo","name":"foo","old":"1","new":"2","title":"","branch":""}],"failed":[]}"#;
         ctx.shared.updates = Loaded::Ready(serde_json::from_str(update).unwrap());
         (page, ctx)
+    }
+
+    #[test]
+    fn the_outcome_takes_no_key_while_the_system_is_read_again() {
+        let (mut page, mut ctx) = page_after(ops::packages::REMOVE, r#"{"Step":"a"}"#);
+        std::thread::sleep(SETTLE);
+        assert!(!ctx.shown(&mut page).contains("Reading the system"));
+        assert!(!page.hints(&ctx).is_empty());
+        // Another start, or another program that changed the packages.
+        ctx.reload();
+        assert!(ctx.shown(&mut page).contains("Reading the system"));
+        assert!(page.hints(&ctx).is_empty());
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Stay));
+        assert!(matches!(page.key(Key::Char('q'), &mut ctx), Flow::Quit));
+        assert!(matches!(page.key(Key::Esc, &mut ctx), Flow::Pop));
     }
 
     #[test]

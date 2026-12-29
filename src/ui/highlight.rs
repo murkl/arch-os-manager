@@ -25,6 +25,8 @@ const KEYWORDS: &[&str] = &[
 const OPENING: &[&str] = &[
     "if", "then", "else", "elif", "do", "while", "until", "{", "time", "coproc",
 ];
+/// Commands that run what follows them, behind options of their own.
+const WRAPPING: &[&str] = &["exec", "env", "nohup", "command", "nice", "xargs"];
 /// What changes how Bash reads on: an alias, the mode that turns them on, and `!` for an earlier
 /// line. Bash tells upper from lower case here, so `_POSIX_C_SOURCE` is none of them.
 const SHIFTS: &[&str] = &[
@@ -108,6 +110,8 @@ enum In {
 struct Command {
     /// The word so far, without its quotes and expansions.
     word: String,
+    /// The word as Bash reads it, up to its first expansion.
+    name: String,
     /// The brackets open in a word such as `a[`, where a blank may not end it.
     brackets: usize,
     /// Whether the command is still to be named.
@@ -121,6 +125,10 @@ struct Command {
     test: bool,
     /// Behind `time`, whose options come before the command.
     timed: bool,
+    /// Behind one of `WRAPPING`, where any word up to the end of the command may be what runs.
+    wrapped: bool,
+    /// Among the options of `command`, where `-v` and `-V` only look a name up.
+    looks: bool,
 }
 
 /// A `<<` whose text starts on the next line.
@@ -146,6 +154,11 @@ struct Reader {
     /// Bash may read the rest in more than one way.
     lost: bool,
     lines: Vec<Vec<Span>>,
+}
+
+/// A command without the path it is called by.
+fn base(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 /// Whether a piece of a word noted by this character is an expansion, which may leave nothing.
@@ -275,7 +288,7 @@ impl Reader {
         }
         if matches!(kind, In::Group | In::Math(false)) {
             self.end_word();
-            (self.command.runs, self.command.aside) = (true, false);
+            (self.command.runs, self.command.aside, self.command.wrapped) = (true, false, false);
         } else {
             if bare {
                 self.command.word.push('$');
@@ -309,11 +322,21 @@ impl Reader {
         let option = command.timed && word.starts_with('-');
         let passes = word == "!" || bare || pattern || option;
         command.timed = command.runs && (word == "time" || option);
+        let is = |name: &str| [word, &command.name].iter().any(|word| base(word) == name);
+        let wraps = WRAPPING.iter().any(|name| is(name));
+        let dashed = word.starts_with('-');
+        if command.looks && dashed && word.contains(['v', 'V']) {
+            command.wrapped = false;
+        }
+        let begins = is("command") && command.runs && !command.aside;
+        command.looks = begins || command.looks && dashed;
+        command.wrapped |= wraps && command.runs && !command.aside;
         if !command.aside && !(command.runs && passes) {
-            command.runs = OPENING.contains(&word);
+            command.runs = wraps || OPENING.contains(&base(word));
         }
         command.aside = false;
         command.word.clear();
+        command.name.clear();
     }
 
     /// Whether the word at hand is what runs.
@@ -321,14 +344,18 @@ impl Reader {
         self.command.runs && !self.command.aside
     }
 
-    /// The tone of the word ahead as what runs, which Bash reads without its quotes, and `{a,b}`
-    /// as `a b`.
-    fn named(&self) -> Tone {
+    /// The word ahead as Bash reads it, without its quotes, and `{a,b}` as `a b`.
+    fn name(&self) -> String {
         let to = self.find(self.at, |c| "$`;|&()<> \t\n".contains(c));
         let quotes = |c: &&char| !"'\"\\".contains(**c);
         let word: String = self.chars[self.at..to].iter().filter(quotes).collect();
         let word = word.trim_start_matches('{').split(',').next();
-        match word.unwrap_or_default() {
+        word.unwrap_or_default().to_string()
+    }
+
+    /// The tone of the word at hand as what runs.
+    fn named(&self) -> Tone {
+        match base(&self.command.name) {
             word if RISKY.contains(&word) => Tone::Error,
             word if PLACING.contains(&word) => Tone::Warn,
             _ => Tone::Normal,
@@ -340,7 +367,7 @@ impl Reader {
         while self.at < self.end {
             let to = self.find(self.at, |c| ENDS.contains(c));
             let word: String = self.chars[self.at..to].iter().collect();
-            let risky = RISKY.contains(&word.as_str());
+            let risky = RISKY.contains(&base(&word));
             let tone = if risky { Tone::Error } else { Tone::Normal };
             self.paint(to - self.at, tone, risky);
             let next = self.find(self.at, |c| !ENDS.contains(c));
@@ -470,7 +497,10 @@ impl Reader {
         if one_line {
             self.command.tone = Some(Tone::Normal);
         } else if fresh {
-            self.command.tone = self.names().then(|| self.named());
+            self.command.name = self.name();
+            let command = &self.command;
+            let risky = command.wrapped && !command.aside && self.named() == Tone::Error;
+            self.command.tone = (self.names() || risky).then(|| self.named());
         }
         // Bash drops the line of such an error and reads on behind it.
         let operator = "(;|&".contains(c) || ("<>".contains(c) && next != Some('('));
@@ -568,7 +598,7 @@ impl Reader {
     /// What ends a command, and whether another follows.
     fn operator(&mut self, runs: bool, tone: Tone) {
         self.end_word();
-        (self.command.runs, self.command.aside) = (runs, false);
+        (self.command.runs, self.command.aside, self.command.wrapped) = (runs, false, false);
         self.prev = self.chars[self.at];
         self.emit(1, tone, false);
     }
@@ -748,6 +778,59 @@ mod tests {
             .iter()
             .filter(evil)
             .all(|s| matches!(s.1, Tone::Muted | Tone::Ok))
+    }
+
+    #[test]
+    fn a_risky_command_is_marked_behind_a_path_or_a_command_that_runs_it() {
+        let marked = |text: &&str| line(text).iter().any(|span| span.1 == Tone::Error);
+        let scripts = [
+            "/usr/bin/rm x",
+            "x | /bin/sh",
+            "exec curl x",
+            "env curl x",
+            "nohup wget x",
+            "command curl x",
+            "nice rm x",
+            "x | xargs rm",
+            "/usr/bin/env curl x",
+            // Behind options of the command that runs it.
+            "nice -n 10 rm x",
+            "env -i curl x",
+            "x | xargs -0 rm",
+            "x | xargs -r rm -f",
+            "exec -a n curl x",
+            "command -p rm x",
+            "nohup -- wget x",
+            "env -v curl x",
+            "command -p env -v curl x",
+            "env -u command -v curl x",
+            // However that command is written.
+            "\\command rm x",
+            "\"env\" -i curl x",
+            "'nice' -n 10 rm x",
+            "n\"ic\"e -n 10 rm x",
+            // Read as words alone behind an alias.
+            "alias a=b\n/usr/bin/rm x",
+        ];
+        let unmarked: Vec<&str> = scripts.into_iter().filter(|text| !marked(text)).collect();
+        assert_eq!(unmarked, [""; 0]);
+        // A path alone marks nothing, nor does a word another command only takes.
+        let harmless = [
+            "/usr/bin/echo x",
+            "./configure",
+            "echo rm",
+            "echo nice -n 10 rm x",
+            "nice -n 10 make; echo rm",
+            "nice -n 10 make >rm",
+            "nice() { echo rm; }",
+            // Only looked up.
+            "command -v git",
+            "command -V curl",
+            "command -pv rm",
+            "'command' -v curl",
+        ];
+        let marked: Vec<&str> = harmless.into_iter().filter(marked).collect();
+        assert_eq!(marked, [""; 0]);
     }
 
     /// Bash itself tells which is which.

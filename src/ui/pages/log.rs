@@ -232,8 +232,4 @@ impl Page for HiddenPage {
             Flow::Stay
         })
     }
-
-    fn typing(&self) -> bool {
-        self.list.typing()
-    }
 }

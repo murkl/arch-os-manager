@@ -260,11 +260,12 @@ impl Page for CleanupPage {
     }
 
     fn hints(&self, _: &Ctx) -> Vec<(&'static str, Does)> {
-        let does = match self.list.selected().and_then(|r| r.id) {
-            Some(Item::Remove) => ("⏎", Does::Run),
-            _ => ("tab", Does::Mark),
+        let does = match self.list.selected() {
+            Some(row) if row.id == Some(Item::Remove) => (!row.dim).then_some(("⏎", Does::Run)),
+            _ => Some(("tab", Does::Mark)),
         };
-        vec![("↑↓", Does::Choose), does, ("esc", Does::Back)]
+        let hints = [Some(("↑↓", Does::Choose)), does, Some(("esc", Does::Back))];
+        hints.into_iter().flatten().collect()
     }
 
     fn key(&mut self, key: Key, ctx: &mut Ctx) -> Flow {
@@ -373,6 +374,27 @@ mod tests {
         assert_eq!(says(&mut page, &mut ctx, "Package cache"), "1.0 KiB");
         assert_eq!(says(&mut page, &mut ctx, "Remove now"), "3.0 KiB");
         assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Push(_)));
+    }
+
+    #[test]
+    fn the_footer_names_enter_only_where_it_removes() {
+        let mut ctx = Ctx::detached();
+        ctx.shared.cleanup = Loaded::Ready((Plan::default(), Part::ALL.to_vec()));
+        let mut page = CleanupPage::new();
+        ctx.shown(&mut page);
+        page.key(Key::End, &mut ctx);
+        assert!(matches!(page.key(Key::Enter, &mut ctx), Flow::Stay));
+        let named = |page: &CleanupPage, ctx: &Ctx| page.hints(ctx).iter().any(|h| h.0 == "⏎");
+        assert!(!named(&page, &ctx));
+        let (name, bytes) = (String::from("a"), 2048);
+        let orphans = vec![Removed { name, bytes }];
+        let plan = Plan {
+            orphans,
+            ..Plan::default()
+        };
+        ctx.shared.cleanup = Loaded::Ready((plan, Part::ALL.to_vec()));
+        ctx.shown(&mut page);
+        assert!(named(&page, &ctx));
     }
 
     #[test]

@@ -42,6 +42,10 @@ impl Cx {
                 text.drain(..=end);
             }
         }
+        // Its last words may lack the line break.
+        if !text.is_empty() {
+            say!("{text}");
+        }
         if !sudo.wait().or_fail("sudo")?.success() {
             return exit(1);
         }

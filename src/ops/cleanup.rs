@@ -403,10 +403,13 @@ fn remove_builds(cx: &Cx) -> Result {
     Ok(())
 }
 
-/// Lets the owner read and write a file and what lies in it, and enter each folder. A link in
-/// it stays as it is.
+/// Lets the owner read and write a file and what lies in it, and enter each folder. A link stays
+/// as it is.
 fn open(path: &Path) -> std::io::Result<()> {
-    let file = std::fs::metadata(path)?;
+    let file = std::fs::symlink_metadata(path)?;
+    if file.is_symlink() {
+        return Ok(());
+    }
     let enter = file.is_dir() || file.mode() & 0o111 != 0;
     let mode = file.mode() & 0o7777 | if enter { 0o700 } else { 0o600 };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
@@ -414,10 +417,7 @@ fn open(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_symlink() {
-            open(&entry.path())?;
-        }
+        open(&entry?.path())?;
     }
     Ok(())
 }

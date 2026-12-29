@@ -222,7 +222,7 @@ mod tests {
         for hint in own.chain(ops::HINTS) {
             if let Some(page) = hint.page {
                 assert!(
-                    Target::from_id(page).is_some(),
+                    PAGES.iter().any(|known| known.id() == page),
                     "hint {:?} names {page}, no page",
                     hint.patterns
                 );

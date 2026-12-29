@@ -250,7 +250,7 @@ impl Run {
 
     /// Looks at the unfinished line, on every tick too, since sudo silences echo just before asking
     /// and a question in unknown words shows only by standing still.
-    pub fn check_prompt(&mut self) {
+    fn check_prompt(&mut self) {
         if self.exit.is_some() || !self.begun {
             return;
         }
@@ -451,7 +451,7 @@ impl Run {
 
     /// A stop that did not take, repeated as the signals pacman takes softly: the interrupt,
     /// then the hang-up. Not terminate, which pacman does not catch and which leaves its lock.
-    pub fn insist(&self, hang_up: bool) {
+    fn insist(&self, hang_up: bool) {
         crate::info!("{}: stop repeated", self.op);
         self.session
             .signal(if hang_up { Signal::HUP } else { Signal::INT });

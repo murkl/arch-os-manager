@@ -62,6 +62,7 @@ package() {
     install -Dm644 assets/system-manager-symbolic.svg -t "${pkgdir}/usr/share/icons/hicolor/symbolic/apps"
     install -Dm644 assets/system-manager-notify.{service,timer} -t "${pkgdir}/usr/lib/systemd/user"
     install -Dm644 assets/io.github.murkl.SystemManager1.service -t "${pkgdir}/usr/share/dbus-1/services"
+    install -Dm644 assets/io.github.murkl.SystemManager1.xml -t "${pkgdir}/usr/share/dbus-1/interfaces"
     install -Dm644 LICENSE -t "${pkgdir}/usr/share/licenses/${pkgname}"
     install -Dm644 assets/fonts/OFL.txt assets/fonts/NerdFonts-LICENSE.txt -t "${pkgdir}/usr/share/licenses/${pkgname}"
 }

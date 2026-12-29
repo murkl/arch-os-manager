@@ -134,14 +134,14 @@ fn fresh(now: &[String], state: &State) -> bool {
 }
 
 /// Announces the updates pending, with a button, none where no window can open. It takes `update`,
-/// and `page` where that starts nothing.
+/// and `page` where that starts nothing. Returns what to print where nothing is announced.
 pub fn notify(
     settings: &Settings,
     pending: Pending,
     only_new: bool,
     page: Option<&str>,
     update: fn(&[Update]) -> bool,
-) -> Result<(), Failure> {
+) -> Result<String, Failure> {
     let every = settings.every();
     // A source that failed is asked again in the next hour. The timer keeps to its own interval,
     // so the file changes with no check of it.
@@ -167,8 +167,7 @@ pub fn notify(
             });
         }
         crate::info!("notify: {status}");
-        println!("{status}");
-        return Ok(());
+        return Ok(format!("{status}\n"));
     }
     let text = tn(
         "{n} update available.",
@@ -221,7 +220,7 @@ pub fn notify(
             crate::warn!("notify: {}", f.detail);
         }
     }
-    Ok(())
+    Ok(String::new())
 }
 
 /// Closes the notification still standing where a run installed what it is about, and no page is
