@@ -1,0 +1,1741 @@
+# Texts of the System Manager, written by `make pot`.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: system-manager\n"
+"Language: sv\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=n != 1;\n"
+"Language-Team: none\n"
+"PO-Revision-Date: 2026-12-29 06:48+0000\n"
+
+#. The language's own name, such as Deutsch or Français.
+msgid "English"
+msgstr "Svenska"
+
+msgid "Operation interrupted"
+msgstr "Åtgärden avbröts"
+
+msgid "The connector ended unexpectedly."
+msgstr "Anslutningen avslutades oväntat."
+
+msgid ""
+"Another operation running\n"
+"Wait until it finishes."
+msgstr ""
+"En annan åtgärd pågår.\n"
+"Vänta tills den är klar."
+
+msgid ""
+"Connector disabled\n"
+"Enable it in the settings."
+msgstr ""
+"Anslutningen är inaktiverad.\n"
+"Aktivera den i inställningarna."
+
+#, python-brace-format
+msgid "No answer within {n} minutes"
+msgstr "Inget svar inom {n} minuter"
+
+#, python-brace-format
+msgid "{n} update available."
+msgid_plural "{n} updates available."
+msgstr[0] "{n} uppdatering tillgänglig."
+msgstr[1] "{n} uppdateringar tillgängliga."
+
+msgid "System update"
+msgstr "Systemuppdatering"
+
+msgid "Update"
+msgstr "Uppdatera"
+
+msgid "Answer required"
+msgstr "Svar krävs"
+
+msgid "The system may not start afterwards."
+msgstr "Systemet kanske inte startar efteråt."
+
+msgid "Stopped"
+msgstr "Stoppad"
+
+msgid "Canceled"
+msgstr "Avbruten"
+
+#, python-brace-format
+msgid "{title} failed"
+msgstr "{title} misslyckades"
+
+msgid "Syncing the package databases"
+msgstr "Synkroniserar paketdatabaserna"
+
+msgid "Downloading"
+msgstr "Hämtar"
+
+msgid "Checking the packages"
+msgstr "Kontrollerar paketen"
+
+msgid "Installing"
+msgstr "Installerar"
+
+msgid "Removing"
+msgstr "Tar bort"
+
+msgid "Finishing"
+msgstr "Slutför"
+
+msgid "Building"
+msgstr "Bygger"
+
+msgid "Authentication required"
+msgstr "Autentisering krävs"
+
+msgid "Password"
+msgstr "Lösenord"
+
+msgid "Empty for default"
+msgstr "Lämna tomt för standardvärdet"
+
+#, python-brace-format
+msgid "Replace {old} with {new}?"
+msgstr "Ersätta {old} med {new}?"
+
+#, python-brace-format
+msgid "{a} and {b} conflict. Remove {remove}?"
+msgstr "{a} och {b} står i konflikt. Ta bort {remove}?"
+
+#, python-brace-format
+msgid "Import the PGP key {key} of {owner}?"
+msgstr "Importera PGP-nyckeln {key} från {owner}?"
+
+#, python-brace-format
+msgid "Which package should provide {what}?"
+msgstr "Vilket paket ska tillhandahålla {what}?"
+
+msgid "Finish update"
+msgstr "Slutför uppdateringen"
+
+msgid "Restart"
+msgstr "Starta om"
+
+msgid "News"
+msgstr "Nyheter"
+
+msgid "Packages"
+msgstr "Paket"
+
+msgid "Services"
+msgstr "Tjänster"
+
+msgid "System log"
+msgstr "Systemlogg"
+
+msgid "Clean up"
+msgstr "Städa upp"
+
+msgid "Config updates"
+msgstr "Konfigurationsuppdateringar"
+
+msgid "Mirrors"
+msgstr "Speglar"
+
+msgid "Firmware"
+msgstr "Fast programvara"
+
+msgid "Repair"
+msgstr "Reparera"
+
+msgid "Settings"
+msgstr "Inställningar"
+
+msgid "Language"
+msgstr "Språk"
+
+msgid "Mode"
+msgstr "Läge"
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "Text size"
+msgstr "Textstorlek"
+
+msgid "System usage"
+msgstr "Systemanvändning"
+
+msgid "Main menu status"
+msgstr "Huvudmenyns status"
+
+msgid "AUR helper"
+msgstr "AUR-hjälpprogram"
+
+msgid "AUR review"
+msgstr "Granskning av AUR"
+
+msgid "Diff tool"
+msgstr "Jämförelseverktyg"
+
+msgid "Output"
+msgstr "Utdata"
+
+msgid "Flatpak updates"
+msgstr "Flatpak-uppdateringar"
+
+msgid "Update notification"
+msgstr "Uppdateringsavisering"
+
+msgid "Connector"
+msgstr "Anslutning"
+
+msgid "Optional packages"
+msgstr "Valfria paket"
+
+msgid "About"
+msgstr "Om"
+
+msgid "required"
+msgstr "krävs"
+
+#, python-brace-format
+msgid "{n} unread"
+msgstr "{n} oläst"
+
+#, python-brace-format
+msgid "{n} failed"
+msgstr "{n} misslyckade"
+
+#, python-brace-format
+msgid "{n} open"
+msgstr "{n} öppna"
+
+#, python-brace-format
+msgid "{n} update"
+msgid_plural "{n} updates"
+msgstr[0] "{n} uppdatering"
+msgstr[1] "{n} uppdateringar"
+
+msgid "checking"
+msgstr "kontrollerar"
+
+msgid "unknown"
+msgstr "okänd"
+
+msgid "Copied"
+msgstr "Kopierat"
+
+#, python-brace-format
+msgid "open {n}"
+msgstr "öppna {n}"
+
+msgid "choose"
+msgstr "välj"
+
+msgid "scroll"
+msgstr "rulla"
+
+msgid "open"
+msgstr "öppna"
+
+msgid "run"
+msgstr "kör"
+
+msgid "answer"
+msgstr "svara"
+
+msgid "edit"
+msgstr "redigera"
+
+msgid "install"
+msgstr "installera"
+
+msgid "remove"
+msgstr "ta bort"
+
+msgid "use"
+msgstr "använd"
+
+msgid "hide"
+msgstr "dölj"
+
+msgid "show"
+msgstr "visa"
+
+msgid "mark"
+msgstr "markera"
+
+msgid "read"
+msgstr "läst"
+
+msgid "unread"
+msgstr "oläst"
+
+msgid "details"
+msgstr "detaljer"
+
+msgid "compact"
+msgstr "kompakt"
+
+msgid "search"
+msgstr "sök"
+
+msgid "filter"
+msgstr "filtrera"
+
+msgid "close search"
+msgstr "stäng sökningen"
+
+msgid "close filter"
+msgstr "stäng filtret"
+
+msgid "close"
+msgstr "stäng"
+
+msgid "clear search"
+msgstr "rensa sökningen"
+
+msgid "reload"
+msgstr "läs in på nytt"
+
+msgid "save"
+msgstr "spara"
+
+msgid "back"
+msgstr "tillbaka"
+
+msgid "main menu"
+msgstr "huvudmeny"
+
+msgid "stop"
+msgstr "stoppa"
+
+msgid "quit"
+msgstr "avsluta"
+
+msgid "Unneeded packages"
+msgstr "Paket som inte behövs"
+
+msgid "Package cache"
+msgstr "Paketcache"
+
+msgid "Old AUR builds"
+msgstr "Gamla AUR-byggen"
+
+msgid "Flatpak runtimes"
+msgstr "Flatpak-körmiljöer"
+
+msgid "Docker images"
+msgstr "Docker-avbilder"
+
+msgid "Podman images"
+msgstr "Podman-avbilder"
+
+msgid "Nothing to clean up."
+msgstr "Inget att städa upp."
+
+msgid "Removes the marked items permanently."
+msgstr "Tar bort de markerade objekten permanent."
+
+msgid "All packages are still needed."
+msgstr "Alla paket behövs fortfarande."
+
+#, python-brace-format
+msgid "{n} unneeded package: {names}."
+msgid_plural "{n} unneeded packages: {names}."
+msgstr[0] "{n} paket som inte behövs: {names}."
+msgstr[1] "{n} paket som inte behövs: {names}."
+
+#, python-brace-format
+msgid "{n} file, keeps 3 versions per package."
+msgid_plural "{n} files, keeps 3 versions per package."
+msgstr[0] "{n} fil, behåller 3 versioner per paket."
+msgstr[1] "{n} filer, behåller 3 versioner per paket."
+
+#, python-brace-format
+msgid "Build folder of {n} uninstalled package."
+msgid_plural "Build folders of {n} uninstalled packages."
+msgstr[0] "Byggmapp för {n} avinstallerat paket."
+msgstr[1] "Byggmappar för {n} avinstallerade paket."
+
+msgid "Runtimes no app uses. Size unknown."
+msgstr "Körmiljöer som ingen app använder. Storleken är okänd."
+
+msgid "All images are in use."
+msgstr "Alla avbilder används."
+
+#, python-brace-format
+msgid "{n} unused image: {names}."
+msgid_plural "{n} unused images: {names}."
+msgstr[0] "{n} oanvänd avbild: {names}."
+msgstr[1] "{n} oanvända avbilder: {names}."
+
+msgid "Includes the build cache."
+msgstr "Inkluderar byggcachen."
+
+msgid "Docker not running."
+msgstr "Docker körs inte."
+
+msgid "Size unknown without the docker group."
+msgstr "Storleken är okänd utan medlemskap i gruppen docker."
+
+#, python-brace-format
+msgid "{engine} not responding."
+msgstr "{engine} svarar inte."
+
+msgid "Remove now"
+msgstr "Ta bort nu"
+
+#, python-brace-format
+msgid ""
+"Clean up now?\n"
+"Permanently removes: {parts}."
+msgstr ""
+"Städa upp nu?\n"
+"Tar permanent bort: {parts}."
+
+msgid "Remove"
+msgstr "Ta bort"
+
+msgid "installed"
+msgstr "installerat"
+
+msgid "not installed"
+msgstr "inte installerat"
+
+msgid "not working"
+msgstr "fungerar inte"
+
+#, python-brace-format
+msgid ""
+"Remove {name}?\n"
+"Resets its settings."
+msgstr ""
+"Ta bort {name}?\n"
+"Återställer dess inställningar."
+
+msgid "State"
+msgstr "Tillstånd"
+
+msgid "Rebuild"
+msgstr "Bygg om"
+
+msgid "One is enough."
+msgstr "Det räcker med en."
+
+msgid "Install"
+msgstr "Installera"
+
+msgid "The firmware is up to date."
+msgstr "Den fasta programvaran är aktuell."
+
+msgid "Some updates are applied on the next reboot."
+msgstr "Vissa uppdateringar tillämpas vid nästa omstart."
+
+msgid "Update now"
+msgstr "Uppdatera nu"
+
+msgid "Stopping"
+msgstr "Stoppar"
+
+msgid "Done"
+msgstr "Klart"
+
+msgid "Failed"
+msgstr "Misslyckades"
+
+msgid "Back"
+msgstr "Tillbaka"
+
+msgid "Reading the system"
+msgstr "Läser av systemet"
+
+msgid "Ends it immediately."
+msgstr "Avslutar den omedelbart."
+
+msgid "Sends Ctrl+C."
+msgstr "Skickar Ctrl+C."
+
+msgid "Stop the operation?"
+msgstr "Stoppa åtgärden?"
+
+#, python-brace-format
+msgid "needs {package}"
+msgstr "behöver {package}"
+
+msgid "answer required"
+msgstr "svar krävs"
+
+msgid "running"
+msgstr "körs"
+
+msgid "up to date"
+msgstr "aktuellt"
+
+msgid "offline"
+msgstr "offline"
+
+#, python-brace-format
+msgid "{n} error"
+msgid_plural "{n} errors"
+msgstr[0] "{n} fel"
+msgstr[1] "{n} fel"
+
+msgid "No errors since boot."
+msgstr "Inga fel sedan systemet startades."
+
+msgid "No other errors since boot."
+msgstr "Inga andra fel sedan systemet startades."
+
+#, python-brace-format
+msgid "{n} hidden"
+msgstr "{n} dolda"
+
+msgid "Time"
+msgstr "Tid"
+
+msgid "From"
+msgstr "Från"
+
+msgid "Hide messages like this"
+msgstr "Dölj meddelanden av det här slaget"
+
+msgid "Entry"
+msgstr "Post"
+
+msgid "Hidden messages"
+msgstr "Dolda meddelanden"
+
+msgid "Nothing hidden."
+msgstr "Inget är dolt."
+
+msgid "Ranked"
+msgstr "Rangordnade"
+
+msgid "weekly"
+msgstr "varje vecka"
+
+msgid "manual only"
+msgstr "endast manuellt"
+
+msgid "Ranking"
+msgstr "Rangordning"
+
+msgid "needs reflector"
+msgstr "behöver reflector"
+
+msgid "Refresh now"
+msgstr "Uppdatera nu"
+
+msgid "Refresh"
+msgstr "Uppdatera"
+
+msgid "Edit list"
+msgstr "Redigera listan"
+
+msgid "The changes are lost."
+msgstr "Ändringarna går förlorade."
+
+msgid "Discard changes?"
+msgstr "Kasta ändringarna?"
+
+msgid "Save"
+msgstr "Spara"
+
+msgid "today"
+msgstr "i dag"
+
+msgid "yesterday"
+msgstr "i går"
+
+#, python-brace-format
+msgid "{n} days ago"
+msgstr "för {n} dagar sedan"
+
+msgid "Offline. Showing the cache."
+msgstr "Offline. Visar cachade data."
+
+msgid "Mark as unread"
+msgstr "Markera som oläst"
+
+msgid "Mark as read"
+msgstr "Markera som läst"
+
+msgid "Article"
+msgstr "Artikel"
+
+msgid "Search packages"
+msgstr "Sök paket"
+
+msgid "no source"
+msgstr "ingen källa"
+
+msgid "Installed by choice"
+msgstr "Installerat på eget initiativ"
+
+msgid "Installed"
+msgstr "Installerat"
+
+msgid "Searching"
+msgstr "Söker"
+
+msgid "Repositories"
+msgstr "Förråd"
+
+msgid "No matches"
+msgstr "Inga träffar"
+
+msgid "Description"
+msgstr "Beskrivning"
+
+msgid "Source"
+msgstr "Källa"
+
+msgid "Version"
+msgstr "Version"
+
+msgid "License"
+msgstr "Licens"
+
+msgid "Size"
+msgstr "Storlek"
+
+msgid "Website"
+msgstr "Webbplats"
+
+msgid "Dependencies"
+msgstr "Beroenden"
+
+msgid "Maintainer"
+msgstr "Underhållare"
+
+msgid "none, orphaned"
+msgstr "ingen, föräldralöst"
+
+msgid "Votes"
+msgstr "Röster"
+
+msgid "Changed"
+msgstr "Ändrat"
+
+msgid "Out of date since"
+msgstr "Inaktuell sedan"
+
+msgid "Built"
+msgstr "Byggt"
+
+msgid "Since"
+msgstr "Sedan"
+
+msgid "by choice"
+msgstr "på eget initiativ"
+
+msgid "as a dependency"
+msgstr "som beroende"
+
+msgid "Reason"
+msgstr "Orsak"
+
+msgid "Needed by"
+msgstr "Behövs av"
+
+msgid "no"
+msgstr "nej"
+
+msgid "clean-up skips it"
+msgstr "städningen hoppar över det"
+
+msgid "stays for now"
+msgstr "behålls tills vidare"
+
+msgid "Install an older version"
+msgstr "Installera en äldre version"
+
+msgid "needs paru or yay"
+msgstr "kräver paru eller yay"
+
+msgid "Install from the AUR"
+msgstr "Installera från AUR"
+
+msgid "Show the PKGBUILD"
+msgstr "Visa PKGBUILD"
+
+msgid "Keep"
+msgstr "Behåll"
+
+msgid "Stop keeping"
+msgstr "Sluta behålla"
+
+#, python-brace-format
+msgid "Install {n} and remove {m}"
+msgstr "Installera {n} och ta bort {m}"
+
+#, python-brace-format
+msgid ""
+"Install {install} and remove {remove}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+"Installera {install} och ta bort {remove}?\n"
+"Tar bort med pacman -Rns."
+
+msgid "Change"
+msgstr "Ändra"
+
+#, python-brace-format
+msgid "Install {n} from the repositories"
+msgstr "Installera {n} från förråden"
+
+#, python-brace-format
+msgid "Install {n} from the AUR"
+msgstr "Installera {n} från AUR"
+
+#, python-brace-format
+msgid "Remove {n}"
+msgstr "Ta bort {n}"
+
+msgid "Marked"
+msgstr "Markerade"
+
+msgid "Older versions"
+msgstr "Äldre versioner"
+
+msgid "Arch Linux Archive unreachable"
+msgstr "Arch Linux Archive kan inte nås"
+
+msgid "No other version available."
+msgstr "Ingen annan version tillgänglig."
+
+msgid "in the cache"
+msgstr "i cachen"
+
+msgid "in the archive"
+msgstr "i arkivet"
+
+#, python-brace-format
+msgid "Install {name} {version}?"
+msgstr "Installera {name} {version}?"
+
+msgid "Every configuration is up to date."
+msgstr "Alla konfigurationer är aktuella."
+
+msgid "Loading"
+msgstr "Läser in"
+
+msgid "Restore the saved version"
+msgstr "Återställ den sparade versionen"
+
+msgid "Restore"
+msgstr "Återställ"
+
+#, python-brace-format
+msgid ""
+"Restore the saved version?\n"
+"Replaces {target}."
+msgstr ""
+"Återställa den sparade versionen?\n"
+"Ersätter {target}."
+
+msgid ""
+"Keep the current version?\n"
+"Deletes the saved version."
+msgstr ""
+"Behålla den aktuella versionen?\n"
+"Tar bort den sparade versionen."
+
+msgid "Use the new version"
+msgstr "Använd den nya versionen"
+
+msgid "Use"
+msgstr "Använd"
+
+#, python-brace-format
+msgid ""
+"Use the new version?\n"
+"Replaces {target}."
+msgstr ""
+"Använda den nya versionen?\n"
+"Ersätter {target}."
+
+msgid ""
+"Keep the current version?\n"
+"Deletes the new version."
+msgstr ""
+"Behålla den aktuella versionen?\n"
+"Tar bort den nya versionen."
+
+msgid "merge required"
+msgstr "sammanslagning krävs"
+
+msgid "Keep the current version"
+msgstr "Behåll den aktuella versionen"
+
+msgid "needs a diff tool"
+msgstr "behöver ett jämförelseverktyg"
+
+#, python-brace-format
+msgid "Merge in {tool}"
+msgstr "Slå ihop i {tool}"
+
+msgid "Merge"
+msgstr "Slå ihop"
+
+msgid "Package management"
+msgstr "Pakethantering"
+
+msgid "Removes a stale lock, updates the keyring and the system."
+msgstr "Tar bort ett övergivet lås och uppdaterar nyckelringen och systemet."
+
+msgid "Keyring"
+msgstr "Nyckelring"
+
+msgid "Rebuilds the keyring from the keyring packages."
+msgstr "Återskapar nyckelringen från nyckelringspaketen."
+
+msgid "Package files"
+msgstr "Paketfiler"
+
+msgid "Finds packages with missing or altered files."
+msgstr "Hittar paket med saknade eller ändrade filer."
+
+msgid "Not a text file."
+msgstr "Inte en textfil."
+
+msgid "Update without the AUR"
+msgstr "Uppdatera utan AUR"
+
+#, python-brace-format
+msgid "{file} not readable"
+msgstr "{file} kan inte läsas"
+
+#, python-brace-format
+msgid "{name} left out: {why}."
+msgstr "{name} utelämnas: {why}."
+
+#, python-brace-format
+msgid "Not in the AUR: {names}."
+msgstr "Finns inte i AUR: {names}."
+
+msgid "edited"
+msgstr "redigerat"
+
+#, python-brace-format
+msgid "Update {names}?"
+msgstr "Uppdatera {names}?"
+
+#, python-brace-format
+msgid "Install {names}?"
+msgstr "Installera {names}?"
+
+#, python-brace-format
+msgid ""
+"Remove {names}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+"Ta bort {names}?\n"
+"Tar bort med pacman -Rns."
+
+#, python-brace-format
+msgid "Also removes {n} package: {names}."
+msgid_plural "Also removes {n} packages: {names}."
+msgstr[0] "Tar även bort {n} paket: {names}."
+msgstr[1] "Tar även bort {n} paket: {names}."
+
+#, python-brace-format
+msgid "{done} of {total} done"
+msgstr "{done} av {total} klara"
+
+msgid "Restarting"
+msgstr "Startar om"
+
+msgid "The next update installs the newest version again. IgnorePkg in /etc/pacman.conf prevents that."
+msgstr "Vid nästa uppdatering installeras den senaste versionen igen. IgnorePkg i /etc/pacman.conf förhindrar det."
+
+#, python-brace-format
+msgid "{n} package with altered files: {names}."
+msgid_plural "{n} packages with altered files: {names}."
+msgstr[0] "{n} paket med ändrade filer: {names}."
+msgstr[1] "{n} paket med ändrade filer: {names}."
+
+msgid "Try again"
+msgstr "Försök igen"
+
+msgid "Leave anyway?"
+msgstr "Lämna ändå?"
+
+msgid "The operation ends in the background."
+msgstr "Åtgärden slutförs i bakgrunden."
+
+#, python-brace-format
+msgid "{title} stopped"
+msgstr "{title} stoppades"
+
+#, python-brace-format
+msgid "Reinstall {n} package?"
+msgid_plural "Reinstall {n} packages?"
+msgstr[0] "Installera om {n} paket?"
+msgstr[1] "Installera om {n} paket?"
+
+msgid "Changes to their files are lost."
+msgstr "Ändringar i deras filer går förlorade."
+
+msgid "Reinstall"
+msgstr "Installera om"
+
+msgid "An update was interrupted. The system may not start until it is finished."
+msgstr "En uppdatering avbröts. Systemet kanske inte startar förrän den har slutförts."
+
+msgid "new kernel"
+msgstr "ny kärna"
+
+#, python-brace-format
+msgid "Restart {unit}?"
+msgstr "Starta om {unit}?"
+
+msgid "Ends the session. Unsaved work is lost."
+msgstr "Avslutar sessionen. Osparat arbete går förlorat."
+
+#, python-brace-format
+msgid "Stop {unit}?"
+msgstr "Stoppa {unit}?"
+
+#, python-brace-format
+msgid "Disable {unit}?"
+msgstr "Inaktivera {unit}?"
+
+msgid "The next boot has no graphical session."
+msgstr "Nästa systemstart saknar grafisk session."
+
+msgid "failed"
+msgstr "misslyckades"
+
+msgid "starting"
+msgstr "startar"
+
+msgid "not loaded"
+msgstr "inte inläst"
+
+msgid "stopped"
+msgstr "stoppad"
+
+msgid "User"
+msgstr "Användare"
+
+msgid "System"
+msgstr "System"
+
+msgid "enabled"
+msgstr "aktiverad"
+
+msgid "starts when asked"
+msgstr "startar vid begäran"
+
+msgid "started by others"
+msgstr "startas av andra"
+
+msgid "masked"
+msgstr "maskerad"
+
+msgid "Autostart"
+msgstr "Autostart"
+
+msgid "Log"
+msgstr "Logg"
+
+msgid "No log entries."
+msgstr "Inga loggposter."
+
+msgid "Stop"
+msgstr "Stoppa"
+
+msgid "Start"
+msgstr "Starta"
+
+msgid "Disable"
+msgstr "Inaktivera"
+
+msgid "Enable"
+msgstr "Aktivera"
+
+msgid "Light"
+msgstr "Ljust"
+
+msgid "Dark"
+msgstr "Mörkt"
+
+msgid "none"
+msgstr "ingen"
+
+msgid "on"
+msgstr "på"
+
+msgid "off"
+msgstr "av"
+
+#, python-brace-format
+msgid "{name}, automatic"
+msgstr "{name}, automatiskt"
+
+msgid "Important"
+msgstr "Viktigt"
+
+msgid "updates, warnings and errors"
+msgstr "uppdateringar, varningar och fel"
+
+msgid "Off"
+msgstr "Av"
+
+msgid "All"
+msgstr "Alla"
+
+msgid "Automatic"
+msgstr "Automatiskt"
+
+msgid "follows the desktop"
+msgstr "följer skrivbordet"
+
+msgid "Default"
+msgstr "Standard"
+
+msgid "Small"
+msgstr "Liten"
+
+msgid "Medium"
+msgstr "Mellan"
+
+msgid "Large"
+msgstr "Stor"
+
+msgid "Verbose"
+msgstr "Utförligt"
+
+msgid "terminal, every command and prompt"
+msgstr "terminal, varje kommando och fråga"
+
+msgid "Compact"
+msgstr "Kompakt"
+
+msgid "progress, prompts as dialogs"
+msgstr "förlopp, frågor i dialogrutor"
+
+msgid "Appearance"
+msgstr "Utseende"
+
+#, python-brace-format
+msgid "settings.yaml not saved: {error}"
+msgstr "settings.yaml kunde inte sparas: {error}"
+
+msgid ""
+"Disable the AUR review?\n"
+"Not recommended. Anyone can publish in the AUR, and packages are then built without showing their files.\n"
+msgstr ""
+"Inaktivera AUR-granskningen?\n"
+"Rekommenderas inte. Vem som helst kan publicera i AUR och paketen byggs då utan att filerna visas.\n"
+
+msgid ""
+"Enable the connector?\n"
+"Mainly for the Arch OS extension for GNOME, over D-Bus. Any program of the session can then read the system and start operations. Root access still requires the password.\n"
+msgstr ""
+"Aktivera anslutningen?\n"
+"Främst för Arch OS-tillägget för GNOME via D-Bus. Alla program i sessionen kan då läsa systeminformationen och starta åtgärder. Rotåtkomst kräver fortfarande lösenordet.\n"
+
+msgid "desktop accent color"
+msgstr "skrivbordets accentfärg"
+
+msgid "first installed"
+msgstr "först installerade"
+
+msgid "paru, else yay"
+msgstr "paru, annars yay"
+
+msgid "None"
+msgstr "Ingen"
+
+msgid "no AUR"
+msgstr "inget AUR"
+
+msgid "Desktop"
+msgstr "Skrivbord"
+
+msgid "Booted"
+msgstr "Startad"
+
+msgid "Kernel"
+msgstr "Kärna"
+
+msgid "Themes"
+msgstr "Teman"
+
+msgid "Commands"
+msgstr "Kommandon"
+
+#, python-brace-format
+msgid "settings.yaml ignored: {error}"
+msgstr "settings.yaml ignoreras: {error}"
+
+#, python-brace-format
+msgid "Theme skipped: {error}"
+msgstr "Temat hoppades över: {error}"
+
+msgid "Press any key"
+msgstr "Tryck på valfri tangent"
+
+#, python-brace-format
+msgid "1 unread news item"
+msgid_plural "{n} unread news"
+msgstr[0] "1 oläst nyhet"
+msgstr[1] "{n} olästa nyheter"
+
+#, python-brace-format
+msgid "{n} package without source: {names}."
+msgid_plural "{n} packages without source: {names}."
+msgstr[0] "{n} paket utan källa: {names}."
+msgstr[1] "{n} paket utan källa: {names}."
+
+#, python-brace-format
+msgid "Requires {package}."
+msgstr "Kräver {package}."
+
+#, python-brace-format
+msgid "{helper} not working. Rebuild it on the Optional packages page."
+msgstr "{helper} fungerar inte. Bygg om det på sidan Valfria paket."
+
+msgid "AUR unreachable."
+msgstr "AUR kan inte nås."
+
+msgid "Flatpak remotes unreachable."
+msgstr "Flatpak-fjärrkällorna kan inte nås."
+
+msgid "The system is up to date."
+msgstr "Systemet är aktuellt."
+
+msgid "Read the news"
+msgstr "Läs nyheterna"
+
+msgid "Install now"
+msgstr "Installera nu"
+
+msgid "Looking for updates"
+msgstr "Söker efter uppdateringar"
+
+msgid "Filter"
+msgstr "Filtrera"
+
+msgid "Official packages"
+msgstr "Officiella paket"
+
+msgid "window only"
+msgstr "endast fönster"
+
+msgid "not on the console"
+msgstr "inte i konsolen"
+
+msgid "Finish the update?"
+msgstr "Slutföra uppdateringen?"
+
+msgid "Reinstalls its packages and installs all pending updates."
+msgstr "Installerar om dess paket och installerar alla väntande uppdateringar."
+
+#, python-brace-format
+msgid "Log: {path}"
+msgstr "Logg: {path}"
+
+msgid "Check again"
+msgstr "Kontrollera igen"
+
+msgid "Checking"
+msgstr "Kontrollerar"
+
+msgid "No"
+msgstr "Nej"
+
+msgid "Yes"
+msgstr "Ja"
+
+msgid "Password required."
+msgstr "Lösenord krävs."
+
+msgid "Wrong password."
+msgstr "Fel lösenord."
+
+msgid "Enter the sudo password."
+msgstr "Ange sudo-lösenordet."
+
+msgid "Finding what to clean up"
+msgstr "Söker efter det som kan städas upp"
+
+msgid "Cleaning up"
+msgstr "Städar upp"
+
+msgid ""
+"Clean up now?\n"
+"Permanently removes the chosen parts.\n"
+msgstr ""
+"Städa upp nu?\n"
+"Tar permanent bort de valda delarna.\n"
+
+msgid "Removing unneeded packages"
+msgstr "Tar bort paket som inte behövs"
+
+msgid "Trimming the package cache"
+msgstr "Rensar paketcache"
+
+msgid "Removing old AUR builds"
+msgstr "Tar bort gamla AUR-byggen"
+
+msgid "Removing unused Flatpak runtimes"
+msgstr "Tar bort oanvända Flatpak-körmiljöer"
+
+msgid "Removing unused Docker images and the build cache"
+msgstr "Tar bort oanvända Docker-avbilder och byggcachen"
+
+msgid "Removing unused Podman images"
+msgstr "Tar bort oanvända Podman-avbilder"
+
+msgid ""
+"Another package build running\n"
+"Wait until it finishes.\n"
+msgstr ""
+"Ett annat paketbygge pågår.\n"
+"Vänta tills det är klart.\n"
+
+msgid "Switching the update notification"
+msgstr "Ändrar uppdateringsaviseringen"
+
+msgid "Setting up the update indicator"
+msgstr "Konfigurerar uppdateringsindikatorn"
+
+msgid "Showing a notification"
+msgstr "Visar en avisering"
+
+msgid "Closing the notification"
+msgstr "Stänger aviseringen"
+
+msgid "Opening the manager"
+msgstr "Öppnar hanteraren"
+
+msgid "Checking the connection"
+msgstr "Kontrollerar anslutningen"
+
+msgid "Installing the GNOME extension"
+msgstr "Installerar GNOME-tillägget"
+
+msgid "Removing the GNOME extension"
+msgstr "Tar bort GNOME-tillägget"
+
+msgid ""
+"Remove the extension?\n"
+"Resets its settings.\n"
+msgstr ""
+"Ta bort tillägget?\n"
+"Återställer dess inställningar.\n"
+
+msgid ""
+"Program path unusable\n"
+"Move the program to a path without \" \\ ` $ %.\n"
+msgstr ""
+"Programsökvägen kan inte användas.\n"
+"Flytta programmet till en sökväg utan tecknen \" \\\\ ` $ %.\n"
+
+msgid "Extension not installed"
+msgstr "Tillägget är inte installerat"
+
+msgid ""
+"Extension installed by a package\n"
+"Remove it on the Packages page.\n"
+msgstr ""
+"Tillägget installerades av ett paket.\n"
+"Ta bort det på sidan Paket.\n"
+
+msgid "Update indicator not set up"
+msgstr "Uppdateringsindikatorn är inte konfigurerad"
+
+msgid "Checking the optional packages"
+msgstr "Kontrollerar de valfria paketen"
+
+msgid "Resolving the dependencies"
+msgstr "Löser beroendena"
+
+msgid ""
+"Remove the packages?\n"
+"Removes with pacman -Rns.\n"
+msgstr ""
+"Ta bort paketen?\n"
+"Tar bort med pacman -Rns.\n"
+
+msgid "AUR unreachable"
+msgstr "AUR kan inte nås"
+
+msgid ""
+"System not up to date\n"
+"Update first.\n"
+msgstr ""
+"Systemet är inte aktuellt.\n"
+"Uppdatera först.\n"
+
+msgid ""
+"AUR package not reviewed\n"
+"Try again.\n"
+msgstr ""
+"AUR-paketet granskades inte.\n"
+"Försök igen.\n"
+
+msgid "Checking the firmware"
+msgstr "Kontrollerar den fasta programvaran"
+
+msgid "Updating the firmware"
+msgstr "Uppdaterar den fasta programvaran"
+
+msgid ""
+"Update the firmware?\n"
+"Keep the device connected until done.\n"
+msgstr ""
+"Uppdatera den fasta programvaran?\n"
+"Låt enheten vara ansluten tills det är klart.\n"
+
+msgid "Loading the firmware metadata"
+msgstr "Läser in metadata för fast programvara"
+
+msgid "Installing the firmware"
+msgstr "Installerar den fasta programvaran"
+
+msgid "Firmware metadata not loaded"
+msgstr "Metadata för fast programvara har inte lästs in"
+
+msgid "Reading the mirror list"
+msgstr "Läser spegellistan"
+
+msgid "Ranking the mirrors"
+msgstr "Rangordnar speglarna"
+
+msgid "Saving the mirror list"
+msgstr "Sparar spegellistan"
+
+msgid ""
+"Mirrors not ranked\n"
+"No internet connection.\n"
+msgstr ""
+"Speglarna rangordnades inte.\n"
+"Ingen internetanslutning.\n"
+
+msgid ""
+"reflector failed\n"
+"journalctl -u reflector\n"
+msgstr ""
+"reflector misslyckades.\n"
+"journalctl -u reflector\n"
+
+msgid ""
+"Mirror list without a server\n"
+"The list stays as it was.\n"
+msgstr ""
+"Spegellistan saknar server.\n"
+"Listan lämnas oförändrad.\n"
+
+msgid ""
+"Mirror list with other settings\n"
+"Only Server and CacheServer are allowed.\n"
+msgstr ""
+"Spegellistan innehåller andra inställningar.\n"
+"Endast Server och CacheServer tillåts.\n"
+
+msgid "Listing the installed packages"
+msgstr "Listar installerade paket"
+
+msgid "Searching the repositories"
+msgstr "Söker i förråden"
+
+msgid "Asking the AUR"
+msgstr "Frågar AUR"
+
+msgid "Reading the package details"
+msgstr "Läser paketuppgifterna"
+
+msgid "Listing the package versions"
+msgstr "Listar paketversionerna"
+
+msgid "Loading the PKGBUILD"
+msgstr "Läser in PKGBUILD"
+
+msgid "Installing and removing"
+msgstr "Installerar och tar bort"
+
+msgid ""
+"Install and remove the packages?\n"
+"Removes with pacman -Rns.\n"
+msgstr ""
+"Installera och ta bort paketen?\n"
+"Tar bort med pacman -Rns.\n"
+
+msgid "Installing the older version"
+msgstr "Installerar den äldre versionen"
+
+msgid "Changing the install reason"
+msgstr "Ändrar installationsorsaken"
+
+msgid ""
+"Package not found\n"
+"Refresh the package list.\n"
+msgstr ""
+"Paketet hittades inte.\n"
+"Uppdatera paketlistan.\n"
+
+msgid "Finding configuration updates"
+msgstr "Söker efter konfigurationsuppdateringar"
+
+msgid "Comparing the configuration"
+msgstr "Jämför konfigurationen"
+
+msgid "Applying the configuration update"
+msgstr "Tillämpar konfigurationsuppdateringen"
+
+msgid ""
+"Use the new or saved version?\n"
+"Replaces the current version.\n"
+msgstr ""
+"Använd den nya eller sparade versionen?\n"
+"Ersätter den aktuella versionen.\n"
+
+msgid "Taking a snapshot"
+msgstr "Tar en ögonblicksbild"
+
+msgid ""
+"Keep the current version?\n"
+"Deletes the new or saved version.\n"
+msgstr ""
+"Behålla den aktuella versionen?\n"
+"Tar bort den nya eller sparade versionen.\n"
+
+msgid "Merging the configuration"
+msgstr "Slår ihop konfigurationen"
+
+msgid "Files not comparable"
+msgstr "Filerna kan inte jämföras"
+
+msgid "Configuration update not found"
+msgstr "Konfigurationsuppdateringen hittades inte"
+
+msgid ""
+"Nothing merged\n"
+"The new version stays pending.\n"
+msgstr ""
+"Inget slogs ihop.\n"
+"Den nya versionen väntar fortfarande.\n"
+
+msgid ""
+"Merged configuration invalid\n"
+"visudo check failed. Nothing changed.\n"
+msgstr ""
+"Den sammanslagna konfigurationen är ogiltig.\n"
+"visudo-kontrollen misslyckades. Inget ändrades.\n"
+
+msgid "Merge required"
+msgstr "Sammanslagning krävs"
+
+msgid "Diff tool not installed"
+msgstr "Jämförelseverktyget är inte installerat"
+
+msgid "Repairing the package management"
+msgstr "Reparerar pakethanteringen"
+
+msgid "Removing the stale lock"
+msgstr "Tar bort det övergivna låset"
+
+msgid "Reinstalling the broken package"
+msgstr "Installerar om det trasiga paketet"
+
+msgid "Updating the keyring"
+msgstr "Uppdaterar nyckelringen"
+
+msgid "Updating the system"
+msgstr "Uppdaterar systemet"
+
+msgid "Recreating the keyring"
+msgstr "Återskapar nyckelringen"
+
+msgid ""
+"Recreate the keyring?\n"
+"Keys imported by hand are lost.\n"
+msgstr ""
+"Återskapa nyckelringen?\n"
+"Manuellt importerade nycklar går förlorade.\n"
+
+msgid "Checking the files of every package"
+msgstr "Kontrollerar filerna i varje paket"
+
+msgid "Checking the files"
+msgstr "Kontrollerar filerna"
+
+msgid "Reinstalling the altered packages"
+msgstr "Installerar om de ändrade paketen"
+
+msgid ""
+"Reinstall the packages?\n"
+"Changes to their files are lost.\n"
+msgstr ""
+"Installera om paketen?\n"
+"Ändringar i deras filer går förlorade.\n"
+
+msgid ""
+"Package manager running\n"
+"Wait until it finishes.\n"
+msgstr ""
+"Pakethanteraren körs.\n"
+"Vänta tills den är klar.\n"
+
+msgid ""
+"Unexpected keyring location\n"
+"GPGDir in pacman.conf does not end in gnupg.\n"
+msgstr ""
+"Oväntad plats för nyckelringen.\n"
+"GPGDir i pacman.conf slutar inte med gnupg.\n"
+
+msgid "Files not checked"
+msgstr "Filerna kontrollerades inte"
+
+msgid ""
+"Packages not in the repositories\n"
+"Reinstall them by hand.\n"
+msgstr ""
+"Paket som saknas i förråden.\n"
+"Installera om dem manuellt.\n"
+
+msgid "Listing the services"
+msgstr "Listar tjänsterna"
+
+msgid "Reading the service log"
+msgstr "Läser tjänsteloggen"
+
+msgid "Changing the service"
+msgstr "Ändrar tjänsten"
+
+msgid "Reading the system state"
+msgstr "Läser systemets tillstånd"
+
+msgid ""
+"Restart now?\n"
+"Unsaved work is lost.\n"
+msgstr ""
+"Starta om nu?\n"
+"Osparat arbete går förlorat.\n"
+
+msgid "Reading the system log"
+msgstr "Läser systemloggen"
+
+msgid "Checking for updates"
+msgstr "Söker efter uppdateringar"
+
+msgid "Loading the Arch Linux news"
+msgstr "Läser in nyheterna från Arch Linux"
+
+msgid "Waiting for the running update"
+msgstr "Väntar på den pågående uppdateringen"
+
+msgid "AUR packages"
+msgstr "AUR-paket"
+
+msgid "Flatpak apps"
+msgstr "Flatpak-appar"
+
+msgid ""
+"Update check failed\n"
+"Mirrors unreachable.\n"
+msgstr ""
+"Uppdateringskontrollen misslyckades.\n"
+"Speglarna kan inte nås.\n"
+
+msgid ""
+"AUR update failed\n"
+"Everything else is up to date.\n"
+msgstr ""
+"AUR-uppdateringen misslyckades.\n"
+"Allt annat är aktuellt.\n"
+
+msgid ""
+"Update check timed out\n"
+"An update is still running.\n"
+msgstr ""
+"Tidsgränsen för uppdateringskontrollen överskreds.\n"
+"En uppdatering pågår fortfarande.\n"
+
+msgid ""
+"AUR unreachable\n"
+"Everything else is up to date.\n"
+msgstr ""
+"AUR kan inte nås.\n"
+"Allt annat är aktuellt.\n"
+
+msgid ""
+"News not loaded\n"
+"Showing the cache.\n"
+msgstr ""
+"Nyheterna kunde inte läsas in.\n"
+"Visar cachade nyheter.\n"
+
+msgid ""
+"Another package build running\n"
+"Everything else is up to date.\n"
+msgstr ""
+"Ett annat paketbygge pågår.\n"
+"Allt annat är aktuellt.\n"
+
+msgid ""
+"Another update running\n"
+"Wait until it finishes.\n"
+msgstr ""
+"En annan uppdatering pågår.\n"
+"Vänta tills den är klar.\n"
+
+msgid ""
+"AUR updates left out\n"
+"Everything else is up to date.\n"
+msgstr ""
+"AUR-uppdateringar utelämnades.\n"
+"Allt annat är aktuellt.\n"
+
+msgid ""
+"AUR update canceled\n"
+"Everything else is up to date.\n"
+msgstr ""
+"AUR-uppdateringen avbröts.\n"
+"Allt annat är aktuellt.\n"
+
+msgid "Package no longer on the server"
+msgstr "Paketet finns inte längre på servern"
+
+msgid ""
+"Script not readable\n"
+"Report it to the maintainer in the AUR.\n"
+msgstr ""
+"Skriptet kan inte läsas.\n"
+"Rapportera det till underhållaren i AUR.\n"
+
+msgid "Package database locked"
+msgstr "Paketdatabasen är låst"
+
+msgid ""
+"Signature not verified\n"
+"Renew the keyring with Repair.\n"
+msgstr ""
+"Signaturen kunde inte verifieras.\n"
+"Förnya nyckelringen med Reparera.\n"
+
+msgid ""
+"File conflict\n"
+"Remove or move the file.\n"
+msgstr ""
+"Filkonflikt.\n"
+"Ta bort eller flytta filen.\n"
+
+msgid ""
+"Download failed\n"
+"Check the connection or rank the mirrors.\n"
+msgstr ""
+"Hämtningen misslyckades.\n"
+"Kontrollera anslutningen eller rangordna speglarna.\n"
+
+msgid "Disk full"
+msgstr "Disken är full"
+
+msgid "Dependency would break"
+msgstr "Ett beroende skulle gå sönder"
+
+msgid "Package database not verified"
+msgstr "Paketdatabasen kunde inte verifieras"
+
+msgid "Missing dependency"
+msgstr "Beroende saknas"
+
+msgid "No internet connection"
+msgstr "Ingen internetanslutning"
+
+msgid ""
+"User not in sudoers\n"
+"Add the user to wheel and allow wheel with visudo.\n"
+msgstr ""
+"Användaren finns inte i sudoers.\n"
+"Lägg till användaren i wheel och tillåt wheel med visudo.\n"
+
+msgid ""
+"Password refused\n"
+"Too many attempts lock the account for a while.\n"
+msgstr ""
+"Lösenordet nekades.\n"
+"För många försök låser kontot en stund.\n"
+
+msgid "No password entered in time"
+msgstr "Inget lösenord angavs i tid"
+
+msgid ""
+"AUR helper built for an older pacman\n"
+"Rebuild it.\n"
+msgstr ""
+"AUR-hjälpprogrammet byggdes för en äldre pacman.\n"
+"Bygg om det.\n"
+
+msgid "AUR"
+msgstr "AUR"
+
+msgid "Builds and updates packages from the AUR."
+msgstr "Bygger och uppdaterar paket från AUR."
+
+msgid "Built with makepkg. Installs git and base-devel."
+msgstr "Byggs med makepkg. Installerar git och base-devel."
+
+msgid "Flatpak"
+msgstr "Flatpak"
+
+msgid "Updates and cleans up Flatpak apps."
+msgstr "Uppdaterar och städar upp Flatpak-appar."
+
+msgid "Updates the firmware of the device."
+msgstr "Uppdaterar enhetens fasta programvara."
+
+msgid "Ranks the mirrors by speed."
+msgstr "Rangordnar speglarna efter hastighet."
+
+msgid "Runs weekly. Country from the time zone."
+msgstr "Körs varje vecka. Landet hämtas från tidszonen."
+
+msgid "Merges configuration updates."
+msgstr "Slår ihop konfigurationsuppdateringar."
+
+msgid "Opens a window."
+msgstr "Öppnar ett fönster."
+
+msgid "Runs in the terminal."
+msgstr "Körs i terminalen."
+
+msgid "Notifications"
+msgstr "Aviseringar"
+
+msgid "Shows desktop notifications about new updates, questions and failed runs."
+msgstr "Visar skrivbordsaviseringar om nya uppdateringar, frågor och misslyckade körningar."
+
+msgid "GNOME extension"
+msgstr "GNOME-tillägg"
+
+msgid "Arch Linux Updates Indicator shows updates in the top bar."
+msgstr "Arch Linux Updates Indicator visar uppdateringar i toppraden."
+
+msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
+msgstr "Installeras från extensions.gnome.org. GNOME Shell ber om bekräftelse."
+
+msgid "every hour"
+msgstr "varje timme"
+
+msgid "every day"
+msgstr "varje dag"
+
+msgid "every week"
+msgstr "varje vecka"
+
+msgid "Update, maintain and repair Arch Linux"
+msgstr "Uppdatera, underhåll och reparera Arch Linux"
+
+msgid "update;upgrade;package;pacman;AUR;Flatpak;mirror;clean-up;"
+msgstr "uppdatera;uppgradera;paket;pacman;AUR;Flatpak;spegel;städa upp;"
+
+msgid "needs a desktop"
+msgstr "behöver ett skrivbord"
+
+msgid "needs GNOME"
+msgstr "behöver GNOME"
