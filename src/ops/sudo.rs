@@ -70,8 +70,9 @@ pub(super) fn confirm() {
 fn renew(every: Duration, validated: fn() -> bool) {
     loop {
         std::thread::sleep(every);
-        if CONFIRMED.load(Ordering::Relaxed) && !validated() {
-            CONFIRMED.store(false, Ordering::Relaxed);
+        // Taken back before sudo is asked, so what it lets through meanwhile counts.
+        if CONFIRMED.swap(false, Ordering::Relaxed) && validated() {
+            confirm();
         }
     }
 }
@@ -90,20 +91,27 @@ fn validated() -> bool {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
 
     use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(5);
 
     #[test]
     fn a_time_stamp_that_ran_out_is_left_alone_until_sudo_lets_one_through() {
         static ASKED: AtomicUsize = AtomicUsize::new(0);
         const EVERY: Duration = Duration::from_millis(1);
         fn refused() -> bool {
-            ASKED.fetch_add(1, Ordering::SeqCst);
+            // Sudo lets a program through while it refuses the third.
+            if ASKED.fetch_add(1, Ordering::SeqCst) == 2 {
+                confirm();
+            }
             false
         }
         std::thread::spawn(|| renew(EVERY, refused));
-        for asked in 1..=2 {
-            while ASKED.load(Ordering::SeqCst) < asked {
+        for asked in [1, 2, 4] {
+            let since = Instant::now();
+            while ASKED.load(Ordering::SeqCst) < asked && since.elapsed() < LIMIT {
                 std::thread::sleep(EVERY);
             }
             std::thread::sleep(50 * EVERY);
