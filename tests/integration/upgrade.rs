@@ -791,8 +791,9 @@ fn a_failed_aur_update_ends_by_what_it_left() {
 
     let left = update("exit 0", "echo 'foo 1-1 -> 2-1'");
     assert_eq!((left.code, &*left.out), (Some(11), "building\n"));
-    // The helper is named as what failed, beside the declared end.
-    let helper_failed = [done.events.clone(), vec!["fail\t5".to_string()]].concat();
+    // The helper is named as what failed, in its own step, beside the declared end.
+    let failed = ["step\taur", "fail\t5"].map(str::to_string);
+    let helper_failed = [&done.events[..], &failed].concat();
     assert_eq!(left.events, helper_failed);
     assert_eq!(left.calls, all);
     let warned = update("exit 0", "echo warning >&2; echo 'foo 1-1 -> 2-1'; exit 1");
@@ -848,10 +849,7 @@ fn a_failed_aur_update_ends_by_what_it_left() {
     assert_eq!(named.code, Some(11));
     let sync_named = "paru --skipreview --noupgrademenu -S -- aur/foo";
     let through = noted(&[REPO, BUILDING, sync_named, APPS, version, pending]);
-    assert_eq!(
-        named.events,
-        [through, vec!["fail\t5".to_string()]].concat()
-    );
+    assert_eq!(named.events, [&through[..], &failed].concat());
     sandbox.stand_in("flatpak", "exit 4");
     let failed = update("exit 0", "exit 1");
     assert_eq!(failed.code, Some(1));

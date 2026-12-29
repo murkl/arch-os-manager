@@ -297,6 +297,8 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
         // rebuilt.
         cx.cmd(&cx.given.aur, ["--version"]).mute().quiet().run()?;
         if left(cx)? {
+            // Flatpak may have come after it.
+            cx.step("aur");
             cx.failed(fail);
             return exit(11);
         }
