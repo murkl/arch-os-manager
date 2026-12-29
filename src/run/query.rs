@@ -103,11 +103,14 @@ fn logged(
             "{op} {args:?}: {} lines in {millis} ms",
             out.split_inclusive(|b| *b == b'\n').count()
         ),
-        Err(f) => crate::error!(
-            "{op} {args:?}: {} after {millis} ms\n{}",
-            f.detail,
-            f.tail.join("\n")
-        ),
+        Err(f) => {
+            crate::error!(
+                "{op} {args:?}: {} after {millis} ms\n{}",
+                f.detail,
+                f.tail.join("\n")
+            );
+            f.keep(None);
+        }
     }
     result
 }

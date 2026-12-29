@@ -18,7 +18,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: message
+    attributes:
+      label: Error message
+      description: Issues are public, so remove private details first.
+      render: text
+  - type: textarea
     id: report
     attributes:
       label: Report
-      description: Run `system-manager report` right after the failure and drop `~/.arch-os/logs/report.txt` here. Issues are public, so read it first.
+      description: Run `system-manager report` right after the failure and drop `~/.arch-os/logs/report.txt` here.

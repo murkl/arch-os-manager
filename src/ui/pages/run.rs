@@ -993,7 +993,9 @@ impl Page for RunPage {
         let asks = run.asks() && !run.stopping();
         let known = || run.prompt.as_ref().map(Prompt::friendly);
         let line = || run.waiting().map(|line| line.trim().to_string());
-        asks.then(|| known().or_else(line).unwrap_or_else(|| self.title()))
+        // It leaves the page for a notification and the log.
+        let told = || known().or_else(line).filter(|_| !run.op.operation.private);
+        asks.then(|| told().unwrap_or_else(|| self.title()))
     }
 
     fn engaged(&self) -> bool {
@@ -1087,7 +1089,10 @@ impl Page for RunPage {
                 Err(_) if stopped => {
                     crate::info!("{}: {}", self.job.op, halted.unwrap_or_default())
                 }
-                Err(f) => crate::error!("{}: {}\n{}", self.job.op, f.headline(), f.detail),
+                Err(f) => {
+                    crate::error!("{}: {}\n{}", self.job.op, f.headline(), f.detail);
+                    f.keep(run.reached);
+                }
             }
             // The output tells as well that the run ended.
             let lead = match (ctx.style.glyphs.icons, &result) {
@@ -1455,6 +1460,15 @@ mod tests {
             page.run.as_mut().unwrap().stop();
             assert_eq!(page.question(), None);
             assert!(quits(&mut page, &mut ctx), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_question_only_root_may_read_leaves_the_page_as_the_title() {
+        for asks in ["root:hash? [Y/n] ", "root:hash:"] {
+            let script = format!("echo '\"Begun\"' >&3; read -r -p '{asks}' x");
+            let (page, _ctx, _events) = page_on(ops::pacnew::MERGE, &script, Run::asks);
+            assert_eq!(page.question(), Some(page.title()));
         }
     }
 

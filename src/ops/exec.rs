@@ -48,6 +48,7 @@ pub enum Fail {
         code: i32,
         at: &'static Location<'static>,
         command: String,
+        program: Option<String>,
     },
 }
 
@@ -100,6 +101,7 @@ impl<T, E: std::fmt::Display> OrFail<T> for std::result::Result<T, E> {
                 code: 1,
                 at,
                 command: what.to_string(),
+                program: None,
             }
         })
     }
@@ -219,6 +221,7 @@ impl Cx {
         Cmd {
             cx: self,
             inner,
+            program: program.to_string(),
             allowed: &[],
             quiet: false,
             heard: None,
@@ -241,6 +244,7 @@ impl Cx {
         );
         let args = args.into_iter().map(|a| a.as_ref().to_os_string());
         let mut cmd = self.cmd("sudo", std::iter::once(program.into()).chain(args));
+        cmd.program = program.to_string();
         cmd.last = program == "pacman";
         cmd
     }
@@ -382,13 +386,14 @@ impl Cx {
     }
 
     /// Where the operation failed: code, file, line, command, for the page to show.
-    pub fn failed(&self, code: i32, at: &Location, command: &str) {
+    pub fn failed(&self, code: i32, at: &Location, command: &str, program: Option<&str>) {
         let file = at.file().rsplit('/').next().unwrap_or_default();
         self.event(&Event::Failed(Failed {
             code,
             file: file.to_string(),
             line: at.line(),
             command: command.to_string(),
+            program: program.map(str::to_string),
         }));
     }
 
@@ -406,6 +411,8 @@ impl Cx {
 pub struct Cmd<'a> {
     cx: &'a Cx,
     inner: Command,
+    /// What it runs, below sudo as well.
+    program: String,
     allowed: &'static [i32],
     quiet: bool,
     /// The file that takes what it says on stderr.
@@ -643,6 +650,8 @@ impl Cmd<'_> {
             code,
             at,
             command: shown(&self.inner),
+            // Only DIFFPROG brings a path, which is the person's.
+            program: Some(self.program.clone()).filter(|program| !program.contains('/')),
         })
     }
 }

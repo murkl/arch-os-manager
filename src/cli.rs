@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::data::updates::{self, Pending, Source};
 use crate::i18n;
 use crate::ops;
+use crate::ops::features::Status;
 use crate::run::{self, Failure, query, query_bytes_within};
 use crate::settings::Settings;
 use crate::target::{PAGES, Target};
@@ -36,7 +37,7 @@ Commands
   check      Lists pending updates. Exits with 2 if there are none.
   notify     Notifies about pending updates. With --new, only about new ones.
   connector  Serves other programs on the session bus.
-  report     Writes a bug report from the log.
+  report     Writes a bug report.
 
 "
     )
@@ -173,6 +174,9 @@ pub fn main() -> ExitCode {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         crate::error!("{info}");
+        if let Some(at) = info.location() {
+            crate::log::failure(&format!("panicked at {at}"));
+        }
         before(info);
     }));
     // Found before an update can replace the file.
@@ -269,41 +273,101 @@ fn settings() -> Settings {
 }
 
 /// What a bug may depend on besides the version, a line each for the system and the settings.
+/// Public with a bug report.
 fn environment() -> String {
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let mut line = format!("kernel {}", kernel.trim_end());
-    for name in [
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-        "TERM",
-        "LC_ALL",
-        "LC_MESSAGES",
-        "LANG",
-    ] {
+    for name in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "TERM"] {
         if let Ok(value) = std::env::var(name) {
             line += &format!(" {name}={value}");
         }
     }
-    // The hidden messages are the person's journal.
-    let settings = Settings {
-        hidden_log: Vec::new(),
-        ..Settings::load().0
+    let (settings, unusable) = Settings::load();
+    line += &format!(" language={}", settings.language().code());
+    let settings = match unusable {
+        None => serde_json::to_string(&public(settings)).unwrap_or_default(),
+        Some(_) => "not used".into(),
     };
-    let settings = serde_json::to_string(&settings).unwrap_or_default();
     format!("{line}\nsettings {settings}")
 }
 
-/// How much of the log a report holds.
-const REPORT: usize = 2000;
+/// The settings without the words of a person. It names every key, so a new one is decided here.
+fn public(settings: Settings) -> Settings {
+    let built_in = |theme: &String| crate::ui::theme::BUILT_IN.iter().any(|(id, _)| id == theme);
+    let own = |theme: String| match built_in(&theme) {
+        true => theme,
+        false => "own".into(),
+    };
+    Settings {
+        // Beside it as the language in force.
+        language: None,
+        mode: settings.mode,
+        theme: settings.theme.map(own),
+        text_size: settings.text_size,
+        usage: settings.usage,
+        status: settings.status,
+        aur_helper: settings.aur_helper,
+        aur_review: settings.aur_review,
+        diff_tool: settings.diff_tool,
+        output: settings.output,
+        app_menu: settings.app_menu,
+        notify: settings.notify,
+        flatpak: settings.flatpak,
+        connector: settings.connector,
+        cleanup: settings.cleanup,
+        // From the journal.
+        hidden_log: Vec::new(),
+    }
+}
 
+/// The versions a failure often depends on, without those that cannot be read.
+fn versions() -> String {
+    let mut versions = Vec::new();
+    if let Ok(system) = query(ops::system::STATE, &[]) {
+        versions.push(format!("pacman {}", system.pacman));
+        versions.extend(
+            system
+                .desktop
+                .filter(|desktop| desktop.starts_with("GNOME ")),
+        );
+    }
+    let chosen = Settings::load().0.aur_helper;
+    if let Ok(features) = query(ops::features::PROBE, &ops::aur::helper_names())
+        && let Some(helper) = features.aur_helper(chosen.as_deref())
+    {
+        versions.push(match features.status(helper) {
+            Status::Ok(version) => format!("{helper} {version}"),
+            _ => format!("{helper} broken"),
+        });
+    }
+    versions.join(", ")
+}
+
+/// How many failures a report holds.
+const FAILURES: usize = 20;
+
+/// Written to a file and shown, so it is read before it is sent. Nothing from the log but the
+/// failures kept for it.
 fn report() -> ExitCode {
     let path = crate::paths::report();
-    let written = crate::log::recent(&crate::paths::log(), REPORT)
-        .and_then(|text| crate::files::replace(&path, text.as_bytes()));
+    let versions = versions();
+    let written = crate::log::failures(&crate::paths::log(), FAILURES).and_then(|failures| {
+        let failures = match failures.is_empty() {
+            true => "none".into(),
+            false => failures.join("\n"),
+        };
+        let text = format!(
+            "system-manager {}\n{}\nversions {versions}\n\nfailures\n{failures}\n",
+            crate::version(),
+            environment()
+        );
+        crate::files::replace(&path, text.as_bytes()).map(|()| text)
+    });
     match written {
-        Ok(()) => {
+        Ok(text) => {
             let project = env!("CARGO_PKG_REPOSITORY");
-            let answer = format!("report: {}\nsend to: {project}/issues\n", path.display());
+            let path = path.display();
+            let answer = format!("{text}\nreport: {path}\nsend to: {project}/issues\n");
             say(&answer, ExitCode::SUCCESS)
         }
         Err(e) => {

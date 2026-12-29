@@ -168,6 +168,8 @@ pub struct Failure {
     pub page: Option<&'static str>,
     /// Where it failed: file, line, command, exit code, or why it never ran.
     pub detail: String,
+    /// The same as the operation told it.
+    pub failed: Option<Box<Failed>>,
     /// The last lines of its output.
     pub tail: Vec<String>,
 }
@@ -180,6 +182,7 @@ impl Failure {
             known: None,
             page: None,
             detail: detail.into(),
+            failed: None,
             tail: Vec::new(),
         }
     }
@@ -189,6 +192,7 @@ impl Failure {
         let detail = detail.into();
         crate::error!("{op}: {detail}");
         let seen = Failure::classify(op, None, None, vec![detail.clone()]);
+        seen.keep(None);
         Failure {
             detail,
             tail: Vec::new(),
@@ -234,8 +238,30 @@ impl Failure {
             known,
             page,
             detail,
+            failed: failed.cloned().map(Box::new),
             tail,
         }
+    }
+
+    /// Keeps it for a bug report, with the key of the step a run had reached.
+    pub fn keep(&self, step: Option<&'static str>) {
+        crate::log::failure(&self.shared(step));
+    }
+
+    /// What it is without the words of anyone else.
+    fn shared(&self, step: Option<&'static str>) -> String {
+        let failed = self.failed.as_ref();
+        let ended = failed.map(|f| f.code).or(self.code);
+        let known = self.known.and_then(|text| text.lines().next());
+        let told = [
+            step.map(|step| format!("step {step}")),
+            failed.map(|f| format!("{}:{}", f.file, f.line)),
+            failed.and_then(|f| f.program.clone()),
+            Some(ended.map_or("no exit code".into(), |code| format!("exit {code}"))),
+            known.map(str::to_string),
+        ];
+        let told: Vec<String> = told.into_iter().flatten().collect();
+        format!("{}: {}", self.op, told.join(", "))
     }
 
     pub fn headline(&self) -> String {
@@ -295,10 +321,15 @@ mod tests {
                 file: "packages.rs".into(),
                 line: 15,
                 command: "pacman -Q".into(),
+                program: Some("pacman".into()),
             }),
             vec![],
         );
         assert_eq!(failed.known, None);
         assert_eq!(failed.detail, "packages.rs:15: pacman -Q (exit 3)");
+        let shared = "packages installed: packages.rs:15, pacman, exit 3";
+        assert_eq!(failed.shared(None), shared);
+        let shared = "upgrade run: step aur, exit 1, Package database not verified";
+        assert_eq!(specific.shared(Some("aur")), shared);
     }
 }

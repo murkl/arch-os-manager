@@ -398,8 +398,14 @@ pub fn main(args: &[String]) -> ExitCode {
             cx.trace();
             (op.operation.run)(&mut cx, args)
         });
-        if let Err(Fail::Failed { code, at, command }) = &result {
-            cx.failed(*code, at, command);
+        if let Err(Fail::Failed {
+            code,
+            at,
+            command,
+            program,
+        }) = &result
+        {
+            cx.failed(*code, at, command, program.as_deref());
         }
         result
     });

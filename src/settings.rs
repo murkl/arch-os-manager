@@ -152,7 +152,7 @@ impl Settings {
         if src.trim().is_empty() {
             return Ok(Settings::default());
         }
-        let mut s: Settings = serde_saphyr::from_str(src).map_err(|e| e.to_string())?;
+        let mut s: Settings = crate::files::yaml(src)?;
         // As text: untyped, YAML reads off as false.
         #[derive(Deserialize)]
         struct Before {
@@ -161,7 +161,7 @@ impl Settings {
         }
         if let Ok(Before {
             flatpak: Some(before),
-        }) = serde_saphyr::from_str(src)
+        }) = crate::files::yaml(src)
             && before == "off"
         {
             s.cleanup.entry(Part::Flatpak.id().into()).or_insert(false);

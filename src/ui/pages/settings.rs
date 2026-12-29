@@ -604,12 +604,10 @@ impl Page for AboutPage {
         groups.push(vec![pair(t("Commands"), "system-manager --help".into())]);
 
         let centered = |text: &str, tone, bold| Block::Centered(text.into(), tone, bold);
-        // The lines after the first quote the file, which the log has as well.
-        let first = |e: &String| e.lines().next().unwrap_or_default().to_string();
-        let ignored = ctx.settings_error.iter().map(first);
-        let ignored = ignored.map(|e| tf("settings.yaml ignored: {error}", &[("error", &e)]));
-        let skipped = ctx.theme_errors.iter().map(first);
-        let skipped = skipped.map(|e| tf("Theme skipped: {error}", &[("error", &e)]));
+        let ignored = ctx.settings_error.iter();
+        let ignored = ignored.map(|e| tf("settings.yaml ignored: {error}", &[("error", e)]));
+        let skipped = ctx.theme_errors.iter();
+        let skipped = skipped.map(|e| tf("Theme skipped: {error}", &[("error", e)]));
         let mut above: Vec<Block> = ignored
             .chain(skipped)
             .map(|told| centered(&told, Tone::Warn, false))
@@ -836,7 +834,7 @@ mod tests {
     fn a_page_short_of_rows_begins_with_what_is_wrong_and_scrolls_to_the_end() {
         let mut ctx = Ctx::detached();
         ctx.shared.system = Loaded::Ready(System::default());
-        ctx.settings_error = Some("line 1\n --> quoted".into());
+        ctx.settings_error = Some("line 1".into());
         ctx.theme_errors = vec!["mine.yaml".into()];
         let rows = about(&mut ctx, 36, 10);
         assert!(
@@ -844,7 +842,6 @@ mod tests {
             "{rows:#?}"
         );
         assert!(rows[1].contains("Theme skipped: mine.yaml"), "{rows:#?}");
-        assert!(!rows.concat().contains("quoted"), "{rows:#?}");
         let mut page = AboutPage::new();
         let mut buf = Buffer::empty(Rect::new(0, 0, 36, 10));
         page.draw(buf.area, &mut buf, &mut ctx);

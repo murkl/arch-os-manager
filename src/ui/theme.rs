@@ -118,7 +118,7 @@ macro_rules! files {
     };
 }
 
-const BUILT_IN: &[(&str, &str)] = files![
+pub const BUILT_IN: &[(&str, &str)] = files![
     "default",
     "ayu",
     "catppuccin",
@@ -136,7 +136,7 @@ const BUILT_IN: &[(&str, &str)] = files![
 ];
 
 fn parse(id: &str, src: &str) -> Result<Theme, String> {
-    let file: File = serde_saphyr::from_str(src).map_err(|e| e.to_string())?;
+    let file: File = crate::files::yaml(src)?;
     let one = file.light.or(file.dark).ok_or("neither light nor dark")?;
     Ok(Theme {
         id: id.to_string(),
