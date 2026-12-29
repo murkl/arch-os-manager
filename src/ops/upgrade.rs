@@ -45,9 +45,9 @@ pub static AREA: Area = Area {
             Operation {
                 sudo: true,
                 steps: &[
-                    ("repo", "Official packages"),
-                    ("aur", "AUR packages"),
-                    ("flatpak", "Flatpak apps"),
+                    ("repo", "Official packages", 17),
+                    ("aur", "AUR packages", 2),
+                    ("flatpak", "Flatpak apps", 1),
                 ],
                 ..Operation::new("run", "Updating the system", run)
             },

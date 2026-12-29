@@ -76,8 +76,8 @@ pub struct Operation {
     pub private: bool,
     /// Optional packages it cannot run without.
     pub needs: &'static [&'static str],
-    /// The text shown for `Cx::step` with the key.
-    pub steps: &'static [(&'static str, &'static str)],
+    /// The text shown for `Cx::step` with the key, and how long the step takes next to the others.
+    pub steps: &'static [(&'static str, &'static str, u32)],
     /// What its run changes, which the interface reads anew after it, however it ended. Every
     /// reading unless it names fewer, so one left out costs time and shows nothing stale.
     pub changes: &'static [Reading],
@@ -258,6 +258,17 @@ impl<T: serde::Serialize> Query<T> {
 /// The text declared for a key: a step, an exit code.
 pub fn text<K: PartialEq>(texts: &[(K, &'static str)], key: K) -> Option<&'static str> {
     texts.iter().find(|(k, _)| *k == key).map(|(_, text)| *text)
+}
+
+/// The text of a step, and where it lies among all of them, from 0 to 1.
+pub fn step(
+    steps: &'static [(&str, &'static str, u32)],
+    key: &str,
+) -> Option<(&'static str, (f64, f64))> {
+    let at = steps.iter().position(|(k, ..)| *k == key)?;
+    let until = |n: usize| f64::from(steps[..n].iter().map(|(.., long)| long).sum::<u32>());
+    let all = until(steps.len());
+    Some((steps[at].1, (until(at) / all, until(at + 1) / all)))
 }
 
 /// Causes recognised in the output of any run, and the page that fixes them.
@@ -515,7 +526,7 @@ mod tests {
             used.sort();
             used.dedup();
             let steps = area.ops.iter().flat_map(|operation| operation.steps);
-            let mut declared: Vec<&str> = steps.map(|(key, _)| *key).collect();
+            let mut declared: Vec<&str> = steps.map(|(key, ..)| *key).collect();
             declared.sort();
             declared.dedup();
             assert_eq!(used, declared, "{}", area.name);

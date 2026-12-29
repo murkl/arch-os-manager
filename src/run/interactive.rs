@@ -34,6 +34,10 @@ pub struct Run {
     pub progress: Progress,
     /// The sentence of the step the operation announced last.
     pub step: Option<String>,
+    /// Where that step lies among all of them.
+    span: (f64, f64),
+    /// How much of all its steps is through.
+    share: f64,
     /// The program the operation started last, as it names it on fd 3.
     pub command: Option<String>,
     /// What the operation named as found, in order.
@@ -156,6 +160,11 @@ impl Run {
             recent: VecDeque::new(),
             progress: Progress::default(),
             step: None,
+            span: match op.operation.steps {
+                [] => (0.0, 1.0),
+                _ => (0.0, 0.0),
+            },
+            share: 0.0,
             command: None,
             found: Vec::new(),
             begun: !op.operation.sudo,
@@ -206,6 +215,7 @@ impl Run {
                         crate::log::write("OUT", &format!("{}| {line}", self.op));
                     }
                     self.progress.feed(&line);
+                    self.advance();
                     if self.recent.len() == KEEP {
                         self.recent.pop_front();
                     }
@@ -216,8 +226,11 @@ impl Run {
             Event::Told(told) => match told {
                 ops::Event::Step(key) => {
                     crate::info!("{}: step {key}", self.op);
-                    let step = ops::text(self.op.operation.steps, &*key);
-                    self.step = step.map(|s| t(s).to_string());
+                    let step = ops::step(self.op.operation.steps, &key);
+                    self.step = step.map(|(s, _)| t(s).to_string());
+                    self.span = step.map_or(self.span, |(_, span)| span);
+                    self.progress = Progress::default();
+                    self.advance();
                 }
                 ops::Event::Program(command) => {
                     crate::log::write("RUN", &format!("{}| {command}", self.op));
@@ -376,6 +389,18 @@ impl Run {
 
     pub fn stopping(&self) -> bool {
         self.stopping.is_some()
+    }
+
+    /// Never back, as a step may work through several transactions.
+    fn advance(&mut self) {
+        let (from, to) = self.span;
+        let within = self.progress.share().unwrap_or(0.0);
+        self.share = self.share.max(from + (to - from) * within);
+    }
+
+    /// How much of the whole run is through, 0 where nothing tells.
+    pub fn percent(&self) -> u32 {
+        (self.share * 100.0).round() as u32
     }
 
     /// What a stop now may leave behind. pacman then skips its last hooks, which put the kernel
@@ -755,6 +780,33 @@ mod tests {
         }
         run.on_event(Event::Told(ops::Event::Program("flatpak update".into())));
         assert_eq!(run.risk(), None);
+    }
+
+    #[test]
+    fn a_run_gets_on_over_all_its_steps_and_never_back() {
+        let (mut run, _rx) = run_of(crate::ops::upgrade::RUN, "");
+        let step = |key: &str| Event::Told(ops::Event::Step(key.into()));
+        let program = |name: &str| Event::Told(ops::Event::Program(name.into()));
+        let line = |text: &str| Event::Output(format!("{text}\r\n").into_bytes());
+        assert_eq!(run.percent(), 0);
+        for (event, percent) in [
+            (step("repo"), 0),
+            (program("sudo pacman -Syu"), 0),
+            (line("(15/30) upgrading fzf"), 68),
+            (line("(3/5) checking available disk space"), 68),
+            (line("(29/30) upgrading zsh"), 80),
+            // The AUR helper installs each package by itself.
+            (step("aur"), 85),
+            (program("paru -Sua"), 85),
+            (line("(1/1) installing foo"), 95),
+            (line("==> Making package: bar 1-1"), 95),
+            (line("(1/1) installing bar"), 95),
+            (step("flatpak"), 95),
+            (program("flatpak update"), 95),
+        ] {
+            run.on_event(event);
+            assert_eq!(run.percent(), percent);
+        }
     }
 
     #[test]

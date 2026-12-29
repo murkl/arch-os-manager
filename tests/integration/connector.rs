@@ -343,6 +343,7 @@ fn an_update_runs_from_the_password_to_its_end() {
         (&going["state"], &going["total"]),
         (&json!("running"), &json!(12))
     );
+    assert_eq!(going["percent"], 62);
     assert_eq!(
         (&going["step"], &going["item"]),
         (&json!("Official packages"), &json!("foo"))

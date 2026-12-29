@@ -66,11 +66,11 @@ const fn removes(part: Part) -> (&'static str, Remove) {
 }
 
 /// The step of each part by its id.
-const STEPS: [(&str, &str); Part::ALL.len()] = {
-    let mut steps = [("", ""); Part::ALL.len()];
+const STEPS: [(&str, &str, u32); Part::ALL.len()] = {
+    let mut steps = [("", "", 1); Part::ALL.len()];
     let mut at = 0;
     while at < steps.len() {
-        steps[at] = (Part::ALL[at].id(), removes(Part::ALL[at]).0);
+        steps[at] = (Part::ALL[at].id(), removes(Part::ALL[at]).0, 1);
         at += 1;
     }
     steps
