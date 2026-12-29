@@ -1,6 +1,8 @@
 //! What the interface and an operation, a process of its own, tell each other: what it is given
 //! at its start and the events it writes to fd 3, both as JSON.
 
+use std::panic::Location;
+
 use serde::{Deserialize, Serialize};
 
 /// What an operation is given, in one variable of its environment. Without it, as by hand,
@@ -70,6 +72,19 @@ pub struct Failed {
     pub command: String,
     /// The program that failed, none for a file or an answer, and for one a person names.
     pub program: Option<String>,
+}
+
+impl Failed {
+    pub fn new(code: i32, at: &Location, command: &str, program: Option<String>) -> Failed {
+        let file = at.file().rsplit('/').next().unwrap_or_default();
+        Failed {
+            code,
+            file: file.to_string(),
+            line: at.line(),
+            command: command.to_string(),
+            program,
+        }
+    }
 }
 
 impl std::fmt::Display for Failed {

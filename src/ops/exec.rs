@@ -122,6 +122,24 @@ pub fn arg(args: &[String], index: usize) -> Result<&str> {
         .or_fail("missing")
 }
 
+/// Tells where a panic is as any other failure, before it ends the process.
+fn tell_panics(events: &File) {
+    let Ok(events) = events.try_clone() else {
+        return;
+    };
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(at) = info.location() {
+            let failed = Event::Failed(Failed::new(PANICKED, at, "panicked", None));
+            let _ = (&events).write_all(failed.line().as_bytes());
+        }
+        before(info);
+    }));
+}
+
+/// How a shell names the end by the abort of a panic.
+const PANICKED: i32 = 128 + libc::SIGABRT;
+
 /// How the programs an operation starts are named.
 enum Trace {
     Off,
@@ -166,6 +184,9 @@ impl Cx {
             .password
             .then(|| owned(4).ok_or("no password").or_fail("fd 4"));
         take_signals();
+        if let Some(events) = &events {
+            tell_panics(events);
+        }
         let mut cx = Cx {
             op,
             given,
@@ -397,14 +418,8 @@ impl Cx {
         else {
             return;
         };
-        let file = at.file().rsplit('/').next().unwrap_or_default();
-        self.event(&Event::Failed(Failed {
-            code: *code,
-            file: file.to_string(),
-            line: at.line(),
-            command: command.clone(),
-            program: program.clone(),
-        }));
+        let failed = Failed::new(*code, at, command, program.clone());
+        self.event(&Event::Failed(failed));
     }
 
     fn traced(&self, command: &str) {
@@ -998,6 +1013,22 @@ fn stay(why: &str) -> Option<Channel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_tells_its_place() {
+        let (mut told, events) = std::io::pipe().unwrap();
+        let before = std::panic::take_hook();
+        tell_panics(&File::from(std::os::fd::OwnedFd::from(events)));
+        let line = line!() + 1;
+        let _ = std::panic::catch_unwind(|| panic!("private words"));
+        // Drops the hook, and with it the end written to.
+        std::panic::set_hook(before);
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut told, &mut text).unwrap();
+        let place = format!(r#""file":"exec.rs","line":{line},"command":"panicked""#);
+        assert!(text.contains(&place), "{text}");
+        assert!(!text.contains("private"), "{text}");
+    }
 
     #[test]
     fn a_failure_names_the_program_below_sudo_and_never_a_path() {
