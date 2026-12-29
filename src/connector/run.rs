@@ -659,8 +659,7 @@ fn broken(f: Failure) -> Stage {
 }
 
 fn failure(f: &Failure, step: Option<&'static str>) -> Value {
-    crate::error!("{}: {}\n{}", f.op, f.headline(), f.detail);
-    f.keep(step);
+    f.log(step);
     json!({
         "state": "failed",
         "headline": f.headline(),

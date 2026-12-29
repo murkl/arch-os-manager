@@ -791,14 +791,16 @@ fn a_failed_aur_update_ends_by_what_it_left() {
 
     let left = update("exit 0", "echo 'foo 1-1 -> 2-1'");
     assert_eq!((left.code, &*left.out), (Some(11), "building\n"));
-    assert_eq!(
-        left.events,
-        noted(&[REPO, BUILDING, sync, APPS, version, pending])
-    );
+    // The helper is named as what failed, beside the declared end.
+    let helper_failed = [done.events.clone(), vec!["fail\t5".to_string()]].concat();
+    assert_eq!(left.events, helper_failed);
     assert_eq!(left.calls, all);
     let warned = update("exit 0", "echo warning >&2; echo 'foo 1-1 -> 2-1'; exit 1");
     assert_eq!(warned.code, Some(11));
-    assert_eq!((&warned.calls, &warned.events), (&done.calls, &done.events));
+    assert_eq!(
+        (&warned.calls, &warned.events),
+        (&done.calls, &helper_failed)
+    );
 
     let offline = update("exit 0", "echo 'error: offline' >&2; exit 1");
     assert_eq!((offline.code, &*offline.out), (Some(13), "building\n"));
@@ -844,16 +846,11 @@ fn a_failed_aur_update_ends_by_what_it_left() {
         ]
     );
     assert_eq!(named.code, Some(11));
+    let sync_named = "paru --skipreview --noupgrademenu -S -- aur/foo";
+    let through = noted(&[REPO, BUILDING, sync_named, APPS, version, pending]);
     assert_eq!(
         named.events,
-        noted(&[
-            REPO,
-            BUILDING,
-            "paru --skipreview --noupgrademenu -S -- aur/foo",
-            APPS,
-            version,
-            pending
-        ])
+        [through, vec!["fail\t5".to_string()]].concat()
     );
     sandbox.stand_in("flatpak", "exit 4");
     let failed = update("exit 0", "exit 1");

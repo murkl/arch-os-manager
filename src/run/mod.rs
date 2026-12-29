@@ -168,10 +168,18 @@ pub struct Failure {
     pub page: Option<&'static str>,
     /// Where it failed: file, line, command, exit code, or why it never ran.
     pub detail: String,
-    /// The same as the operation told it.
-    pub failed: Option<Box<Failed>>,
+    pub cause: Cause,
     /// The last lines of its output.
     pub tail: Vec<String>,
+}
+
+/// How it ended, as a bug report may say it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cause {
+    /// Where the operation says it failed.
+    At(Box<Failed>),
+    /// Why there is neither a place nor an exit code.
+    Why(&'static str),
 }
 
 impl Failure {
@@ -182,8 +190,16 @@ impl Failure {
             known: None,
             page: None,
             detail: detail.into(),
-            failed: None,
+            cause: Cause::Why("no answer"),
             tail: Vec::new(),
+        }
+    }
+
+    /// With what a bug report says in place of `detail`.
+    pub fn why(self, why: &'static str) -> Failure {
+        Failure {
+            cause: Cause::Why(why),
+            ..self
         }
     }
 
@@ -191,7 +207,7 @@ impl Failure {
     pub fn refused(op: Op, detail: impl Into<String>) -> Failure {
         let detail = detail.into();
         crate::error!("{op}: {detail}");
-        let seen = Failure::classify(op, None, None, vec![detail.clone()]);
+        let seen = Failure::classify(op, None, None, vec![detail.clone()]).why("refused");
         seen.keep(None);
         Failure {
             detail,
@@ -238,30 +254,50 @@ impl Failure {
             known,
             page,
             detail,
-            failed: failed.cloned().map(Box::new),
+            cause: match failed {
+                Some(failed) => Cause::At(Box::new(failed.clone())),
+                None => Cause::Why("stopped by a signal"),
+            },
             tail,
         }
     }
 
-    /// Keeps it for a bug report, with the key of the step a run had reached.
-    pub fn keep(&self, step: Option<&'static str>) {
-        crate::log::failure(&self.shared(step));
+    /// Logs the end of a run, and keeps it for a bug report.
+    pub fn log(&self, step: Option<&'static str>) {
+        crate::error!("{}: {}\n{}", self.op, self.headline(), self.detail);
+        self.keep(step);
     }
 
-    /// What it is without the words of anyone else.
-    fn shared(&self, step: Option<&'static str>) -> String {
-        let failed = self.failed.as_ref();
-        let ended = failed.map(|f| f.code).or(self.code);
+    /// Keeps it for a bug report, with the key of the step a run had reached.
+    pub fn keep(&self, step: Option<&'static str>) {
+        if let Some(shared) = self.shared(step) {
+            crate::log::failure(&shared);
+        }
+    }
+
+    /// What it is without the words of anyone else, none for an end that is no failure.
+    fn shared(&self, step: Option<&'static str>) -> Option<String> {
+        let area = self.op.area;
+        let declined = area.declined.iter().any(|(_, no)| self.known == Some(*no));
+        if declined || self.code.is_some_and(|code| area.expected.contains(&code)) {
+            return None;
+        }
+        let mut told: Vec<String> = step
+            .map(|step| format!("step {step}"))
+            .into_iter()
+            .collect();
+        match (&self.cause, self.code) {
+            (Cause::At(at), _) => {
+                told.push(format!("{}:{}", at.file, at.line));
+                told.extend(at.program.clone());
+                told.push(format!("exit {}", at.code));
+            }
+            (Cause::Why(_), Some(code)) => told.push(format!("exit {code}")),
+            (Cause::Why(why), None) => told.push(why.to_string()),
+        }
         let known = self.known.and_then(|text| text.lines().next());
-        let told = [
-            step.map(|step| format!("step {step}")),
-            failed.map(|f| format!("{}:{}", f.file, f.line)),
-            failed.and_then(|f| f.program.clone()),
-            Some(ended.map_or("no exit code".into(), |code| format!("exit {code}"))),
-            known.map(str::to_string),
-        ];
-        let told: Vec<String> = told.into_iter().flatten().collect();
-        format!("{}: {}", self.op, told.join(", "))
+        told.extend(known.map(str::to_string));
+        Some(format!("{}: {}", self.op, told.join(", ")))
     }
 
     pub fn headline(&self) -> String {
@@ -328,8 +364,25 @@ mod tests {
         assert_eq!(failed.known, None);
         assert_eq!(failed.detail, "packages.rs:15: pacman -Q (exit 3)");
         let shared = "packages installed: packages.rs:15, pacman, exit 3";
-        assert_eq!(failed.shared(None), shared);
+        assert_eq!(failed.shared(None).as_deref(), Some(shared));
         let shared = "upgrade run: step aur, exit 1, Package database not verified";
-        assert_eq!(specific.shared(Some("aur")), shared);
+        assert_eq!(specific.shared(Some("aur")).as_deref(), Some(shared));
+    }
+
+    #[test]
+    fn a_report_names_no_end_that_is_no_failure() {
+        let ended = |op, code| Failure::classify(op, Some(code), None, Vec::new());
+        let update = ops::upgrade::RUN;
+        assert!(ended(update, 11).shared(None).is_some());
+        let declined = Failure {
+            known: ops::text(update.area.declined, 11),
+            ..ended(update, 11)
+        };
+        assert_eq!(declined.shared(None), None);
+        assert_eq!(ended(update, ops::upgrade::LEFT_OUT).shared(None), None);
+        let missing = ended(ops::packages::INFO.op, ops::packages::NOT_FOUND);
+        assert_eq!(missing.shared(None), None);
+        let late = Failure::new(update, "private words").why("timeout");
+        assert_eq!(late.shared(None).as_deref(), Some("upgrade run: timeout"));
     }
 }

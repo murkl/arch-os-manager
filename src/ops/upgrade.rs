@@ -17,6 +17,7 @@ pub const LEFT_OUT: i32 = 18;
 pub static AREA: Area = Area {
     // One update at a time, waited for a moment, as a run may just end.
     lock: Lock::Exclusive(Duration::from_secs(3)),
+    expected: &[LEFT_OUT],
     errors: &[
         (10, "Update check failed\nMirrors unreachable.\n"),
         (11, "AUR update failed\nEverything else is up to date.\n"),
@@ -270,15 +271,15 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     let wanted = helper && !building && !(reviewed && names.is_empty());
     let barred = wanted && aur::barred(cx);
     let built = if !wanted || barred {
-        0
+        Ok(())
     } else if !names.is_empty() {
         cx.step("aur");
         let named = names.iter().map(|name| format!("aur/{name}"));
         let sync = ["-S", "--"].map(str::to_string).into_iter().chain(named);
-        aur::sync(cx, sync)?.status()
+        aur::sync(cx, sync)?.run()
     } else {
         cx.step("aur");
-        aur::sync(cx, ["-Sua"])?.status()
+        aur::sync(cx, ["-Sua"])?.run()
     };
     if cx.given.flatpak {
         cx.step("flatpak");
@@ -291,11 +292,12 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     if barred || aur::unreviewed(cx) {
         return exit(16);
     }
-    if built != 0 {
+    if let Err(fail) = &built {
         // Fails by itself where it no longer starts, as after a pacman update until it is
         // rebuilt.
         cx.cmd(&cx.given.aur, ["--version"]).mute().quiet().run()?;
         if left(cx)? {
+            cx.failed(fail);
             return exit(11);
         }
         return Ok(());

@@ -800,7 +800,10 @@ impl Page for RunPage {
             self.size = (terminal.height, terminal.width);
             match Run::start(self.job.op, &self.job.args, self.size, ctx.run_sink()) {
                 Ok(run) => self.run = Some(run),
-                Err(f) => self.outcome = Some((Err(f), Instant::now())),
+                Err(f) => {
+                    f.log(None);
+                    self.outcome = Some((Err(f), Instant::now()));
+                }
             }
         }
         if let Some(run) = &mut self.run {
@@ -1089,10 +1092,7 @@ impl Page for RunPage {
                 Err(_) if stopped => {
                     crate::info!("{}: {}", self.job.op, halted.unwrap_or_default())
                 }
-                Err(f) => {
-                    crate::error!("{}: {}\n{}", self.job.op, f.headline(), f.detail);
-                    f.keep(run.reached);
-                }
+                Err(f) => f.log(run.reached),
             }
             // The output tells as well that the run ended.
             let lead = match (ctx.style.glyphs.icons, &result) {

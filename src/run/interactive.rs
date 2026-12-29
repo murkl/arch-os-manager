@@ -131,7 +131,8 @@ impl Run {
         sink: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Run, Failure> {
         crate::info!("run {op} {args:?}");
-        let session = Session::start(op, args, size, sink).map_err(|e| Failure::new(op, e))?;
+        let session = Session::start(op, args, size, sink)
+            .map_err(|e| Failure::new(op, e).why("not started"))?;
         let mut run = Run::with(op, session, size);
         run.verbose = super::terminal();
         Ok(run)

@@ -93,12 +93,15 @@ fn a_report_holds_the_environment_and_the_failures_alone() {
         ("LC_ALL", ""),
         ("XDG_CURRENT_DESKTOP", "KDE"),
     ];
-    let reported = sandbox.run(&[PROGRAM, "report"].map(String::from), &env, "");
+    let mut command = sandbox.command(&[PROGRAM, "report"].map(String::from), &env, "");
+    handed(&mut command, &sandbox.dir);
+    let reported = sandbox.outcome(&mut command);
     assert_eq!(reported.code, Some(0), "{}", reported.err);
     let file = sandbox.dir.join("home/.arch-os/logs/report.txt");
     let report = std::fs::read_to_string(&file).unwrap();
     assert!(reported.out.starts_with(&report), "{}", reported.out);
-    assert!(reported.out.contains(&*file.to_string_lossy()));
+    assert!(reported.out.contains("~/.arch-os/logs/report.txt"));
+    assert!(!reported.out.contains(&home), "{}", reported.out);
 
     for part in [
         "\nkernel ",
@@ -124,6 +127,17 @@ fn a_report_holds_the_environment_and_the_failures_alone() {
         !report.contains(stamp) && !report.contains(&home),
         "{report}"
     );
+}
+
+#[test]
+fn a_window_that_does_not_open_is_kept_for_the_report() {
+    let home = Home::new("window");
+    let started = home.command(&["--window"]).output().unwrap();
+    assert_eq!(started.status.code(), Some(1), "{}", text(&started.stderr));
+    let log = std::fs::read_to_string(home.logs().join("system-manager.log")).unwrap();
+    let kept: Vec<&str> = log.lines().filter(|line| line.contains(" FAIL ")).collect();
+    assert_eq!(kept.len(), 1, "{log}");
+    assert!(kept[0].ends_with(" window: ended with an error"), "{log}");
 }
 
 #[test]

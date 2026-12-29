@@ -197,15 +197,16 @@ pub fn main() -> ExitCode {
         Some(Command::Report) => report(),
         None => {
             let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-            let result = if window || !terminal {
-                crate::ui::window::run(target)
+            let (shown, result) = if window || !terminal {
+                ("window", crate::ui::window::run(target))
             } else {
-                crate::ui::term::run(target)
+                ("terminal", crate::ui::term::run(target))
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     crate::error!("{e}");
+                    crate::log::failure(&format!("{shown}: ended with an error"));
                     eprintln!("system-manager: {e}");
                     ExitCode::FAILURE
                 }
@@ -366,7 +367,8 @@ fn report() -> ExitCode {
     match written {
         Ok(text) => {
             let project = env!("CARGO_PKG_REPOSITORY");
-            let path = path.display();
+            // Shown as well, it may be pasted whole.
+            let path = crate::paths::shown(&path);
             let answer = format!("{text}\nreport: {path}\nsend to: {project}/issues\n");
             say(&answer, ExitCode::SUCCESS)
         }

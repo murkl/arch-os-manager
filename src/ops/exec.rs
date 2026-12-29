@@ -385,15 +385,25 @@ impl Cx {
         }
     }
 
-    /// Where the operation failed: code, file, line, command, for the page to show.
-    pub fn failed(&self, code: i32, at: &Location, command: &str, program: Option<&str>) {
+    /// Where the operation failed: code, file, line, command, for the page to show. A declared
+    /// code says it by itself.
+    pub fn failed(&self, fail: &Fail) {
+        let Fail::Failed {
+            code,
+            at,
+            command,
+            program,
+        } = fail
+        else {
+            return;
+        };
         let file = at.file().rsplit('/').next().unwrap_or_default();
         self.event(&Event::Failed(Failed {
-            code,
+            code: *code,
             file: file.to_string(),
             line: at.line(),
-            command: command.to_string(),
-            program: program.map(str::to_string),
+            command: command.clone(),
+            program: program.clone(),
         }));
     }
 
@@ -988,6 +998,27 @@ fn stay(why: &str) -> Option<Channel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_names_the_program_below_sudo_and_never_a_path() {
+        let cx = Cx {
+            op: super::super::repair::KEYRING,
+            given: Given::default(),
+            events: None,
+            trace: Trace::Off,
+            taken: false,
+            pinned: None,
+            _lock: None,
+            _stay: None,
+        };
+        let named = |cmd: Cmd| match cmd.checked(1, Location::caller()) {
+            Err(Fail::Failed { program, .. }) => program,
+            _ => panic!("no failure"),
+        };
+        assert_eq!(named(cx.cmd("paru", ["foo"])).as_deref(), Some("paru"));
+        assert_eq!(named(cx.sudo("pacman", ["-S"])).as_deref(), Some("pacman"));
+        assert_eq!(named(cx.cmd("/home/someone/bin/merge", ["a"])), None);
+    }
 
     #[test]
     fn a_command_is_shown_as_a_shell_reads_it() {
