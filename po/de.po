@@ -648,9 +648,6 @@ msgstr "bleibt noch"
 msgid "Install an older version"
 msgstr "Ältere Version installieren"
 
-msgid "Stop keeping"
-msgstr "Nicht mehr behalten"
-
 msgid "needs paru or yay"
 msgstr "braucht paru oder yay"
 
@@ -659,6 +656,12 @@ msgstr "Aus dem AUR installieren"
 
 msgid "Show the PKGBUILD"
 msgstr "PKGBUILD anzeigen"
+
+msgid "Keep"
+msgstr "Behalten"
+
+msgid "Stop keeping"
+msgstr "Nicht mehr behalten"
 
 #, python-brace-format
 msgid "Install {n} and remove {m}"
@@ -686,14 +689,6 @@ msgstr "{n} aus dem AUR installieren"
 #, python-brace-format
 msgid "Remove {n}"
 msgstr "{n} entfernen"
-
-#, python-brace-format
-msgid ""
-"Remove {names}?\n"
-"Removes with pacman -Rns."
-msgstr ""
-"{names} entfernen?\n"
-"Entfernt mit pacman -Rns."
 
 msgid "Marked"
 msgstr "Markiert"
@@ -771,9 +766,6 @@ msgstr "Zusammenführen erforderlich"
 msgid "Keep the current version"
 msgstr "Aktuelle Version behalten"
 
-msgid "Keep"
-msgstr "Behalten"
-
 msgid "needs a diff tool"
 msgstr "braucht ein Diff-Werkzeug"
 
@@ -832,17 +824,25 @@ msgid "Install {names}?"
 msgstr "{names} installieren?"
 
 #, python-brace-format
-msgid "{done} of {total} done"
-msgstr "{done} von {total} fertig"
-
-msgid "Restarting"
-msgstr "Wird neu gestartet"
+msgid ""
+"Remove {names}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+"{names} entfernen?\n"
+"Entfernt mit pacman -Rns."
 
 #, python-brace-format
 msgid "Also removes {n} package: {names}."
 msgid_plural "Also removes {n} packages: {names}."
 msgstr[0] "Entfernt auch {n} Paket: {names}."
 msgstr[1] "Entfernt auch {n} Pakete: {names}."
+
+#, python-brace-format
+msgid "{done} of {total} done"
+msgstr "{done} von {total} fertig"
+
+msgid "Restarting"
+msgstr "Wird neu gestartet"
 
 msgid "The next update installs the newest version again. IgnorePkg in /etc/pacman.conf prevents that."
 msgstr "Das nächste Update installiert wieder die neueste Version. IgnorePkg in /etc/pacman.conf verhindert das."
@@ -984,6 +984,15 @@ msgstr "Aus"
 msgid "All"
 msgstr "Alle"
 
+msgid "Automatic"
+msgstr "Automatisch"
+
+msgid "follows the desktop"
+msgstr "folgt dem Desktop"
+
+msgid "Default"
+msgstr "Standard"
+
 msgid "Small"
 msgstr "Klein"
 
@@ -992,15 +1001,6 @@ msgstr "Mittel"
 
 msgid "Large"
 msgstr "Groß"
-
-msgid "Automatic"
-msgstr "Automatisch"
-
-msgid "Default"
-msgstr "Standard"
-
-msgid "follows the desktop"
-msgstr "folgt dem Desktop"
 
 msgid "Verbose"
 msgstr "Ausführlich"
@@ -1249,6 +1249,9 @@ msgstr "Update-Anzeige nicht eingerichtet"
 msgid "Checking the optional packages"
 msgstr "Optionale Pakete werden geprüft"
 
+msgid "Resolving the dependencies"
+msgstr "Abhängigkeiten werden aufgelöst"
+
 msgid ""
 "Remove the packages?\n"
 "Removes with pacman -Rns.\n"
@@ -1346,9 +1349,6 @@ msgstr "Paketdetails werden gelesen"
 
 msgid "Listing the package versions"
 msgstr "Paketversionen werden gelesen"
-
-msgid "Resolving the dependencies"
-msgstr "Abhängigkeiten werden aufgelöst"
 
 msgid "Loading the PKGBUILD"
 msgstr "PKGBUILD wird geladen"

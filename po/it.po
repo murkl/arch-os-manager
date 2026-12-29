@@ -150,6 +150,9 @@ msgstr "Impostazioni"
 msgid "Language"
 msgstr "Lingua"
 
+msgid "Mode"
+msgstr ""
+
 msgid "Theme"
 msgstr "Tema"
 
@@ -408,14 +411,6 @@ msgstr ""
 "Rimuovere {name}?\n"
 "Ne ripristina le impostazioni predefinite."
 
-#, python-brace-format
-msgid ""
-"Remove {name}?\n"
-"Removes with pacman -Rns."
-msgstr ""
-"Rimuovere {name}?\n"
-"Rimuove con pacman -Rns."
-
 msgid "State"
 msgstr "Stato"
 
@@ -644,6 +639,12 @@ msgstr "Richiesto da"
 msgid "no"
 msgstr "no"
 
+msgid "clean-up skips it"
+msgstr ""
+
+msgid "stays for now"
+msgstr ""
+
 msgid "Install an older version"
 msgstr "Installa una versione precedente"
 
@@ -655,6 +656,14 @@ msgstr "Installa da AUR"
 
 msgid "Show the PKGBUILD"
 msgstr "Mostra il PKGBUILD"
+
+msgid "Keep"
+msgstr "Mantieni"
+
+#, fuzzy
+#| msgid "Stopping"
+msgid "Stop keeping"
+msgstr "Interruzione in corso"
 
 #, python-brace-format
 msgid "Install {n} and remove {m}"
@@ -682,14 +691,6 @@ msgstr "Installa {n} da AUR"
 #, python-brace-format
 msgid "Remove {n}"
 msgstr "Rimuovi {n}"
-
-#, python-brace-format
-msgid ""
-"Remove {names}?\n"
-"Removes with pacman -Rns."
-msgstr ""
-"Rimuovere {names}?\n"
-"Rimuove con pacman -Rns."
 
 msgid "Marked"
 msgstr "Selezionati"
@@ -767,9 +768,6 @@ msgstr "unione necessaria"
 msgid "Keep the current version"
 msgstr "Mantieni la versione attuale"
 
-msgid "Keep"
-msgstr "Mantieni"
-
 msgid "needs a diff tool"
 msgstr "richiede uno strumento diff"
 
@@ -828,11 +826,30 @@ msgid "Install {names}?"
 msgstr "Installare {names}?"
 
 #, python-brace-format
+msgid ""
+"Remove {names}?\n"
+"Removes with pacman -Rns."
+msgstr ""
+"Rimuovere {names}?\n"
+"Rimuove con pacman -Rns."
+
+#, fuzzy, python-brace-format
+#| msgid "{n} unneeded package: {names}."
+#| msgid_plural "{n} unneeded packages: {names}."
+msgid "Also removes {n} package: {names}."
+msgid_plural "Also removes {n} packages: {names}."
+msgstr[0] "{n} pacchetto non necessario: {names}."
+msgstr[1] "{n} pacchetti non necessari: {names}."
+
+#, python-brace-format
 msgid "{done} of {total} done"
 msgstr "{done} di {total} completati"
 
 msgid "Restarting"
 msgstr "Riavvio in corso"
+
+msgid "The next update installs the newest version again. IgnorePkg in /etc/pacman.conf prevents that."
+msgstr ""
 
 #, python-brace-format
 msgid "{n} package with altered files: {names}."
@@ -971,6 +988,15 @@ msgstr "Nessuno"
 msgid "All"
 msgstr "Tutti"
 
+msgid "Automatic"
+msgstr "Automatico"
+
+msgid "follows the desktop"
+msgstr "segue il desktop"
+
+msgid "Default"
+msgstr ""
+
 msgid "Small"
 msgstr "Piccola"
 
@@ -979,12 +1005,6 @@ msgstr "Media"
 
 msgid "Large"
 msgstr "Grande"
-
-msgid "Automatic"
-msgstr "Automatico"
-
-msgid "follows the desktop"
-msgstr "segue il desktop"
 
 msgid "Verbose"
 msgstr "Dettagliato"
@@ -1018,6 +1038,9 @@ msgid ""
 msgstr ""
 "Abilitare il connettore?\n"
 "Soprattutto per l'estensione di Arch OS per GNOME, tramite D-Bus. Qualsiasi programma della sessione potrà leggere il sistema e avviare operazioni. L'accesso root richiede comunque la password.\n"
+
+msgid "desktop accent color"
+msgstr ""
 
 msgid "first installed"
 msgstr "primo installato"
@@ -1230,6 +1253,9 @@ msgstr "Indicatore degli aggiornamenti non configurato"
 msgid "Checking the optional packages"
 msgstr "Verifica dei pacchetti facoltativi"
 
+msgid "Resolving the dependencies"
+msgstr "Risoluzione delle dipendenze"
+
 msgid ""
 "Remove the packages?\n"
 "Removes with pacman -Rns.\n"
@@ -1328,9 +1354,6 @@ msgstr "Lettura dei dettagli del pacchetto"
 msgid "Listing the package versions"
 msgstr "Lettura delle versioni del pacchetto"
 
-msgid "Resolving the dependencies"
-msgstr "Risoluzione delle dipendenze"
-
 msgid "Loading the PKGBUILD"
 msgstr "Caricamento del PKGBUILD"
 
@@ -1346,6 +1369,11 @@ msgstr ""
 
 msgid "Installing the older version"
 msgstr "Installazione della versione precedente"
+
+#, fuzzy
+#| msgid "Changing the service"
+msgid "Changing the install reason"
+msgstr "Modifica del servizio"
 
 msgid ""
 "Package not found\n"
@@ -1656,14 +1684,16 @@ msgstr "Compila e aggiorna i pacchetti da AUR."
 msgid "Built with makepkg. Installs git and base-devel."
 msgstr "Compilato con makepkg. Installa git e base-devel."
 
+#, fuzzy
+#| msgid "Flatpak apps"
+msgid "Flatpak"
+msgstr "Applicazioni Flatpak"
+
 msgid "Updates and cleans up Flatpak apps."
 msgstr "Aggiorna le applicazioni Flatpak e ne rimuove i residui."
 
 msgid "Updates the firmware of the device."
 msgstr "Aggiorna il firmware del dispositivo."
-
-msgid "Fast mirrors"
-msgstr "Mirror veloci"
 
 msgid "Ranks the mirrors by speed."
 msgstr "Classifica i mirror per velocità."
@@ -1686,10 +1716,14 @@ msgstr "Notifiche"
 msgid "Shows desktop notifications about new updates, questions and failed runs."
 msgstr "Mostra notifiche sul desktop per nuovi aggiornamenti, richieste ed errori."
 
-msgid "Top bar icon"
-msgstr "Icona nella barra superiore"
+#, fuzzy
+#| msgid "Removing the GNOME extension"
+msgid "GNOME extension"
+msgstr "Rimozione dell'estensione GNOME"
 
-msgid "Shows pending updates in the top bar."
+#, fuzzy
+#| msgid "Shows pending updates in the top bar."
+msgid "Arch Linux Updates Indicator shows updates in the top bar."
 msgstr "Mostra gli aggiornamenti in sospeso nella barra superiore."
 
 msgid "Installed from extensions.gnome.org. GNOME Shell asks for confirmation."
@@ -1715,3 +1749,17 @@ msgstr "richiede un desktop"
 
 msgid "needs GNOME"
 msgstr "richiede GNOME"
+
+#, python-brace-format
+#~ msgid ""
+#~ "Remove {name}?\n"
+#~ "Removes with pacman -Rns."
+#~ msgstr ""
+#~ "Rimuovere {name}?\n"
+#~ "Rimuove con pacman -Rns."
+
+#~ msgid "Fast mirrors"
+#~ msgstr "Mirror veloci"
+
+#~ msgid "Top bar icon"
+#~ msgstr "Icona nella barra superiore"
