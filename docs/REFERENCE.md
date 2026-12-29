@@ -337,6 +337,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | `state` | `starting`, `running`, `stopping`, `done`, `stopped`, `failed` |
 | `step`, `phase`, `item` | What it does and the package it is at |
 | `done`, `total` | Progress of the phase |
+| `percent` | Rough progress of the whole run from 1 to 100, which never goes back |
 | `risk` | What a stop now may leave behind, to show before it |
 | `question` | Open question |
 | `headline`, `explanation` | Why it stopped or failed, or what an update left out |

@@ -24,7 +24,7 @@ pub static AREA: Area = Area {
             Operation::new("diff", "Comparing the configuration", diff),
             Operation {
                 sudo: true,
-                steps: &[("snapshot", "Taking a snapshot")],
+                steps: &[("snapshot", "Taking a snapshot", 1)],
                 confirm: Some("Use the new or saved version?\nReplaces the current version.\n"),
                 ..Operation::new("take", "Applying the configuration update", take)
             },
@@ -36,7 +36,7 @@ pub static AREA: Area = Area {
             Operation {
                 sudo: true,
                 private: true,
-                steps: &[("snapshot", "Taking a snapshot")],
+                steps: &[("snapshot", "Taking a snapshot", 1)],
                 ..Operation::new("merge", "Merging the configuration", merge)
             },
         ],

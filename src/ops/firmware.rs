@@ -18,8 +18,8 @@ pub static AREA: Area = Area {
                 needs: &["fwupd"],
                 confirm: Some("Update the firmware?\nKeep the device connected until done.\n"),
                 steps: &[
-                    ("refresh", "Loading the firmware metadata"),
-                    ("update", "Installing the firmware"),
+                    ("refresh", "Loading the firmware metadata", 1),
+                    ("update", "Installing the firmware", 4),
                 ],
                 // fwupd is a unit, which the update starts.
                 changes: &[Reading::Firmware, Reading::Services, Reading::Journal],

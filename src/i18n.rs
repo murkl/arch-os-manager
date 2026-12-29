@@ -479,7 +479,7 @@ fn used() -> Vec<(String, Option<String>)> {
     for area in crate::ops::AREAS {
         for o in area.ops {
             add(o.title);
-            let steps = o.steps.iter().map(|(_, text)| text);
+            let steps = o.steps.iter().map(|(_, text, _)| text);
             o.confirm.iter().chain(steps).for_each(|s| add(s));
         }
         let texts = area.errors.iter().chain(area.declined);

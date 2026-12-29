@@ -27,10 +27,10 @@ pub static AREA: Area = Area {
             Operation {
                 sudo: true,
                 steps: &[
-                    ("lock", "Removing the stale lock"),
-                    ("broken", "Reinstalling the broken package"),
-                    ("keyring", "Updating the keyring"),
-                    ("upgrade", "Updating the system"),
+                    ("lock", "Removing the stale lock", 0),
+                    ("broken", "Reinstalling the broken package", 1),
+                    ("keyring", "Updating the keyring", 1),
+                    ("upgrade", "Updating the system", 8),
                 ],
                 ..Operation::new("run", "Repairing the package management", run)
             },
@@ -43,7 +43,7 @@ pub static AREA: Area = Area {
             },
             Operation {
                 sudo: true,
-                steps: &[("check", "Checking the files")],
+                steps: &[("check", "Checking the files", 1)],
                 changes: &[Reading::Journal],
                 ..Operation::new("files", "Checking the files of every package", files)
             },

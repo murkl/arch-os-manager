@@ -398,6 +398,7 @@ impl Engine {
                     "done": count(p.done),
                     "total": count(p.total),
                     "item": some(&p.item),
+                    "percent": Some(run.percent()).filter(|n| *n > 0),
                     "risk": run.risk(),
                 })
             }
