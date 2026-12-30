@@ -262,15 +262,16 @@ fn refuses_root(command: Option<Command>) -> bool {
     command != Some(Command::Check)
 }
 
-/// The settings in force, in their language, as a start of the interface reads them.
-fn settings() -> Settings {
+/// The settings in force, in their language, as a start of the interface reads them, and whether
+/// their file was usable.
+fn settings() -> (Settings, bool) {
     let (settings, unusable) = Settings::load();
-    if let Some(e) = unusable {
+    if let Some(e) = &unusable {
         crate::warn!("settings.yaml not used: {e}");
         eprintln!("system-manager: settings.yaml not used: {e}");
     }
     i18n::set(settings.language());
-    settings
+    (settings, unusable.is_none())
 }
 
 /// What a bug may depend on besides the version, a line each for the system and the settings.
@@ -381,17 +382,17 @@ fn report() -> ExitCode {
 }
 
 fn init() -> ExitCode {
-    let settings = settings();
+    let (settings, usable) = settings();
     let applied = run::features().and_then(|features| {
         run::configure(&settings, Some(&features));
-        crate::integration::apply(&settings, &features)
+        crate::integration::apply(usable.then_some(&settings), &features)
     });
     match applied {
         Ok(a) => {
             let indicator = if a.indicator { "on" } else { "off" };
             let answer = format!(
                 "update notification: {}\nupdate indicator: {indicator}\n",
-                a.notify
+                a.notify.unwrap_or("unchanged")
             );
             say(&answer, ExitCode::SUCCESS)
         }
@@ -420,7 +421,7 @@ fn pending(settings: &Settings) -> Result<Pending, Failure> {
 }
 
 fn check() -> ExitCode {
-    match pending(&settings()) {
+    match pending(&settings().0) {
         Ok(p) => {
             let code = match (p.updates.is_empty(), p.failed.is_empty()) {
                 (false, _) => ExitCode::SUCCESS,
@@ -446,7 +447,7 @@ fn check() -> ExitCode {
 }
 
 fn notify(only_new: bool) -> ExitCode {
-    let settings = settings();
+    let (settings, _) = settings();
     if only_new && let Some(why) = crate::integration::held_back(&settings) {
         crate::info!("notify: {why}");
         return say(&format!("updates: {why}\n"), ExitCode::SUCCESS);

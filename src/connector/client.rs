@@ -343,7 +343,7 @@ impl Teller {
 
     /// The last thing told: whether the run is done, stopped or failed.
     pub fn tell_end(&self, run: &crate::run::Run, result: &Result<(), crate::run::Failure>) {
-        let end = ended(run, result.clone(), false);
+        let end = ended(run, result, false);
         self.send(run, json!({"state": end["state"]}));
     }
 

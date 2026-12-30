@@ -267,10 +267,10 @@ fn run(cx: &mut Cx, args: &[String]) -> Result {
     cx.step("repo");
     cx.sudo("pacman", ["-Syu"]).run()?;
     let helper = !cx.given.aur.is_empty();
-    let building = helper && cx.building()?;
-    let wanted = helper && !building && !(reviewed && names.is_empty());
-    let barred = wanted && aur::barred(cx);
-    let built = if !wanted || barred {
+    let wanted = helper && !(reviewed && names.is_empty());
+    let building = wanted && cx.building()?;
+    let barred = wanted && !building && aur::barred(cx);
+    let built = if !wanted || building || barred {
         Ok(())
     } else if !names.is_empty() {
         cx.step("aur");

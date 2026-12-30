@@ -636,7 +636,6 @@ fn an_update_builds_nothing_beside_another_build() {
     for update in [
         "upgrade run",
         "upgrade run foo",
-        "upgrade run --reviewed",
         "upgrade run --reviewed foo",
     ] {
         let building = sandbox.op(update, &env);
@@ -878,7 +877,6 @@ fn an_update_without_the_aur_tells_what_it_left_out() {
             [
                 "systemd-inhibit --list",
                 "sudo pacman -Syu",
-                "pgrep -x makepkg",
                 "flatpak update --assumeyes --noninteractive",
                 "paru -Qua"
             ]
@@ -886,7 +884,7 @@ fn an_update_without_the_aur_tells_what_it_left_out() {
         assert_eq!((update.code, &*update.out), (Some(code), ""), "{pending}");
         assert_eq!(
             update.events,
-            noted(&[REPO, BUILDING, APPS, "paru -Qua"]),
+            noted(&[REPO, APPS, "paru -Qua"]),
             "{pending}"
         );
     }

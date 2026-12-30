@@ -759,6 +759,26 @@ fn an_update_of_the_interface_is_announced_once_a_check_sees_it_and_at_its_end()
 }
 
 #[test]
+fn a_failure_of_the_interface_is_logged_once_with_the_connector_on() {
+    let bus = Bus::new(
+        "failure",
+        "echo 'error: failed to init transaction (unable to lock database)'; exit 1",
+    );
+    bus.sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+    let mut screen = Screen::new(&bus, "upgrade");
+    screen.shows("Install now");
+    screen.types("\r");
+    screen.shows("Password");
+    screen.types("right\r");
+    screen.shows("Package database locked");
+    let log = bus.sandbox.path("home/.arch-os/logs/system-manager.log");
+    let log = std::fs::read_to_string(log).unwrap();
+    let kept = log.lines().filter(|line| line.contains(" FAIL "));
+    let kept = kept.filter(|line| line.contains(" upgrade run: "));
+    assert_eq!(kept.count(), 1, "{log}");
+}
+
+#[test]
 fn an_update_of_the_interface_tells_how_it_stands_until_it_leaves_the_bus() {
     for on in [true, false] {
         let bus = Bus::new(&format!("progress-{on}"), UPDATE);
@@ -895,6 +915,38 @@ fn the_update_page_offers_none_while_another_manager_updates() {
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock).unwrap();
     screen.shows("Install now");
     late.shows("Install now");
+}
+
+#[test]
+fn the_interface_switches_the_timer_only_by_settings_it_can_read() {
+    let bus = Bus::new("timer", "exit 0");
+    bus.sandbox.stand_in("env", r#"exec /usr/bin/env "$@""#);
+    let settings = bus.sandbox.path("home/.arch-os/settings.yaml");
+    let switches = format!(
+        r#"case "$*" in *system-manager-notify.timer)
+            echo "$2 $(/usr/bin/grep -c mistyped '{settings}')" >>"${{0%/bin/*}}/switched" ;;
+        esac"#
+    );
+    bus.sandbox.stand_in("systemctl", &switches);
+    bus.sandbox
+        .file("home/.arch-os/state.yaml", "timer: daily\n");
+    bus.sandbox
+        .file("home/.arch-os/settings.yaml", "mistyped: true\n");
+    let mut screen = Screen::new(&bus, "settings");
+    // Behind the probe, which the timer follows.
+    screen.shows("needs libnotify");
+    std::thread::sleep(Duration::from_millis(500));
+    bus.sandbox
+        .file("home/.arch-os/settings.yaml", "notify: off\n");
+    screen.types("h");
+    let switched = || std::fs::read_to_string(bus.sandbox.path("switched")).unwrap_or_default();
+    // The start page takes the key once its own readings are through.
+    let since = Instant::now();
+    while switched().is_empty() && since.elapsed() < LONG {
+        screen.types("r");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(switched(), "disable 0\n");
 }
 
 /// Its end shows only a moment after the program is gone, for its last output.

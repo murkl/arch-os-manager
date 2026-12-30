@@ -474,11 +474,12 @@ impl App {
                 if let Some(features) = s.features.ready().cloned() {
                     // The timer follows the settings and libnotify, which an install or a
                     // removal may just have changed.
-                    let settings = self.ctx.settings.clone();
                     let probed = features.clone();
-                    // Awaited before the exit.
+                    // Awaited before the exit. From the file, which may be repaired by now.
                     super::fetch::serial(move || {
-                        if let Err(f) = crate::integration::apply(&settings, &probed) {
+                        let (settings, unusable) = Settings::load();
+                        let settings = unusable.is_none().then_some(&settings);
+                        if let Err(f) = crate::integration::apply(settings, &probed) {
                             crate::warn!("update notification: {}", f.detail);
                         }
                     });

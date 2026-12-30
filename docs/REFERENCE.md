@@ -123,7 +123,7 @@ sudo asks once per run, before anything begins. The password goes straight to `s
 | No password within 5 minutes, `passwd_timeout` in sudoers | The run fails, one failed attempt for `pam_faillock` |
 | `esc` at the question | Nothing begins, no failed attempt |
 | Long run, AUR helper | Not asked again, sudo's time stamp is renewed until the run ends |
-| Time stamp over all the same, such as after sleep | sudo asks once more, the run goes on |
+| Time stamp over all the same, such as after sleep | sudo asks again, during an AUR build each time its time stamp is over. The run goes on |
 
 ## Update
 
@@ -224,7 +224,7 @@ Containers and volumes stay. `? MiB` marks a size known only on removal.
 | `cleanup` | a part with `true` or `false` | `orphans`, `cache`, `aur`, `flatpak` |
 | `hidden-log` | hidden system log messages | none |
 
-An unparsable file is ignored and named under **Settings › About**, by `init`, `check` and `notify` on stderr. A start or `init` switches the timer of the notification with `systemctl --user` where `notify` changed. A timer switched by hand stays as it is.
+An unparsable file is ignored and named under **Settings › About**, by `init`, `check` and `notify` on stderr. A start or `init` switches the timer of the notification with `systemctl --user` where `notify` changed. A timer switched by hand stays as it is, any timer while the file is unparsable.
 
 | Case | Behaviour |
 |---|---|
@@ -313,7 +313,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | Signal | Tells |
 |---|---|
 | `Changed` | A run of the interface with sudo began, or any ended, `Check` may read something else. Sent by the interface, not by the owner of the name |
-| `Progress(a{sv} run)` | Progress of such a run, at most every 200 ms and at least every few seconds. A record as `Run` without `id`, its question only with `text`, its end only with `state`. The sender leaves the bus at the end |
+| `Progress(a{sv} run)` | Progress of such a run, at most every 200 ms and at least every few seconds. A record as `Run` without `id`, its question only with `text`, its end only with `state`, `operation` and `title`. The sender leaves the bus at the end |
 
 ### Records
 
@@ -397,7 +397,7 @@ A refused password comes back as a new question with `rejected`, after the last 
 
 | Operation | Arguments |
 |---|---|
-| `upgrade run` | none, or `--reviewed` and the AUR packages to build. Without them, and while `review` is `true`, pending updates from the AUR are left out, which `headline` says at the end. The run ends as `failed` where the AUR cannot be asked or another package is being built |
+| `upgrade run` | none, or `--reviewed` and the AUR packages to build. Without them, and while `review` is `true`, pending updates from the AUR are left out, which `headline` says at the end. The run ends as `failed` where the AUR cannot be asked, or where it builds from the AUR while another package is being built |
 | `packages install` | `repo` or `aur`, then packages |
 | `packages remove` | packages |
 | `packages change` | `repo:name`, `aur:name`, `remove:name` |

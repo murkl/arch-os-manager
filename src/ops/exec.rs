@@ -19,7 +19,7 @@ use dbus::Message;
 use dbus::arg::{PropMap, Variant};
 use dbus::channel::{BusType, Channel};
 use rustix::fs::{FlockOperation, Mode, OFlags};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::consts::{SIGINT, SIGQUIT, SIGTERM};
 
 use super::{Event, Failed, Given, Op};
 
@@ -829,7 +829,7 @@ impl Drop for Scratch {
 /// how that one ends decides, and pacman gets to finish what it cleans up.
 fn take_signals() {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let taken = crate::process::ending(&status, &[SIGTERM, SIGHUP, SIGINT, SIGQUIT]);
+    let taken = crate::process::ending(&status, &[SIGTERM, SIGINT, SIGQUIT]);
     for &signal in &taken {
         let interrupts = [SIGINT, SIGQUIT].contains(&signal);
         let noted = if interrupts { &INTERRUPTED } else { &ENDED };
