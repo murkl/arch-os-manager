@@ -153,6 +153,7 @@ fn working(cx: &Cx) -> bool {
     locked.is_ok_and(|db| Path::new(&db).join("db.lck").exists())
         && cx
             .cmd("pgrep", ["-x", "pacman|pamac-daemon|packagekitd"])
+            .mute()
             .quiet()
             .ok()
 }

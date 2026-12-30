@@ -3,14 +3,18 @@
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use dbus::arg::{AppendAll, OwnedFd, PropMap, RefArg, TypeMismatchError, Variant};
 use dbus::blocking::Connection;
 use dbus::{Error, Message};
 use serde::Deserialize;
+use serde_json::{Value, json};
 
-use super::{CHANGED, CLIENT, NAME, PATH, STALE, unwrapped};
+use super::run::{ended, going};
+use super::{BEAT, CHANGED, CLIENT, NAME, PATH, PROGRESS, STALE, record, unwrapped};
 use crate::data::news;
 use crate::data::updates::{Source, Update};
 use crate::i18n::t;
@@ -294,16 +298,82 @@ fn send(socket: Result<OwnedFd, TypeMismatchError>, text: &str) -> Result<(), St
 /// Tells every program that what `Check` reads may have changed, by a run or its end. It comes
 /// from here, as the service knows nothing of a run of the interface, and does not start that.
 pub fn announce() {
-    let told = Connection::new_session().and_then(|bus| {
-        let msg = Message::new_signal(PATH, NAME, CHANGED).map_err(|e| Error::new_failed(&e))?;
-        let sent = bus.channel().send(msg);
-        sent.map_err(|()| Error::new_failed("not sent"))?;
-        bus.channel().flush();
-        Ok(())
-    });
+    let told = Connection::new_session().and_then(|bus| signal(&bus, CHANGED, ()));
     if let Err(e) = told {
         crate::warn!("connector: {CHANGED}: {e}");
     }
+}
+
+fn signal(bus: &Connection, name: &str, args: impl AppendAll) -> Result<(), Error> {
+    let mut msg = Message::new_signal(PATH, NAME, name).map_err(|e| Error::new_failed(&e))?;
+    msg.append_all(args);
+    let sent = bus.channel().send(msg);
+    sent.map_err(|()| Error::new_failed("not sent"))?;
+    bus.channel().flush();
+    Ok(())
+}
+
+/// How often a run is told of again while nothing changes, for who starts to listen meanwhile.
+const REPEAT: Duration = Duration::from_secs(2);
+
+/// Tells other programs how a run of the interface stands. It leaves the bus with the run, by
+/// which they know the end, also where the interface is killed.
+pub struct Teller {
+    views: Sender<Value>,
+    thread: JoinHandle<()>,
+}
+
+impl Teller {
+    pub fn start() -> Teller {
+        let (views, rx) = channel();
+        let thread = std::thread::spawn(move || {
+            if let Err(e) = tell_each(&rx) {
+                crate::warn!("connector: {PROGRESS}: {e}");
+            }
+        });
+        Teller { views, thread }
+    }
+
+    /// The question is a text alone, as only the interface answers it.
+    pub fn tell(&self, run: &crate::run::Run, question: Option<String>) {
+        let mut view = going(run);
+        view["question"] = question.map(|text| json!({"text": text})).into();
+        self.send(run, view);
+    }
+
+    /// The last thing told: whether the run is done, stopped or failed.
+    pub fn tell_end(&self, run: &crate::run::Run, result: &Result<(), crate::run::Failure>) {
+        let end = ended(run, result.clone(), false);
+        self.send(run, json!({"state": end["state"]}));
+    }
+
+    fn send(&self, run: &crate::run::Run, mut view: Value) {
+        view["operation"] = run.op.to_string().into();
+        view["title"] = run.op.title().into();
+        let _ = self.views.send(view);
+    }
+
+    /// Waits until all is told and it has left the bus.
+    pub fn close(self) {
+        drop(self.views);
+        let _ = self.thread.join();
+    }
+}
+
+/// The newest of what came, as often as the service tells of its run.
+fn tell_each(views: &Receiver<Value>) -> Result<(), Error> {
+    let bus = Connection::new_session()?;
+    let mut told: Option<(Value, Instant)> = None;
+    while let Ok(view) = views.recv() {
+        let view = views.try_iter().last().unwrap_or(view);
+        let known = |(last, at): &(Value, Instant)| *last == view && at.elapsed() < REPEAT;
+        if !told.as_ref().is_some_and(known) {
+            signal(&bus, PROGRESS, (record(view.clone()),))?;
+            told = Some((view, Instant::now()));
+            std::thread::sleep(BEAT);
+        }
+    }
+    Ok(())
 }
 
 /// The last lines of the run, none where the service is gone.

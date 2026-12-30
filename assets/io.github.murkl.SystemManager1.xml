@@ -37,6 +37,9 @@
     </method>
     <signal name="Changed">
     </signal>
+    <signal name="Progress">
+      <arg name="run" type="a{sv}"/>
+    </signal>
     <property name="Run" type="a{sv}" access="read"/>
     <property name="Version" type="s" access="read">
       <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>

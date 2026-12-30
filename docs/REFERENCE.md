@@ -313,6 +313,7 @@ A source answers within 120 s or fails. `Read` asks one, for `upgrade list` and 
 | Signal | Tells |
 |---|---|
 | `Changed` | A run of the interface with sudo began, or any ended, `Check` may read something else. Sent by the interface, not by the owner of the name |
+| `Progress(a{sv} run)` | Progress of such a run, at most every 200 ms and at least every few seconds. A record as `Run` without `id`, its question only with `text`, its end only with `state`. The sender leaves the bus at the end |
 
 ### Records
 

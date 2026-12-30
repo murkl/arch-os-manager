@@ -28,6 +28,8 @@ const CLIENT: &str = "io.github.murkl.SystemManager1.Client";
 const PATH: &str = "/io/github/murkl/SystemManager1";
 /// The signal of the interface that a run of its own ended.
 const CHANGED: &str = "Changed";
+/// The signal of the interface of how a run of its own stands.
+const PROGRESS: &str = "Progress";
 /// The error for a run or a question that is over, below the name.
 const STALE: &str = "Error.Stale";
 /// How often a run is looked at, and told at most.
@@ -160,6 +162,7 @@ fn describe(b: &mut IfaceBuilder<Engine>) -> Told {
         .get(|_, engine| Ok(record(engine.view())))
         .changed_msg_fn();
     b.signal::<(), _>(CHANGED, ());
+    b.signal::<(PropMap,), _>(PROGRESS, ("run",));
     b.method("Operations", (), ("operations",), |_, engine, ()| {
         engine.serves()?;
         Ok((read::operations()
