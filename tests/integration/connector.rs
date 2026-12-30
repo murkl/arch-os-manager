@@ -759,6 +759,82 @@ fn an_update_of_the_interface_is_announced_once_a_check_sees_it_and_at_its_end()
 }
 
 #[test]
+fn an_update_of_the_interface_tells_how_it_stands_until_it_leaves_the_bus() {
+    for on in [true, false] {
+        let bus = Bus::new(&format!("progress-{on}"), UPDATE);
+        let settings = format!("connector: {on}");
+        bus.sandbox.file("home/.arch-os/settings.yaml", &settings);
+        bus.sandbox.stand_in("checkupdates", "echo 'foo 1 -> 2'");
+        let client = bus.client();
+        let told = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let rule = dbus::message::MatchRule::new_signal(NAME, "Progress").with_path(PATH);
+        let last = told.clone();
+        let heard = move |(run,): (PropMap,), _: &Connection, msg: &dbus::Message| {
+            *last.lock().unwrap() = Some((plain(&run), msg.sender().unwrap().to_string()));
+            true
+        };
+        client.0.add_match(rule, heard).unwrap();
+        let until = |awaited: &dyn Fn(&Value) -> bool| {
+            wait_until("the progress", || {
+                client.0.process(Duration::from_millis(20)).unwrap();
+                told.lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|(run, _)| awaited(run))
+            });
+            told.lock().unwrap().clone().unwrap()
+        };
+        let mut screen = Screen::new(&bus, "upgrade");
+        screen.shows("Install now");
+        screen.types("\r");
+        screen.shows("Password");
+        screen.types("right\r");
+        if !on {
+            bus.go("middle");
+            screen.shows("Import the PGP key");
+            client.0.process(Duration::from_millis(500)).unwrap();
+            assert_eq!(*told.lock().unwrap(), None);
+            continue;
+        }
+        let (run, sender) = until(&|run| run["phase"] == "Installing");
+        let expected = json!({
+            "state": "running", "operation": "upgrade run", "title": "Updating the system",
+            "step": "Official packages", "phase": "Installing", "done": 3, "total": 12,
+            "item": "foo", "percent": run["percent"], "risk": run["risk"],
+        });
+        assert_eq!(run, expected);
+        assert!(run["percent"].as_i64().unwrap() > 0);
+        bus.go("middle");
+        let (run, _) = until(&|run| run["question"].is_object());
+        assert_eq!(
+            run["question"],
+            json!({"text": "Import the PGP key ABCD? of ?"})
+        );
+        // Who starts to listen meanwhile hears it as well.
+        *told.lock().unwrap() = None;
+        assert_eq!(until(&|_| true).0, run);
+        screen.types("\r");
+        until(&|run| run["question"].is_null());
+        let daemon = client
+            .0
+            .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", LONG);
+        let there = || {
+            let asked = daemon.method_call("org.freedesktop.DBus", "NameHasOwner", (&*sender,));
+            asked.is_ok_and(|(there,): (bool,)| there)
+        };
+        assert!(there());
+        bus.go("end");
+        screen.shows("Done");
+        let (end, _) = until(&|run| run["state"] != "running");
+        let expected = json!({
+            "state": "done", "operation": "upgrade run", "title": "Updating the system",
+        });
+        assert_eq!(end, expected);
+        wait_until("the end of the sender", || !there());
+    }
+}
+
+#[test]
 fn a_run_the_interface_was_left_with_is_announced_at_its_end() {
     let told = announced("left", true, "await go", |bus, mut screen| {
         let pid = rustix::process::Pid::from_child(&screen.program);

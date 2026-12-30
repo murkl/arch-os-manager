@@ -371,6 +371,11 @@ impl Ctx {
         }
     }
 
+    /// What tells other programs how a run stands, where they may listen.
+    pub fn teller(&self) -> Option<client::Teller> {
+        (self.settings.connector == Some(true)).then(client::Teller::start)
+    }
+
     /// Whether a reload asked for can start: a value from outside still on its way holds none
     /// up, as `remote` reads it in turn.
     pub fn due(&self) -> bool {

@@ -383,25 +383,7 @@ impl Engine {
             return json!({});
         };
         let mut view = match &job.stage {
-            Stage::Work(run) => {
-                let p = &run.progress;
-                let count = |n: u32| (p.total > 0).then_some(n);
-                let state = match (run.stopping(), run.begun) {
-                    (true, _) => "stopping",
-                    (_, true) => "running",
-                    _ => "starting",
-                };
-                json!({
-                    "state": state,
-                    "step": run.step,
-                    "phase": p.phase.map(Phase::label),
-                    "done": count(p.done),
-                    "total": count(p.total),
-                    "item": some(&p.item),
-                    "percent": Some(run.percent()).filter(|n| *n > 0),
-                    "risk": run.risk(),
-                })
-            }
+            Stage::Work(run) => going(run),
             Stage::Over { end, .. } => end.clone(),
         };
         view["id"] = job.id.into();
@@ -639,6 +621,27 @@ fn purpose(op: Op, args: &[String]) -> String {
     }
 }
 
+/// How a run stands that is not over.
+pub fn going(run: &Run) -> Value {
+    let p = &run.progress;
+    let count = |n: u32| (p.total > 0).then_some(n);
+    let state = match (run.stopping(), run.begun) {
+        (true, _) => "stopping",
+        (_, true) => "running",
+        _ => "starting",
+    };
+    json!({
+        "state": state,
+        "step": run.step,
+        "phase": p.phase.map(Phase::label),
+        "done": count(p.done),
+        "total": count(p.total),
+        "item": some(&p.item),
+        "percent": Some(run.percent()).filter(|n| *n > 0),
+        "risk": run.risk(),
+    })
+}
+
 fn some(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
@@ -669,7 +672,7 @@ fn failure(f: &Failure, step: Option<&'static str>) -> Value {
 }
 
 /// How a run ended, as clients see it.
-fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
+pub fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
     let mut end = match result {
         Ok(()) => json!({"state": "done"}),
         Err(f) => match run.halted(&f) {

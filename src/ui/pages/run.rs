@@ -10,13 +10,14 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 
 use super::home;
+use crate::connector::client::Teller;
 use crate::data::cleanup::Part;
 use crate::i18n::{t, tf, tn};
 use crate::ops::{self, Op, Query};
 use crate::run::{self, Failure, Phase, Prompt, Run, query, share};
 use crate::target::Target;
 use crate::ui::draw::{center, cut, cut_front, put, scrollbar, waiting, width};
-use crate::ui::fetch::Task;
+use crate::ui::fetch::{self, Task};
 use crate::ui::icon;
 use crate::ui::widgets::detail::{Act, Block, Detail, done, failure, loaded, logged};
 use crate::ui::widgets::input::Input;
@@ -389,6 +390,8 @@ pub struct RunPage {
     run: Option<Run>,
     /// The run told something, and other programs know of it.
     begun: bool,
+    /// Tells them how it stands from then on until its end.
+    teller: Option<Teller>,
     outcome: Option<(Result<(), Failure>, Instant)>,
     /// The terminal view: chosen with tab, or open while the run needs the person there.
     details: bool,
@@ -417,6 +420,7 @@ impl RunPage {
             job,
             run: None,
             begun: false,
+            teller: None,
             outcome: None,
             details: false,
             needed: false,
@@ -996,7 +1000,7 @@ impl Page for RunPage {
         let asks = run.asks() && !run.stopping();
         let known = || run.prompt.as_ref().map(Prompt::friendly);
         let line = || run.waiting().map(|line| line.trim().to_string());
-        // It leaves the page for a notification and the log.
+        // It leaves the page for a notification, the log and the bus.
         let told = || known().or_else(line).filter(|_| !run.op.operation.private);
         asks.then(|| told().unwrap_or_else(|| self.title()))
     }
@@ -1010,6 +1014,7 @@ impl Page for RunPage {
         let begun = self.run.as_ref().is_some_and(|r| r.begun);
         if self.job.op.operation.sudo && begun && !std::mem::replace(&mut self.begun, true) {
             ctx.announce();
+            self.teller = ctx.teller();
         }
         if let Some(run) = self.run.as_mut() {
             run.on_event(event);
@@ -1101,12 +1106,21 @@ impl Page for RunPage {
                 (true, Err(_)) if stopped => format!("{}  ", icon::STOP),
                 (true, Err(_)) => format!("{}  ", icon::FAILED),
             };
+            if let Some(teller) = &self.teller {
+                teller.tell_end(run, &result);
+            }
             let headline = halted.map_or_else(|| headline(&result), str::to_string);
             run.conclude(&format!("{lead}{headline}"), result.is_ok());
             self.outcome = Some((result, Instant::now()));
             self.cancel = None;
+            if let Some(teller) = self.teller.take() {
+                fetch::serial(|| teller.close());
+            }
             ctx.changed(self.job.op.operation.changes);
             ctx.announce();
+        }
+        if let (Some(teller), Some(run)) = (&self.teller, &self.run) {
+            teller.tell(run, self.question());
         }
         self.follow();
         self.question.set(self.prompt().cloned());

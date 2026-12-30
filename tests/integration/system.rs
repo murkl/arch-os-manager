@@ -88,7 +88,7 @@ fn an_unfinished_update_rules_out_a_restart() {
     assert_eq!(state(), [true, false]);
     // An update still at work may finish it, one that was killed leaves its lock behind.
     sandbox.file("db/db.lck", "");
-    sandbox.stand_in("pgrep", "exit 0");
+    sandbox.stand_in("pgrep", "echo 4711");
     assert_eq!(state(), [false, false]);
     sandbox.stand_in("pgrep", "exit 1");
     assert_eq!(state(), [true, false]);
