@@ -933,8 +933,8 @@ fn the_interface_switches_the_timer_only_by_settings_it_can_read() {
     bus.sandbox
         .file("home/.arch-os/settings.yaml", "mistyped: true\n");
     let mut screen = Screen::new(&bus, "settings");
-    // Behind the probe, which the timer follows.
-    screen.shows("needs libnotify");
+    // Behind the probe, which the timer follows. What is missing depends on the machine.
+    screen.shows("needs ");
     std::thread::sleep(Duration::from_millis(500));
     bus.sandbox
         .file("home/.arch-os/settings.yaml", "notify: off\n");
