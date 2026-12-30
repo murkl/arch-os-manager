@@ -22,8 +22,8 @@ const HISTORY: usize = 1000;
 const QUIET: Duration = Duration::from_secs(1);
 /// How long it stands still before it ends a run nobody watches.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// How long a stop may take before it is repeated as an interrupt, and then as a hang-up.
-const INSIST: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
+/// How long a stop may take before it is repeated.
+const INSIST: Duration = Duration::from_secs(5);
 
 pub struct Run {
     pub op: Op,
@@ -71,8 +71,8 @@ pub struct Run {
     heard: Instant,
     /// The unfinished line that asks in words not known here, until a line ends.
     asked: Option<String>,
-    /// Since when it was asked to stop, and how often that was repeated.
-    stopping: Option<(Instant, usize)>,
+    /// Since when it was asked to stop, and whether that was repeated.
+    stopping: Option<(Instant, bool)>,
 }
 
 /// A side of the terminal, at least one cell.
@@ -375,13 +375,13 @@ impl Run {
     /// What passing time brings: a question that shows only by standing still, a stop to repeat.
     pub fn tick(&mut self) {
         self.check_prompt();
-        if let Some((since, sent)) = self.stopping
-            && INSIST
-                .get(sent)
-                .is_some_and(|after| since.elapsed() >= *after)
+        if let Some((since, false)) = self.stopping
+            && since.elapsed() >= INSIST
         {
-            self.insist(sent == 1);
-            self.stopping = Some((since, sent + 1));
+            crate::info!("{}: stop repeated", self.op);
+            // Not terminate, which pacman does not catch and which leaves its lock.
+            self.session.signal(Signal::INT);
+            self.stopping = Some((since, true));
         }
     }
 
@@ -389,7 +389,7 @@ impl Run {
         // One that has ended keeps the end it came to.
         if self.stopping.is_none() && self.exit.is_none() {
             self.interrupt();
-            self.stopping = Some((Instant::now(), 0));
+            self.stopping = Some((Instant::now(), false));
         }
     }
 
@@ -478,14 +478,6 @@ impl Run {
         if self.handed {
             self.session.signal(Signal::HUP);
         }
-    }
-
-    /// A stop that did not take, repeated as the signals pacman takes softly: the interrupt,
-    /// then the hang-up. Not terminate, which pacman does not catch and which leaves its lock.
-    fn insist(&self, hang_up: bool) {
-        crate::info!("{}: stop repeated", self.op);
-        self.session
-            .signal(if hang_up { Signal::HUP } else { Signal::INT });
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
@@ -700,32 +692,23 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_that_does_not_take_is_repeated_and_then_hangs_up() {
-        let (mut run, rx) = run(
-            "trap 'echo interrupted' INT; trap 'echo gone; exit 3' HUP; echo up
-            while :; do /usr/bin/sleep 0.1; done",
-        );
+    fn a_stop_that_does_not_take_is_repeated_once() {
+        let (mut run, rx) = run("trap 'echo interrupted' INT; echo up
+            for _ in {1..30}; do /usr/bin/sleep 0.1; done; exit 3");
         let said =
             |run: &Run, word: &str| run.tail(KEEP).iter().filter(|l| l.contains(word)).count();
         until(&mut run, &rx, |r| said(r, "up") == 1);
         run.stop();
         until(&mut run, &rx, |r| said(r, "interrupted") == 1);
-        for after in INSIST {
-            assert_eq!(said(&run, "gone"), 0);
-            let (since, sent) = run.stopping.unwrap();
-            run.stopping = Some((since.checked_sub(after).unwrap(), sent));
-            let expected = sent + 2;
-            until(&mut run, &rx, |r| {
-                said(r, "interrupted") == expected || !r.running()
-            });
-        }
+        let (since, repeated) = run.stopping.unwrap();
+        run.stopping = Some((since.checked_sub(INSIST).unwrap(), repeated));
         until(&mut run, &rx, |r| r.result().is_some());
         let failure = run.result().unwrap().unwrap_err();
         assert_eq!(
             (failure.code, run.halted(&failure)),
             (Some(3), Some("Stopped"))
         );
-        assert_eq!((said(&run, "interrupted"), said(&run, "gone")), (2, 1));
+        assert_eq!(said(&run, "interrupted"), 2);
     }
 
     #[test]

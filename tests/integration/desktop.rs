@@ -92,7 +92,24 @@ fn a_timer_switched_by_hand_stays_until_another_interval_is_chosen() {
     assert_eq!(off, switched("disable", "timer: \"off\"\n"));
     assert_eq!(started("notify: off", &[]), nothing("timer: \"off\"\n"));
 
+    // Whether it announces updates, a file that cannot be read does not say.
+    sandbox.file("home/.arch-os/settings.yaml", "notify: off\nnotfy: off\n");
+    let mut init = sandbox.command(&[PROGRAM.into(), "init".into()], &[], "");
+    handed(&mut init, &sandbox.dir);
+    let unread = sandbox.outcome(&mut init);
+    assert_eq!(unread.code, Some(0));
+    assert!(
+        unread.err.contains("settings.yaml not used"),
+        "{}",
+        unread.err
+    );
+    assert!(unread.out.starts_with("update notification: unchanged\n"));
+    assert!(!unread.calls.iter().any(|call| call.contains(UNIT)));
+    let kept = std::fs::read_to_string(sandbox.dir.join(state)).unwrap();
+    assert_eq!(kept, "timer: \"off\"\n");
+
     // What systemctl refused is tried again.
+    sandbox.file("home/.arch-os/settings.yaml", "notify: off");
     sandbox.file(state, "timer: daily\n");
     manager(
         &sandbox,

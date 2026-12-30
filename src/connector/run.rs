@@ -313,9 +313,14 @@ impl Engine {
         let next = match &mut job.stage {
             Stage::Work(run) => {
                 run.tick();
-                run.result().map(|result| Stage::Over {
-                    end: ended(run, result, job.unanswered),
-                    output: run.tail(LINES),
+                run.result().map(|result| {
+                    if let Some(f) = broke(run, &result) {
+                        f.log(run.reached);
+                    }
+                    Stage::Over {
+                        end: ended(run, &result, job.unanswered),
+                        output: run.tail(LINES),
+                    }
                 })
             }
             Stage::Over { .. } => None,
@@ -655,14 +660,14 @@ fn silence() -> Value {
 
 /// The end of a run whose operation never ran.
 fn broken(f: Failure) -> Stage {
+    f.log(None);
     Stage::Over {
-        end: failure(&f, None),
+        end: failure(&f),
         output: f.tail,
     }
 }
 
-fn failure(f: &Failure, step: Option<&'static str>) -> Value {
-    f.log(step);
+fn failure(f: &Failure) -> Value {
     json!({
         "state": "failed",
         "headline": f.headline(),
@@ -671,20 +676,28 @@ fn failure(f: &Failure, step: Option<&'static str>) -> Value {
     })
 }
 
+/// The failure of a run, none where a person ended it or an update only left packages to their
+/// review.
+fn broke<'r>(run: &Run, result: &'r Result<(), Failure>) -> Option<&'r Failure> {
+    let left_out =
+        |f: &Failure| f.op == ops::upgrade::RUN && f.code == Some(ops::upgrade::LEFT_OUT);
+    let failed = result.as_ref().err();
+    failed.filter(|f| run.halted(f).is_none() && !left_out(f))
+}
+
 /// How a run ended, as clients see it.
-pub fn ended(run: &Run, result: Result<(), Failure>, unanswered: bool) -> Value {
+pub fn ended(run: &Run, result: &Result<(), Failure>, unanswered: bool) -> Value {
     let mut end = match result {
         Ok(()) => json!({"state": "done"}),
-        Err(f) => match run.halted(&f) {
+        Err(f) if broke(run, result).is_some() => failure(f),
+        Err(f) => match run.halted(f) {
             Some(_) if unanswered => silence(),
             Some(word) => json!({"state": "stopped", "headline": word}),
-            // Nothing broke, and what is left waits for its review.
-            None if f.op == ops::upgrade::RUN && f.code == Some(ops::upgrade::LEFT_OUT) => json!({
+            None => json!({
                 "state": "done",
                 "headline": f.headline(),
                 "explanation": some(&f.explanation()),
             }),
-            None => failure(&f, run.reached),
         },
     };
     if !run.found.is_empty() {

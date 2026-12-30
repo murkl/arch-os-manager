@@ -15,16 +15,17 @@ use crate::state::State;
 
 /// What `apply` puts in place.
 pub struct Applied {
-    /// How often updates are announced, or `off`.
-    pub notify: &'static str,
+    /// How often updates are announced, or `off`. None where the settings do not say.
+    pub notify: Option<&'static str>,
     /// The update indicator, set up only where installed.
     pub indicator: bool,
 }
 
-/// Sets up both, each also where the other failed.
-pub fn apply(settings: &Settings, features: &Features) -> Result<Applied, Failure> {
+/// Sets up both, each also where the other failed. Without usable settings the timer stays as
+/// it is.
+pub fn apply(settings: Option<&Settings>, features: &Features) -> Result<Applied, Failure> {
     let applied = plan(settings, features);
-    let timer = switch_timer(applied.notify);
+    let timer = applied.notify.map_or(Ok(()), switch_timer);
     let indicator = match applied.indicator {
         true => point_indicator(),
         false => Ok(()),
@@ -296,13 +297,15 @@ impl Reminder {
 
 /// What the settings ask for, as far as the system offers it: the notification needs a desktop
 /// and libnotify. Without them the setting waits.
-fn plan(settings: &Settings, features: &Features) -> Applied {
+fn plan(settings: Option<&Settings>, features: &Features) -> Applied {
     let desktop = features.lacks("desktop").is_none();
     Applied {
-        notify: match desktop && run::available(ops::desktop::NOTIFY.op, features) {
-            true => settings.interval().name,
-            false => OFF,
-        },
+        notify: settings.map(|settings| {
+            match desktop && run::available(ops::desktop::NOTIFY.op, features) {
+                true => settings.interval().name,
+                false => OFF,
+            }
+        }),
         indicator: features.ok("gnome-arch-update"),
     }
 }
