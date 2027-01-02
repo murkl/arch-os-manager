@@ -157,7 +157,7 @@ impl Page for UpgradePage {
     fn draw(&mut self, area: Rect, buf: &mut Buffer, ctx: &mut Ctx) {
         if self.animating(ctx) {
             if ctx.checking() || ctx.page_waited() {
-                waiting(buf, area, t("Looking for updates"), None, None, ctx);
+                waiting(buf, area, t("Checking for updates"), None, None, ctx);
             }
             return;
         }

@@ -509,9 +509,6 @@ msgstr "Nichts ausgeblendet."
 msgid "Ranked"
 msgstr "Sortiert"
 
-msgid "weekly"
-msgstr "wöchentlich"
-
 msgid "manual only"
 msgstr "nur manuell"
 
@@ -1110,9 +1107,6 @@ msgstr "Neuigkeiten lesen"
 
 msgid "Install now"
 msgstr "Jetzt installieren"
-
-msgid "Looking for updates"
-msgstr "Updates werden gesucht"
 
 msgid "Filter"
 msgstr "Filtern"
