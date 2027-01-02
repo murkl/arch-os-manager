@@ -46,7 +46,7 @@ impl Page for MirrorsPage {
             ));
         }
         let weekly = if m.timer {
-            (t("weekly"), Tone::Ok)
+            (t("every week"), Tone::Ok)
         } else {
             (t("manual only"), Tone::Muted)
         };

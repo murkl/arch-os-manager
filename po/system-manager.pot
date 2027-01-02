@@ -501,7 +501,7 @@ msgstr ""
 msgid "Ranked"
 msgstr ""
 
-msgid "weekly"
+msgid "every week"
 msgstr ""
 
 msgid "manual only"
@@ -1087,7 +1087,7 @@ msgstr ""
 msgid "Install now"
 msgstr ""
 
-msgid "Looking for updates"
+msgid "Checking for updates"
 msgstr ""
 
 msgid "Filter"
@@ -1444,9 +1444,6 @@ msgstr ""
 msgid "Reading the system log"
 msgstr ""
 
-msgid "Checking for updates"
-msgstr ""
-
 msgid "Loading the Arch Linux news"
 msgstr ""
 
@@ -1615,9 +1612,6 @@ msgid "every hour"
 msgstr ""
 
 msgid "every day"
-msgstr ""
-
-msgid "every week"
 msgstr ""
 
 msgid "Update, maintain and repair Arch Linux"

@@ -52,7 +52,7 @@ An operation reads single lines itself. What parses more goes beside its type in
 
 1. A function in `src/ops/<area>.rs` and its `Operation` in `AREA`, at least name and title. A new area is a module with an `AREA`, listed in `AREAS` of `src/ops/mod.rs`
 2. A constant for its callers: `pub const RUN: Op = AREA.op("run");`. For a query with the type of its answer from `src/data/`, `pub const LIST: Query<Mirrors> = AREA.query("list");`, and `LIST.tell(&answer)` in the function
-3. Its texts: run `make pot`, then translate them in `po/de.po`
+3. Its texts: merge Weblate's open pull request, run `make pot`, then translate them in `po/de.po`. Weblate updates the other languages
 4. Its test in `tests/integration/<area>.rs`, a new file listed in `main.rs` beside it
 5. Its place in `src/connector/read.rs`: `READS` for a query, `RUNS` for a run, `REFUSED` for what no client may call, also `SOURCED` for a query that takes the AUR helper or Flatpak, and its row in the **[➜ Reference](REFERENCE.md#connector)**
 
