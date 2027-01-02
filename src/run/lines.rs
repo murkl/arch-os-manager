@@ -1,4 +1,5 @@
-//! Terminal output as plain lines: escapes dropped, a carriage return starting the line over.
+//! Terminal output as plain lines: escapes dropped, a return to the first column, `\r` or `ESC[G`,
+//! starting the line over.
 
 /// The end of an unfinished line that is kept: a question stands at its end, and the line is
 /// looked at after every chunk of output.
@@ -16,7 +17,8 @@ enum State {
     #[default]
     Text,
     Escape,
-    Csi,
+    /// Whether no parameter was read yet.
+    Csi(bool),
     Osc,
     OscEscape,
     /// A two-byte escape such as a character set selection.
@@ -31,17 +33,19 @@ impl Lines {
             match self.state {
                 State::Escape => {
                     self.state = match b {
-                        b'[' => State::Csi,
+                        b'[' => State::Csi(true),
                         b']' => State::Osc,
                         b'(' | b')' | b'#' | b'%' => State::Skip,
                         _ => State::Text,
                     };
                     continue;
                 }
-                State::Csi => {
-                    if (0x40..=0x7e).contains(&b) {
-                        self.state = State::Text;
-                    }
+                State::Csi(bare) => {
+                    self.state = match b {
+                        0x40..=0x7e => State::Text,
+                        _ => State::Csi(false),
+                    };
+                    self.carriage = bare && b == b'G';
                     continue;
                 }
                 State::Osc => {
@@ -85,5 +89,23 @@ impl Lines {
     /// The line not yet ended, where a question waits for its answer.
     pub fn current(&self) -> String {
         String::from_utf8_lossy(&self.current).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_return_to_the_first_column_starts_the_line_over() {
+        for (output, line) in [
+            ("one\rtwo\r\n", "two"),
+            ("one\x1b[G\x1b[Ktwo\n", "two"),
+            // A column further in leaves what stands before it.
+            ("one\x1b[27Gtwo\n", "onetwo"),
+        ] {
+            let done = Lines::default().feed(output.as_bytes());
+            assert_eq!(done, [line], "{output:?}");
+        }
     }
 }
