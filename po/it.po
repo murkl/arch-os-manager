@@ -3,11 +3,12 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: system-manager\n"
+"PO-Revision-Date: 2027-01-02 11:01+0000\n"
 "Language: it\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"Plural-Forms: nplurals=2; plural=n != 1;\n"
 
 #. The language's own name, such as Deutsch or Français.
 msgid "English"
@@ -439,7 +440,7 @@ msgid "Done"
 msgstr "Fatto"
 
 msgid "Failed"
-msgstr "Errore"
+msgstr "Non riuscito"
 
 msgid "Back"
 msgstr "Indietro"
@@ -509,8 +510,8 @@ msgstr "Nessun messaggio nascosto."
 msgid "Ranked"
 msgstr "Classificati"
 
-msgid "weekly"
-msgstr "settimanale"
+msgid "every week"
+msgstr "ogni settimana"
 
 msgid "manual only"
 msgstr "solo manuale"
@@ -1115,7 +1116,7 @@ msgstr "Leggi le notizie"
 msgid "Install now"
 msgstr "Installa ora"
 
-msgid "Looking for updates"
+msgid "Checking for updates"
 msgstr "Ricerca di aggiornamenti"
 
 msgid "Filter"
@@ -1524,9 +1525,6 @@ msgstr ""
 msgid "Reading the system log"
 msgstr "Lettura del registro di sistema"
 
-msgid "Checking for updates"
-msgstr "Ricerca di aggiornamenti"
-
 msgid "Loading the Arch Linux news"
 msgstr "Caricamento delle notizie di Arch Linux"
 
@@ -1684,10 +1682,8 @@ msgstr "Compila e aggiorna i pacchetti da AUR."
 msgid "Built with makepkg. Installs git and base-devel."
 msgstr "Compilato con makepkg. Installa git e base-devel."
 
-#, fuzzy
-#| msgid "Flatpak apps"
 msgid "Flatpak"
-msgstr "Applicazioni Flatpak"
+msgstr "Flatpak"
 
 msgid "Updates and cleans up Flatpak apps."
 msgstr "Aggiorna le applicazioni Flatpak e ne rimuove i residui."
@@ -1735,9 +1731,6 @@ msgstr "ogni ora"
 msgid "every day"
 msgstr "ogni giorno"
 
-msgid "every week"
-msgstr "ogni settimana"
-
 msgid "Update, maintain and repair Arch Linux"
 msgstr "Aggiorna, mantiene e ripara Arch Linux"
 
@@ -1749,6 +1742,12 @@ msgstr "richiede un desktop"
 
 msgid "needs GNOME"
 msgstr "richiede GNOME"
+
+#~ msgid "weekly"
+#~ msgstr "settimanale"
+
+#~ msgid "Looking for updates"
+#~ msgstr "Ricerca di aggiornamenti"
 
 #, python-brace-format
 #~ msgid ""
