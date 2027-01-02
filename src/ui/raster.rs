@@ -344,6 +344,18 @@ fn rgb(color: Color, default: u32) -> u32 {
     }
 }
 
+/// The column and the row of the dot each bit of a Braille character stands for.
+const BRAILLE: [(u32, u32); 8] = [
+    (0, 0),
+    (0, 1),
+    (0, 2),
+    (1, 0),
+    (1, 1),
+    (1, 2),
+    (0, 3),
+    (1, 3),
+];
+
 struct Canvas<'a> {
     pixels: &'a mut [u32],
     width: u32,
@@ -406,7 +418,8 @@ impl Canvas<'_> {
         }
     }
 
-    /// Lines, corners and blocks drawn to the pixel, so they meet across cells as a font's do not.
+    /// Lines, corners and blocks drawn to the pixel, so they meet across cells as a font's do not,
+    /// and Braille, which programs draw their progress with and Fira Code has none of.
     fn drawn(
         &mut self,
         c: char,
@@ -454,6 +467,16 @@ impl Canvas<'_> {
                             t / 2.0 + 0.5 - (d - r).abs()
                         };
                         self.mix(xx as i32, yy as i32, alpha, fg, bg);
+                    }
+                }
+            }
+            '\u{2800}'..='\u{28ff}' => {
+                let dot = (w / 4).min(h / 8).max(1);
+                for (bit, (col, row)) in BRAILLE.into_iter().enumerate() {
+                    if c as u32 >> bit & 1 == 1 {
+                        let left = x + (2 * col + 1) * w / 4 - dot / 2;
+                        let top = y + (2 * row + 1) * h / 8 - dot / 2;
+                        self.fill(left, top, dot, dot, fg);
                     }
                 }
             }
@@ -533,6 +556,36 @@ mod tests {
                     let [whole, float] = blended(size, at, (3, 3), &coverage, (0xd8dee9, 0x2e3440));
                     assert_eq!(whole, float, "{size:?} at {at:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn braille_shows_its_dots() {
+        for (w, h) in [(9, 23), (18, 45)] {
+            // Two columns in four rows.
+            for (c, dots) in [
+                ('⠀', "........"),
+                ('⠋', "###....."),
+                ('⠙', "##.#...."),
+                ('⡇', "#.#.#.#."),
+                ('⢸', ".#.#.#.#"),
+                ('⣀', "......##"),
+                ('⣾', ".#######"),
+                ('⣿', "########"),
+            ] {
+                let mut pixels = vec![0; (w * h) as usize];
+                let mut canvas = Canvas {
+                    pixels: &mut pixels,
+                    width: w,
+                    height: h,
+                };
+                assert!(canvas.drawn(c, (0, 0, w, h), (1, 0), 1.0), "{c}");
+                let mut shown = ['.'; 8];
+                for at in (0..w * h).filter(|&i| pixels[i as usize] == 1) {
+                    shown[(at / w * 4 / h * 2 + at % w * 2 / w) as usize] = '#';
+                }
+                assert_eq!(shown.iter().collect::<String>(), dots, "{c} in {w}x{h}");
             }
         }
     }
