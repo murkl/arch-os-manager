@@ -3,13 +3,13 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: system-manager\n"
+"PO-Revision-Date: 2027-01-01 16:59+0000\n"
+"Language-Team: none\n"
 "Language: cs\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=((n==1) ? 0 : (n>=2 && n<=4) ? 1 : 2);\n"
-"Language-Team: none\n"
-"PO-Revision-Date: 2027-01-01 16:59+0000\n"
 
 #. The language's own name, such as Deutsch or Français.
 msgid "English"
@@ -503,7 +503,7 @@ msgstr ""
 msgid "Ranked"
 msgstr ""
 
-msgid "weekly"
+msgid "every week"
 msgstr ""
 
 msgid "manual only"
@@ -1089,7 +1089,7 @@ msgstr ""
 msgid "Install now"
 msgstr ""
 
-msgid "Looking for updates"
+msgid "Checking for updates"
 msgstr ""
 
 msgid "Filter"
@@ -1446,9 +1446,6 @@ msgstr ""
 msgid "Reading the system log"
 msgstr ""
 
-msgid "Checking for updates"
-msgstr ""
-
 msgid "Loading the Arch Linux news"
 msgstr ""
 
@@ -1617,9 +1614,6 @@ msgid "every hour"
 msgstr ""
 
 msgid "every day"
-msgstr ""
-
-msgid "every week"
 msgstr ""
 
 msgid "Update, maintain and repair Arch Linux"

@@ -511,7 +511,7 @@ msgstr "Inget är dolt."
 msgid "Ranked"
 msgstr "Rangordnade"
 
-msgid "weekly"
+msgid "every week"
 msgstr "varje vecka"
 
 msgid "manual only"
@@ -1113,7 +1113,7 @@ msgstr "Läs nyheterna"
 msgid "Install now"
 msgstr "Installera nu"
 
-msgid "Looking for updates"
+msgid "Checking for updates"
 msgstr "Söker efter uppdateringar"
 
 msgid "Filter"
@@ -1520,9 +1520,6 @@ msgstr ""
 msgid "Reading the system log"
 msgstr "Läser systemloggen"
 
-msgid "Checking for updates"
-msgstr "Söker efter uppdateringar"
-
 msgid "Loading the Arch Linux news"
 msgstr "Läser in nyheterna från Arch Linux"
 
@@ -1725,9 +1722,6 @@ msgstr "varje timme"
 msgid "every day"
 msgstr "varje dag"
 
-msgid "every week"
-msgstr "varje vecka"
-
 msgid "Update, maintain and repair Arch Linux"
 msgstr "Uppdatera, underhåll och reparera Arch Linux"
 
@@ -1739,3 +1733,9 @@ msgstr "behöver ett skrivbord"
 
 msgid "needs GNOME"
 msgstr "behöver GNOME"
+
+#~ msgid "weekly"
+#~ msgstr "varje vecka"
+
+#~ msgid "Looking for updates"
+#~ msgstr "Söker efter uppdateringar"

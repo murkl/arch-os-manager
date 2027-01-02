@@ -3,11 +3,12 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: system-manager\n"
+"PO-Revision-Date: 2027-01-02 11:01+0000\n"
 "Language: de\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"Plural-Forms: nplurals=2; plural=n != 1;\n"
 
 #. The language's own name, such as Deutsch or Français.
 msgid "English"
@@ -166,7 +167,7 @@ msgid "Main menu status"
 msgstr "Status im Hauptmenü"
 
 msgid "AUR helper"
-msgstr "AUR-Helfer"
+msgstr "AUR-Helper"
 
 msgid "AUR review"
 msgstr "AUR-Review"
@@ -508,6 +509,9 @@ msgstr "Nichts ausgeblendet."
 
 msgid "Ranked"
 msgstr "Sortiert"
+
+msgid "every week"
+msgstr "wöchentlich"
 
 msgid "manual only"
 msgstr "nur manuell"
@@ -1042,7 +1046,7 @@ msgid "paru, else yay"
 msgstr "paru, sonst yay"
 
 msgid "None"
-msgstr "Keiner"
+msgstr "Ohne"
 
 msgid "no AUR"
 msgstr "kein AUR"
@@ -1107,6 +1111,9 @@ msgstr "Neuigkeiten lesen"
 
 msgid "Install now"
 msgstr "Jetzt installieren"
+
+msgid "Checking for updates"
+msgstr "Updates werden gesucht"
 
 msgid "Filter"
 msgstr "Filtern"
@@ -1512,9 +1519,6 @@ msgstr ""
 msgid "Reading the system log"
 msgstr "Systemprotokoll wird gelesen"
 
-msgid "Checking for updates"
-msgstr "Updates werden gesucht"
-
 msgid "Loading the Arch Linux news"
 msgstr "Arch-Linux-Neuigkeiten werden geladen"
 
@@ -1716,9 +1720,6 @@ msgstr "stündlich"
 
 msgid "every day"
 msgstr "täglich"
-
-msgid "every week"
-msgstr "wöchentlich"
 
 msgid "Update, maintain and repair Arch Linux"
 msgstr "Arch Linux aktualisieren, pflegen und reparieren"
